@@ -5,10 +5,12 @@
  * 点击 checkbox 切换暂存/取消暂存
  */
 
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { File, Plus, Minus, GitCommit, RotateCcw } from 'lucide-react'
 import { useGitStore } from '@/stores/gitStore'
+import { useToastStore } from '@/stores/toastStore'
+import { ConfirmDialog } from '@/components/Common/ConfirmDialog'
 import type { GitFileChange } from '@/types'
 
 interface FlatFileItem {
@@ -45,7 +47,14 @@ export function FileChangesList({
   isSelectionDisabled = false,
 }: FileChangesListProps) {
   const { t } = useTranslation('git')
+  const toast = useToastStore()
   const { stageFile, unstageFile, discardChanges } = useGitStore()
+
+  // 丢弃确认对话框状态
+  const [discardDialog, setDiscardDialog] = useState<{
+    visible: boolean
+    filePath: string
+  }>({ visible: false, filePath: '' })
 
   // 扁平化文件列表：已暂存的在前，未暂存的在后
   const allFiles = useMemo<FlatFileItem[]>(() => {
@@ -112,14 +121,34 @@ export function FileChangesList({
     [workspacePath, unstageFile]
   )
 
-  // 丢弃变更
+  // 丢弃变更 - 显示确认对话框
   const handleDiscard = useCallback(
     (path: string, e: React.MouseEvent) => {
       e.stopPropagation()
-      discardChanges(workspacePath, path)
+      setDiscardDialog({ visible: true, filePath: path })
     },
-    [workspacePath, discardChanges]
+    []
   )
+
+  // 确认丢弃
+  const handleConfirmDiscard = useCallback(async () => {
+    const { filePath } = discardDialog
+    if (!filePath) return
+
+    try {
+      await discardChanges(workspacePath, filePath)
+      toast.success(t('discard'))
+    } catch (err) {
+      toast.error(t('errors.discardFailed'), err instanceof Error ? err.message : String(err))
+    } finally {
+      setDiscardDialog({ visible: false, filePath: '' })
+    }
+  }, [workspacePath, discardDialog.filePath, discardChanges, toast, t])
+
+  // 取消丢弃
+  const handleCancelDiscard = useCallback(() => {
+    setDiscardDialog({ visible: false, filePath: '' })
+  }, [])
 
   // 打开 Blame
   const handleBlame = useCallback(
@@ -306,6 +335,17 @@ export function FileChangesList({
           </div>
         </div>
       ))}
+
+      {/* 丢弃确认对话框 */}
+      {discardDialog.visible && (
+        <ConfirmDialog
+          title={t('confirmDiscardTitle')}
+          message={t('confirmDiscard', { count: 1 })}
+          type="danger"
+          onConfirm={handleConfirmDiscard}
+          onCancel={handleCancelDiscard}
+        />
+      )}
     </div>
   )
 }

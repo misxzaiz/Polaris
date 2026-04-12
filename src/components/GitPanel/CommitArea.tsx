@@ -18,9 +18,10 @@ import type { GitDiffEntry } from '@/types/git'
 
 interface CommitAreaProps {
   selectedFiles?: Set<string>
+  onCommitSuccess?: () => void
 }
 
-export function CommitArea({ selectedFiles }: CommitAreaProps) {
+export function CommitArea({ selectedFiles, onCommitSuccess }: CommitAreaProps) {
   const { t } = useTranslation('git')
   const toast = useToastStore()
   const [message, setMessage] = useState('')
@@ -74,6 +75,7 @@ export function CommitArea({ selectedFiles }: CommitAreaProps) {
         await commitChanges(currentWorkspace.path, message, true, filesToCommit)
         setMessage('')
         await refreshStatus(currentWorkspace.path)
+        onCommitSuccess?.()
         toast.success(t('commit.success'))
       } catch (err) {
         logger.error('[CommitArea] Commit failed:', err)
@@ -82,7 +84,7 @@ export function CommitArea({ selectedFiles }: CommitAreaProps) {
         setIsCommitting(false)
       }
     },
-    [message, currentWorkspace, selectedFiles, status, stageFile, commitChanges, refreshStatus, toast, t]
+    [message, currentWorkspace, selectedFiles, status, stageFile, commitChanges, refreshStatus, onCommitSuccess, toast, t]
   )
 
   const handleCommitSelected = useCallback(() => {

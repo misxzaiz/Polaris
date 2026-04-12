@@ -184,6 +184,11 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
   const handleOpenGitignore = useCallback(() => setMoreView('gitignore'), [])
   const handleCloseMoreView = useCallback(() => setMoreView('none'), [])
 
+  // 提交成功后清空选中状态
+  const handleCommitSuccess = useCallback(() => {
+    setSelectedFiles(new Set())
+  }, [])
+
   const useInternalDiff = !onOpenDiffInTab
 
   // 非 Git 仓库视图
@@ -352,7 +357,7 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
       {moreView === 'none' && !selectedDiff && (
         <>
           {/* 提交区域 */}
-          <CommitArea selectedFiles={selectedFiles} />
+          <CommitArea selectedFiles={selectedFiles} onCommitSuccess={handleCommitSuccess} />
 
           {/* 文件列表 */}
           <FileChangesList
