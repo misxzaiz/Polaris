@@ -7,10 +7,11 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { GitCommit, User, Clock, RefreshCw, ChevronRight, Loader2, ChevronDown } from 'lucide-react'
+import { GitCommit, User, Clock, RefreshCw, Loader2, ChevronDown, Cherry, Undo2, AlertTriangle, Copy } from 'lucide-react'
 import { useGitStore } from '@/stores/gitStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import type { GitCommit as GitCommitType } from '@/types/git'
+import { useToastStore } from '@/stores/toastStore'
+import type { GitCommit as GitCommitType, GitCherryPickResult, GitRevertResult } from '@/types/git'
 
 const PAGE_SIZE = 20
 
@@ -29,9 +30,25 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
   const [hasMore, setHasMore] = useState(true)
   const [totalCount, setTotalCount] = useState(0)
 
+  // Cherry-pick / Revert 状态
+  const [showCherryPickDialog, setShowCherryPickDialog] = useState(false)
+  const [showRevertDialog, setShowRevertDialog] = useState(false)
+  const [commitToProcess, setCommitToProcess] = useState<GitCommitType | null>(null)
+  const [isProcessing, setIsProcessing] = useState(false)
+  const [conflictResult, setConflictResult] = useState<GitCherryPickResult | GitRevertResult | null>(null)
+  const [processingType, setProcessingType] = useState<'cherry-pick' | 'revert' | null>(null)
+
   const scrollContainerRef = useRef<HTMLDivElement>(null)
 
   const getLog = useGitStore((s) => s.getLog)
+  const cherryPick = useGitStore((s) => s.cherryPick)
+  const cherryPickAbort = useGitStore((s) => s.cherryPickAbort)
+  const cherryPickContinue = useGitStore((s) => s.cherryPickContinue)
+  const revert = useGitStore((s) => s.revert)
+  const revertAbort = useGitStore((s) => s.revertAbort)
+  const revertContinue = useGitStore((s) => s.revertContinue)
+  const status = useGitStore((s) => s.status)
+  const toast = useToastStore()
   const currentWorkspace = useWorkspaceStore((s) => {
     const { workspaces, currentWorkspaceId } = s
     return workspaces.find(w => w.id === currentWorkspaceId) || null
@@ -146,6 +163,146 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
     loadCommits()
   }, [loadCommits])
 
+  // 打开 Cherry-pick 对话框
+  const openCherryPickDialog = useCallback((commit: GitCommitType, e?: React.MouseEvent) => {
+    e?.stopPropagation()
+    setCommitToProcess(commit)
+    setShowCherryPickDialog(true)
+  }, [])
+
+  // 打开 Revert 对话框
+  const openRevertDialog = useCallback((commit: GitCommitType, e?: React.MouseEvent) => {
+    e?.stopPropagation()
+    setCommitToProcess(commit)
+    setShowRevertDialog(true)
+  }, [])
+
+  // 执行 Cherry-pick
+  const handleCherryPick = useCallback(async () => {
+    if (!currentWorkspace || !commitToProcess) return
+
+    setIsProcessing(true)
+    setProcessingType('cherry-pick')
+    try {
+      const result = await cherryPick(currentWorkspace.path, commitToProcess.sha)
+      if (result.success) {
+        toast.success(t('cherryPick.success'))
+        setShowCherryPickDialog(false)
+        setCommitToProcess(null)
+        await loadCommits()
+      } else if (result.hasConflicts) {
+        setConflictResult(result)
+        toast.warning(t('cherryPick.conflicts'))
+      }
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err)
+      toast.error(t('cherryPick.failed', { error: errorMsg }))
+    } finally {
+      setIsProcessing(false)
+    }
+  }, [currentWorkspace, commitToProcess, cherryPick, toast, t, loadCommits])
+
+  // 执行 Revert
+  const handleRevert = useCallback(async () => {
+    if (!currentWorkspace || !commitToProcess) return
+
+    setIsProcessing(true)
+    setProcessingType('revert')
+    try {
+      const result = await revert(currentWorkspace.path, commitToProcess.sha)
+      if (result.success) {
+        toast.success(t('revert.success'))
+        setShowRevertDialog(false)
+        setCommitToProcess(null)
+        await loadCommits()
+      } else if (result.hasConflicts) {
+        setConflictResult(result)
+        toast.warning(t('revert.conflicts'))
+      }
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err)
+      toast.error(t('revert.failed', { error: errorMsg }))
+    } finally {
+      setIsProcessing(false)
+    }
+  }, [currentWorkspace, commitToProcess, revert, toast, t, loadCommits])
+
+  // 中止操作
+  const handleAbort = useCallback(async () => {
+    if (!currentWorkspace || !processingType) return
+
+    setIsProcessing(true)
+    try {
+      if (processingType === 'cherry-pick') {
+        await cherryPickAbort(currentWorkspace.path)
+        toast.info(t('cherryPick.aborted'))
+      } else {
+        await revertAbort(currentWorkspace.path)
+        toast.info(t('revert.aborted'))
+      }
+      setConflictResult(null)
+      setProcessingType(null)
+      setShowCherryPickDialog(false)
+      setShowRevertDialog(false)
+      setCommitToProcess(null)
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err)
+      const key = processingType === 'cherry-pick' ? 'cherryPick.abortFailed' : 'revert.abortFailed'
+      toast.error(t(key, { error: errorMsg }))
+    } finally {
+      setIsProcessing(false)
+    }
+  }, [currentWorkspace, processingType, cherryPickAbort, revertAbort, toast, t])
+
+  // 继续操作
+  const handleContinue = useCallback(async () => {
+    if (!currentWorkspace || !processingType) return
+
+    setIsProcessing(true)
+    try {
+      if (processingType === 'cherry-pick') {
+        const result = await cherryPickContinue(currentWorkspace.path)
+        if (result.success) {
+          toast.success(t('cherryPick.success'))
+          setConflictResult(null)
+          setProcessingType(null)
+          setShowCherryPickDialog(false)
+          setCommitToProcess(null)
+          await loadCommits()
+        } else if (result.hasConflicts) {
+          setConflictResult(result)
+          toast.error(t('cherryPick.stillConflicts'))
+        }
+      } else {
+        const result = await revertContinue(currentWorkspace.path)
+        if (result.success) {
+          toast.success(t('revert.success'))
+          setConflictResult(null)
+          setProcessingType(null)
+          setShowRevertDialog(false)
+          setCommitToProcess(null)
+          await loadCommits()
+        } else if (result.hasConflicts) {
+          setConflictResult(result)
+          toast.error(t('revert.stillConflicts'))
+        }
+      }
+    } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err)
+      const key = processingType === 'cherry-pick' ? 'cherryPick.continueFailed' : 'revert.continueFailed'
+      toast.error(t(key, { error: errorMsg }))
+    } finally {
+      setIsProcessing(false)
+    }
+  }, [currentWorkspace, processingType, cherryPickContinue, revertContinue, toast, t, loadCommits])
+
+  // 复制 SHA
+  const handleCopySha = useCallback((commit: GitCommitType, e?: React.MouseEvent) => {
+    e?.stopPropagation()
+    navigator.clipboard.writeText(commit.sha)
+    toast.success(t('remote.copied', { ns: 'git' }))
+  }, [toast, t])
+
   return (
     <div className="flex flex-col min-h-0">
       {/* 标题栏 */}
@@ -194,7 +351,7 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
               <div
                 key={commit.sha}
                 onClick={() => setSelectedCommit(commit)}
-                className={`px-4 py-3 cursor-pointer hover:bg-background-hover transition-colors border-b border-border-subtle ${
+                className={`group px-4 py-3 cursor-pointer hover:bg-background-hover transition-colors border-b border-border-subtle ${
                   selectedCommit?.sha === commit.sha ? 'bg-primary/5' : ''
                 }`}
               >
@@ -222,7 +379,32 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
                       </span>
                     </div>
                   </div>
-                  <ChevronRight size={14} className="text-text-tertiary flex-shrink-0" />
+                  {/* Hover 操作按钮 */}
+                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <button
+                      onClick={(e) => openCherryPickDialog(commit, e)}
+                      disabled={isProcessing}
+                      className="p-1 text-text-tertiary hover:text-primary hover:bg-primary/10 rounded transition-colors disabled:opacity-50"
+                      title={t('cherryPick.button')}
+                    >
+                      <Cherry size={14} />
+                    </button>
+                    <button
+                      onClick={(e) => openRevertDialog(commit, e)}
+                      disabled={isProcessing}
+                      className="p-1 text-text-tertiary hover:text-warning hover:bg-warning/10 rounded transition-colors disabled:opacity-50"
+                      title={t('revert.button')}
+                    >
+                      <Undo2 size={14} />
+                    </button>
+                    <button
+                      onClick={(e) => handleCopySha(commit, e)}
+                      className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-hover rounded transition-colors"
+                      title={t('remote.copyUrl')}
+                    >
+                      <Copy size={14} />
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
@@ -252,7 +434,7 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
       </div>
 
       {/* 选中提交的详情 */}
-      {selectedCommit && (
+      {selectedCommit && !showCherryPickDialog && !showRevertDialog && !conflictResult && (
         <div className="border-t border-border-subtle p-4 bg-background-surface">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-mono text-text-tertiary">
@@ -270,6 +452,165 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
           </div>
           <div className="mt-2 text-xs text-text-tertiary">
             {selectedCommit.author} · {formatTime(selectedCommit.timestamp)}
+          </div>
+        </div>
+      )}
+
+      {/* Cherry-pick 确认对话框 */}
+      {showCherryPickDialog && commitToProcess && !conflictResult && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-background-elevated rounded-xl p-6 w-full max-w-md border border-border shadow-lg">
+            <div className="flex items-start gap-3 mb-4">
+              <Cherry size={20} className="text-primary shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-lg font-semibold text-text-primary mb-1">
+                  {t('cherryPick.title')}
+                </h2>
+                <p className="text-sm text-text-secondary">
+                  {t('cherryPick.confirm')}
+                </p>
+              </div>
+            </div>
+
+            <div className="mb-4 p-3 bg-background rounded-lg border border-border-subtle">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="text-xs font-mono text-text-tertiary bg-background-surface px-1.5 py-0.5 rounded">
+                  {commitToProcess.shortSha}
+                </span>
+                <span className="text-xs text-text-tertiary">
+                  {commitToProcess.author} · {formatTime(commitToProcess.timestamp)}
+                </span>
+              </div>
+              <div className="text-sm text-text-primary">
+                {commitToProcess.message.split('\n')[0]}
+              </div>
+              {status?.branch && (
+                <div className="mt-2 text-xs text-text-secondary">
+                  🔀 {t('history.currentBranch', { branch: status.branch })}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => {
+                  setShowCherryPickDialog(false)
+                  setCommitToProcess(null)
+                }}
+                disabled={isProcessing}
+                className="px-4 py-2 text-sm text-text-secondary hover:text-text-primary hover:bg-background-hover rounded-lg transition-colors disabled:opacity-50"
+              >
+                {t('cancel', { ns: 'common' })}
+              </button>
+              <button
+                onClick={handleCherryPick}
+                disabled={isProcessing}
+                className="px-4 py-2 text-sm text-white bg-primary hover:bg-primary/90 rounded-lg transition-colors disabled:opacity-50"
+              >
+                {isProcessing ? <Loader2 size={14} className="animate-spin" /> : t('cherryPick.button')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Revert 确认对话框 */}
+      {showRevertDialog && commitToProcess && !conflictResult && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-background-elevated rounded-xl p-6 w-full max-w-md border border-border shadow-lg">
+            <div className="flex items-start gap-3 mb-4">
+              <Undo2 size={20} className="text-warning shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-lg font-semibold text-text-primary mb-1">
+                  {t('revert.title')}
+                </h2>
+                <p className="text-sm text-text-secondary">
+                  {t('revert.confirm')}
+                </p>
+              </div>
+            </div>
+
+            <div className="mb-4 p-3 bg-background rounded-lg border border-border-subtle">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="text-xs font-mono text-text-tertiary bg-background-surface px-1.5 py-0.5 rounded">
+                  {commitToProcess.shortSha}
+                </span>
+                <span className="text-xs text-text-tertiary">
+                  {commitToProcess.author} · {formatTime(commitToProcess.timestamp)}
+                </span>
+              </div>
+              <div className="text-sm text-text-primary">
+                {commitToProcess.message.split('\n')[0]}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => {
+                  setShowRevertDialog(false)
+                  setCommitToProcess(null)
+                }}
+                disabled={isProcessing}
+                className="px-4 py-2 text-sm text-text-secondary hover:text-text-primary hover:bg-background-hover rounded-lg transition-colors disabled:opacity-50"
+              >
+                {t('cancel', { ns: 'common' })}
+              </button>
+              <button
+                onClick={handleRevert}
+                disabled={isProcessing}
+                className="px-4 py-2 text-sm text-white bg-warning hover:bg-warning/90 rounded-lg transition-colors disabled:opacity-50"
+              >
+                {isProcessing ? <Loader2 size={14} className="animate-spin" /> : t('revert.button')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 冲突对话框 */}
+      {conflictResult && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-background-elevated rounded-xl p-6 w-full max-w-md border border-border shadow-lg">
+            <div className="flex items-start gap-3 mb-4">
+              <AlertTriangle size={20} className="text-warning shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-lg font-semibold text-text-primary mb-1">
+                  {processingType === 'cherry-pick' ? t('cherryPick.conflictTitle') : t('revert.conflictTitle')}
+                </h2>
+                <p className="text-sm text-text-secondary">
+                  {processingType === 'cherry-pick' ? t('cherryPick.conflictDesc') : t('revert.conflictDesc')}
+                </p>
+              </div>
+            </div>
+
+            <div className="mb-4 max-h-40 overflow-y-auto">
+              {conflictResult.conflicts.map((file, idx) => (
+                <div key={idx} className="px-3 py-2 text-xs font-mono text-text-primary bg-background rounded border border-border-subtle mb-1">
+                  📄 {file}
+                </div>
+              ))}
+            </div>
+
+            <div className="mb-4 p-3 bg-info/10 border border-info/20 rounded-lg text-xs text-info">
+              💡 在编辑器中解决冲突后，点击"继续"完成操作
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={handleAbort}
+                disabled={isProcessing}
+                className="px-4 py-2 text-sm text-danger hover:bg-danger/10 rounded-lg transition-colors disabled:opacity-50"
+              >
+                {processingType === 'cherry-pick' ? t('cherryPick.abort') : t('revert.abort')}
+              </button>
+              <button
+                onClick={handleContinue}
+                disabled={isProcessing}
+                className="px-4 py-2 text-sm text-white bg-primary hover:bg-primary/90 rounded-lg transition-colors disabled:opacity-50"
+              >
+                {isProcessing ? <Loader2 size={14} className="animate-spin" /> : t('cherryPick.continue')}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -240,7 +240,8 @@
     "searchPlaceholder": "Search commits...",
     "noSearchResults": "No matching commits found",
     "timeout": "Request timeout ({{timeout}}ms)",
-    "invalidDataFormat": "Invalid data format, expected array, got: {{type}}"
+    "invalidDataFormat": "Invalid data format, expected array, got: {{type}}",
+    "currentBranch": "Current branch: {{branch}}"
   },
   "sync": {
     "upToDate": "Up to date",
