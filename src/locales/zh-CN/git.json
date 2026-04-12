@@ -148,6 +148,7 @@
   "remote": {
     "title": "远程仓库",
     "remote": "远程",
+    "selectRemote": "选择远程仓库",
     "empty": "没有远程仓库",
     "emptyHint": "使用 git remote add 添加远程仓库",
     "noUrl": "无 URL",
@@ -218,6 +219,8 @@
     "title": "Stash",
     "save": "保存到 Stash",
     "pop": "应用 Stash",
+    "drop": "删除 Stash",
+    "dropConfirm": "确定要删除 stash@{{{index}}} 吗？\n\n{{message}}",
     "list": "Stash 列表",
     "empty": "没有保存的 Stash",
     "messagePlaceholder": "Stash 描述（可选）",
@@ -268,8 +271,12 @@
     "rebaseBranchFailed": "变基分支失败",
     "rebaseAbortFailed": "中止变基失败",
     "rebaseContinueFailed": "继续变基失败",
+    "stashSaveFailed": "保存 Stash 失败",
+    "stashPopFailed": "应用 Stash 失败",
+    "stashDropFailed": "删除 Stash 失败",
     "copyFailed": "复制失败",
-    "noRemoteOrigin": "没有名为 \"origin\" 的远程仓库"
+    "noRemoteOrigin": "没有名为 \"origin\" 的远程仓库",
+    "noRemote": "没有名为 \"{{name}}\" 的远程仓库"
   },
   "cherryPick": {
     "title": "Cherry-pick 提交",

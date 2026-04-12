@@ -4,7 +4,7 @@
  * 包含：分支选择器、同步状态、刷新、Push/Pull、更多菜单
  */
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   RefreshCw,
@@ -20,6 +20,8 @@ import {
   Tag,
   FileX,
   Loader2,
+  ChevronDown,
+  Check,
 } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { BranchSelector } from './BranchSelector'
@@ -27,6 +29,7 @@ import { Button } from '@/components/Common/Button'
 import { DropdownMenu } from '@/components/Common/DropdownMenu'
 import { useGitStore } from '@/stores/gitStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { cn } from '@/utils/cn'
 
 interface HeaderProps {
   onOpenHistory: () => void
@@ -61,6 +64,7 @@ export function Header({
   const refreshStatus = useGitStore((s) => s.refreshStatus)
   const push = useGitStore((s) => s.push)
   const getRemotes = useGitStore((s) => s.getRemotes)
+  const remotes = useGitStore((s) => s.remotes)
 
   const currentWorkspace = useWorkspaceStore((s) => {
     const { workspaces, currentWorkspaceId } = s
@@ -72,6 +76,8 @@ export function Header({
   const [pushState, setPushState] = useState<PushState>({ type: 'idle' })
   const [pullState, setPullState] = useState<PullState>({ type: 'idle' })
   const [error, setError] = useState<string | null>(null)
+  const [selectedRemote, setSelectedRemote] = useState<string>('origin')
+  const [showRemoteSelector, setShowRemoteSelector] = useState(false)
 
   const handleRefresh = useCallback(() => {
     if (currentWorkspace) {
@@ -91,13 +97,13 @@ export function Header({
     }
 
     const currentRemotes = useGitStore.getState().remotes
-    if (!currentRemotes.some((r) => r.name === 'origin')) {
-      setError(t('errors.noRemoteOrigin'))
+    if (!currentRemotes.some((r) => r.name === selectedRemote)) {
+      setError(t('errors.noRemote', { name: selectedRemote }))
       return
     }
 
     await doPush(status.branch, false)
-  }, [currentWorkspace, status?.branch, getRemotes, t])
+  }, [currentWorkspace, status?.branch, getRemotes, selectedRemote, t])
 
   const doPush = useCallback(
     async (branch: string, force: boolean) => {
@@ -108,7 +114,7 @@ export function Header({
       setError(null)
 
       try {
-        const result = await push(currentWorkspace.path, branch, 'origin', force, false)
+        const result = await push(currentWorkspace.path, branch, selectedRemote, force, false)
 
         if (result.success) {
           setPushState({ type: 'idle' })
@@ -128,7 +134,7 @@ export function Header({
         setIsPushing(false)
       }
     },
-    [currentWorkspace, push, t]
+    [currentWorkspace, push, selectedRemote, t]
   )
 
   const handleSetUpstreamAndPush = useCallback(async () => {
@@ -136,7 +142,7 @@ export function Header({
 
     setIsPushing(true)
     try {
-      const result = await push(currentWorkspace.path, pushState.branch, 'origin', false, true)
+      const result = await push(currentWorkspace.path, pushState.branch, selectedRemote, false, true)
       if (result.success) {
         setPushState({ type: 'idle' })
       } else {
@@ -148,7 +154,7 @@ export function Header({
     } finally {
       setIsPushing(false)
     }
-  }, [pushState, currentWorkspace, push, t])
+  }, [pushState, currentWorkspace, push, selectedRemote, t])
 
   const handleForcePush = useCallback(async () => {
     if (pushState.type !== 'confirming_force') return
@@ -196,6 +202,22 @@ export function Header({
       setIsPulling(false)
     }
   }, [currentWorkspace, status?.branch, refreshStatus, t])
+
+  // 远程选择器点击外部关闭
+  const remoteSelectorRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (remoteSelectorRef.current && !remoteSelectorRef.current.contains(event.target as Node)) {
+        setShowRemoteSelector(false)
+      }
+    }
+    if (showRemoteSelector) {
+      document.addEventListener('mousedown', handleClickOutside)
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+    }
+  }, [showRemoteSelector])
 
   const isOperating = isLoading || isPushing || isPulling
 
@@ -275,6 +297,46 @@ export function Header({
         >
           <Download size={14} />
         </Button>
+
+        {/* 远程选择器 - 仅当有多个远程时显示 */}
+        {remotes.length > 1 && (
+          <div className="relative" ref={remoteSelectorRef}>
+            <button
+              onClick={() => setShowRemoteSelector(!showRemoteSelector)}
+              className="flex items-center gap-1 px-2 py-1 text-xs text-text-secondary hover:text-text-primary hover:bg-background-hover rounded transition-colors"
+              title={t('remote.selectRemote')}
+            >
+              {selectedRemote}
+              <ChevronDown size={12} />
+            </button>
+            {showRemoteSelector && (
+              <div className="absolute right-0 z-50 w-36 py-1 mt-1 bg-background-elevated border border-border rounded-lg shadow-lg">
+                {remotes.map((remote) => (
+                  <button
+                    key={remote.name}
+                    onClick={() => {
+                      setSelectedRemote(remote.name)
+                      setShowRemoteSelector(false)
+                    }}
+                    className={cn(
+                      'flex items-center gap-2 w-full px-2 py-1.5 text-xs transition-colors',
+                      remote.name === selectedRemote
+                        ? 'bg-primary/10 text-primary'
+                        : 'hover:bg-background-hover text-text-primary'
+                    )}
+                  >
+                    {remote.name === selectedRemote ? (
+                      <Check size={12} className="shrink-0" />
+                    ) : (
+                      <span className="w-3" />
+                    )}
+                    <span className="truncate">{remote.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Push */}
         <Button

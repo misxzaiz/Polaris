@@ -148,6 +148,7 @@
   "remote": {
     "title": "Remote Repositories",
     "remote": "remote",
+    "selectRemote": "Select remote",
     "empty": "No remote repositories",
     "emptyHint": "Use git remote add to add a remote",
     "noUrl": "No URL",
@@ -218,6 +219,8 @@
     "title": "Stash",
     "save": "Save to Stash",
     "pop": "Apply Stash",
+    "drop": "Drop Stash",
+    "dropConfirm": "Are you sure you want to drop stash@{{{index}}}?\n\n{{message}}",
     "list": "Stash List",
     "empty": "No stashes saved",
     "messagePlaceholder": "Stash description (optional)",
@@ -268,8 +271,12 @@
     "rebaseBranchFailed": "Failed to rebase branch",
     "rebaseAbortFailed": "Failed to abort rebase",
     "rebaseContinueFailed": "Failed to continue rebase",
+    "stashSaveFailed": "Failed to save stash",
+    "stashPopFailed": "Failed to apply stash",
+    "stashDropFailed": "Failed to drop stash",
     "copyFailed": "Failed to copy",
-    "noRemoteOrigin": "No remote named \"origin\""
+    "noRemoteOrigin": "No remote named \"origin\"",
+    "noRemote": "No remote named \"{{name}}\""
   },
   "cherryPick": {
     "title": "Cherry-pick Commit",
