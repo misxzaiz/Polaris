@@ -152,6 +152,26 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
     })
   }, [status])
 
+  // 同步 selectedFiles 与实际文件列表（清理已不存在的路径）
+  useEffect(() => {
+    if (!status) return
+
+    const validPaths = new Set([
+      ...status.staged.map((f) => f.path),
+      ...status.unstaged.map((f) => f.path),
+      ...status.untracked,
+    ])
+
+    setSelectedFiles((prev) => {
+      const invalidPaths = [...prev].filter((p) => !validPaths.has(p))
+      if (invalidPaths.length === 0) return prev
+
+      const next = new Set(prev)
+      invalidPaths.forEach((p) => next.delete(p))
+      return next
+    })
+  }, [status])
+
   // 初始化仓库
   const handleInitRepository = useCallback(async () => {
     if (!currentWorkspace) return
