@@ -83,6 +83,22 @@ export interface GitCommit {
 }
 
 /**
+ * Git 提交文件变更信息
+ */
+export interface GitCommitFile {
+  /** 文件路径 */
+  path: string
+  /** 旧文件路径（重命名时） */
+  oldPath?: string
+  /** 变更类型 */
+  status: 'added' | 'deleted' | 'modified' | 'renamed'
+  /** 新增行数 */
+  additions: number
+  /** 删除行数 */
+  deletions: number
+}
+
+/**
  * Git 分支
  */
 export interface GitBranch {

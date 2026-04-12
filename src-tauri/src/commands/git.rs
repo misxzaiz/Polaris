@@ -409,6 +409,16 @@ pub fn git_get_log(
     GitService::get_log(&path, limit, skip, branch.as_deref()).map_err(GitError::from)
 }
 
+/// 获取单个提交的变更文件列表
+#[tauri::command]
+pub fn git_get_commit_changes(
+    workspacePath: String,
+    commitSha: String,
+) -> Result<Vec<GitCommitFile>, GitError> {
+    let path = PathBuf::from(workspacePath);
+    GitService::get_commit_changes(&path, &commitSha).map_err(GitError::from)
+}
+
 /// 批量暂存文件
 #[tauri::command]
 pub fn git_batch_stage(

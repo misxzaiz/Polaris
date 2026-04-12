@@ -241,7 +241,9 @@
     "noSearchResults": "未找到匹配的提交",
     "timeout": "请求超时 ({{timeout}}ms)",
     "invalidDataFormat": "数据格式错误，期望数组，实际为: {{type}}",
-    "currentBranch": "当前分支: {{branch}}"
+    "currentBranch": "当前分支: {{branch}}",
+    "changedFiles": "变更文件 ({{count}})",
+    "noChanges": "无变更文件"
   },
   "sync": {
     "upToDate": "已是最新",

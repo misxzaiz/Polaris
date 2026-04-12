@@ -159,6 +159,23 @@ pub struct GitCommit {
     pub parents: Vec<String>,
 }
 
+/// Git 提交文件变更信息
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitFile {
+    /// 文件路径
+    pub path: String,
+    /// 旧文件路径（重命名时）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    /// 变更类型: added, deleted, modified, renamed
+    pub status: String,
+    /// 新增行数
+    pub additions: usize,
+    /// 删除行数
+    pub deletions: usize,
+}
+
 // ============================================================================
 // Git 分支
 // ============================================================================

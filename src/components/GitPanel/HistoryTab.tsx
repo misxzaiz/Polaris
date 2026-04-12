@@ -11,7 +11,7 @@ import { GitCommit, User, Clock, RefreshCw, Loader2, ChevronDown, Cherry, Undo2,
 import { useGitStore } from '@/stores/gitStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useToastStore } from '@/stores/toastStore'
-import type { GitCommit as GitCommitType, GitCherryPickResult, GitRevertResult } from '@/types/git'
+import type { GitCommit as GitCommitType, GitCherryPickResult, GitRevertResult, GitCommitFile } from '@/types/git'
 
 const PAGE_SIZE = 20
 
@@ -38,9 +38,14 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
   const [conflictResult, setConflictResult] = useState<GitCherryPickResult | GitRevertResult | null>(null)
   const [processingType, setProcessingType] = useState<'cherry-pick' | 'revert' | null>(null)
 
+  // 提交详情状态
+  const [commitFiles, setCommitFiles] = useState<GitCommitFile[]>([])
+  const [isLoadingFiles, setIsLoadingFiles] = useState(false)
+
   const scrollContainerRef = useRef<HTMLDivElement>(null)
 
   const getLog = useGitStore((s) => s.getLog)
+  const getCommitChanges = useGitStore((s) => s.getCommitChanges)
   const cherryPick = useGitStore((s) => s.cherryPick)
   const cherryPickAbort = useGitStore((s) => s.cherryPickAbort)
   const cherryPickContinue = useGitStore((s) => s.cherryPickContinue)
@@ -141,6 +146,29 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
       }
     }
   }, [targetCommitSha, commits, onCommitSelected])
+
+  // 加载选中提交的变更文件列表
+  useEffect(() => {
+    if (!selectedCommit || !currentWorkspace) {
+      setCommitFiles([])
+      return
+    }
+
+    const loadCommitFiles = async () => {
+      setIsLoadingFiles(true)
+      try {
+        const files = await getCommitChanges(currentWorkspace.path, selectedCommit.sha)
+        setCommitFiles(files)
+      } catch (err) {
+        console.error('[HistoryTab] Failed to load commit files:', err)
+        setCommitFiles([])
+      } finally {
+        setIsLoadingFiles(false)
+      }
+    }
+
+    loadCommitFiles()
+  }, [selectedCommit, currentWorkspace, getCommitChanges])
 
   // 格式化时间
   const formatTime = (timestamp: number) => {
@@ -435,11 +463,17 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
 
       {/* 选中提交的详情 */}
       {selectedCommit && !showCherryPickDialog && !showRevertDialog && !conflictResult && (
-        <div className="border-t border-border-subtle p-4 bg-background-surface">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-mono text-text-tertiary">
-              {selectedCommit.shortSha}
-            </span>
+        <div className="border-t border-border-subtle bg-background-surface max-h-80 overflow-hidden flex flex-col">
+          {/* 标题栏 */}
+          <div className="px-4 py-3 border-b border-border-subtle flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono text-text-tertiary bg-background px-1.5 py-0.5 rounded">
+                {selectedCommit.shortSha}
+              </span>
+              <span className="text-sm font-medium text-text-primary truncate max-w-[200px]">
+                {selectedCommit.message.split('\n')[0]}
+              </span>
+            </div>
             <button
               onClick={() => setSelectedCommit(null)}
               className="text-xs text-text-tertiary hover:text-text-primary"
@@ -447,11 +481,73 @@ export function HistoryTab({ targetCommitSha, onCommitSelected }: HistoryTabProp
               {t('close', { ns: 'common' })}
             </button>
           </div>
-          <div className="text-sm text-text-primary whitespace-pre-wrap">
-            {selectedCommit.message}
+
+          {/* 提交信息 */}
+          <div className="px-4 py-2 border-b border-border-subtle shrink-0">
+            <div className="flex items-center gap-3 text-xs text-text-tertiary">
+              <span className="flex items-center gap-1">
+                <User size={10} />
+                {selectedCommit.author}
+              </span>
+              <span className="flex items-center gap-1">
+                <Clock size={10} />
+                {formatTime(selectedCommit.timestamp)}
+              </span>
+            </div>
+            {selectedCommit.message.split('\n').length > 1 && (
+              <div className="mt-2 text-xs text-text-secondary whitespace-pre-wrap">
+                {selectedCommit.message.split('\n').slice(1).join('\n').trim()}
+              </div>
+            )}
           </div>
-          <div className="mt-2 text-xs text-text-tertiary">
-            {selectedCommit.author} · {formatTime(selectedCommit.timestamp)}
+
+          {/* 变更文件列表 */}
+          <div className="flex-1 overflow-y-auto min-h-0">
+            <div className="px-4 py-2 text-xs font-medium text-text-tertiary sticky top-0 bg-background-surface">
+              {t('history.changedFiles', { count: commitFiles.length })}
+              {commitFiles.length > 0 && (
+                <span className="ml-2">
+                  (+{commitFiles.reduce((sum, f) => sum + f.additions, 0)} -{commitFiles.reduce((sum, f) => sum + f.deletions, 0)})
+                </span>
+              )}
+            </div>
+
+            {isLoadingFiles ? (
+              <div className="flex items-center justify-center py-4">
+                <Loader2 size={16} className="animate-spin text-text-tertiary" />
+              </div>
+            ) : commitFiles.length === 0 ? (
+              <div className="px-4 py-3 text-xs text-text-tertiary text-center">
+                {t('history.noChanges')}
+              </div>
+            ) : (
+              <div className="divide-y divide-border-subtle">
+                {commitFiles.map((file, idx) => (
+                  <div
+                    key={idx}
+                    className="px-4 py-2 flex items-center gap-2 hover:bg-background-hover transition-colors"
+                  >
+                    <span className={`w-4 h-4 flex items-center justify-center text-xs font-medium rounded ${
+                      file.status === 'added' ? 'text-success bg-success/10' :
+                      file.status === 'deleted' ? 'text-danger bg-danger/10' :
+                      file.status === 'renamed' ? 'text-warning bg-warning/10' :
+                      'text-primary bg-primary/10'
+                    }`}>
+                      {file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : file.status === 'renamed' ? 'R' : 'M'}
+                    </span>
+                    <span className="flex-1 text-xs font-mono text-text-primary truncate">
+                      {file.path}
+                    </span>
+                    <span className="text-xs text-success">
+                      {file.additions > 0 ? `+${file.additions}` : ''}
+                    </span>
+                    <span className="text-xs text-danger">
+                      {file.deletions > 0 ? `-${file.deletions}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

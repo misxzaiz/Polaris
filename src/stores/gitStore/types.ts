@@ -20,6 +20,7 @@ import type {
   GitCherryPickResult,
   GitRevertResult,
   GitCommit,
+  GitCommitFile,
   GitTag,
   GitBlameResult,
   BatchStageResult,
@@ -187,6 +188,7 @@ export interface CommitActions {
   discardChanges: (workspacePath: string, filePath: string) => Promise<void>
   batchStage: (workspacePath: string, filePaths: string[]) => Promise<BatchStageResult>
   getLog: (workspacePath: string, limit?: number, skip?: number, branch?: string) => Promise<GitCommit[]>
+  getCommitChanges: (workspacePath: string, commitSha: string) => Promise<GitCommitFile[]>
 }
 
 /**

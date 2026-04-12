@@ -36,7 +36,7 @@ pub use remote::{
     get_remotes, detect_git_host, add_remote, delete_remote,
     push_branch, push_set_upstream, create_pr, get_pr_status, pull,
 };
-pub use log::{get_log, blame_file};
+pub use log::{get_log, blame_file, get_commit_changes};
 pub use stash::{stash_save, stash_list, stash_pop, stash_drop};
 pub use gitignore::{get_gitignore, save_gitignore, add_to_gitignore, get_gitignore_templates};
 
@@ -44,7 +44,7 @@ use std::path::Path;
 
 use crate::models::git::{
     BatchStageResult, CreatePROptions, GitBlameResult, GitBranch, GitCherryPickResult,
-    GitCommit, GitDiffEntry, GitIgnoreResult, GitIgnoreTemplate, GitMergeResult, GitPullResult,
+    GitCommit, GitCommitFile, GitDiffEntry, GitIgnoreResult, GitIgnoreTemplate, GitMergeResult, GitPullResult,
     GitRebaseResult, GitRemote, GitRepositoryStatus, GitRevertResult, GitStashEntry, GitTag,
     GitServiceError, PullRequest,
 };
@@ -336,6 +336,11 @@ impl GitService {
     /// 获取文件 Blame 信息
     pub fn blame_file(path: &Path, file_path: &str) -> Result<GitBlameResult, GitServiceError> {
         blame_file(path, file_path)
+    }
+
+    /// 获取单个提交的变更文件列表
+    pub fn get_commit_changes(path: &Path, commit_sha: &str) -> Result<Vec<GitCommitFile>, GitServiceError> {
+        get_commit_changes(path, commit_sha)
     }
 
     // ========================================================================

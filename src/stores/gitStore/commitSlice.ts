@@ -7,7 +7,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { CommitSlice } from './types'
 import { parseGitError } from './types'
-import type { GitCommit, BatchStageResult } from '@/types/git'
+import type { GitCommit, GitCommitFile, BatchStageResult } from '@/types/git'
 
 /**
  * 创建 Commit 操作 Slice
@@ -146,6 +146,20 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
       })
       set({ commits })
       return commits
+    } catch (err) {
+      set({ error: parseGitError(err) })
+      return []
+    }
+  },
+
+  // 获取单个提交的变更文件列表
+  async getCommitChanges(workspacePath: string, commitSha: string) {
+    try {
+      const files = await invoke<GitCommitFile[]>('git_get_commit_changes', {
+        workspacePath,
+        commitSha,
+      })
+      return files
     } catch (err) {
       set({ error: parseGitError(err) })
       return []

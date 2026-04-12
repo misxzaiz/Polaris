@@ -241,7 +241,9 @@
     "noSearchResults": "No matching commits found",
     "timeout": "Request timeout ({{timeout}}ms)",
     "invalidDataFormat": "Invalid data format, expected array, got: {{type}}",
-    "currentBranch": "Current branch: {{branch}}"
+    "currentBranch": "Current branch: {{branch}}",
+    "changedFiles": "Changed files ({{count}})",
+    "noChanges": "No changes"
   },
   "sync": {
     "upToDate": "Up to date",
