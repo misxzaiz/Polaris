@@ -7,9 +7,9 @@
  * - FileList: 扁平化文件列表
  */
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { GitPullRequest, X, GitCommit, FolderGit2, Loader2 } from 'lucide-react'
+import { GitPullRequest, X, GitCommit, FolderGit2, Loader2, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useGitStore } from '@/stores/gitStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useToastStore } from '@/stores/toastStore'
@@ -209,6 +209,68 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
     setSelectedFiles(new Set())
   }, [])
 
+  // 所有变更文件列表（用于文件导航）
+  const allChangedFiles = useMemo(() => {
+    if (!status) return []
+    return [
+      ...status.staged.map((f) => ({ path: f.path, status: f.status, type: 'staged' as const })),
+      ...status.unstaged.map((f) => ({ path: f.path, status: f.status, type: 'unstaged' as const })),
+      ...status.untracked.map((path) => ({ path, status: 'Untracked' as const, type: 'untracked' as const })),
+    ]
+  }, [status])
+
+  // 当前文件在列表中的索引
+  const currentFileIndex = useMemo(() => {
+    if (!selectedDiff) return -1
+    return allChangedFiles.findIndex((f) => f.path === selectedDiff.file_path)
+  }, [allChangedFiles, selectedDiff])
+
+  // 切换到上一个文件
+  const handlePrevFile = useCallback(async () => {
+    if (currentFileIndex <= 0 || !currentWorkspace) return
+    const prevFile = allChangedFiles[currentFileIndex - 1]
+    setIsDiffLoading(true)
+    try {
+      if (prevFile.type === 'untracked') {
+        const diff = await getWorktreeFileDiff(currentWorkspace.path, prevFile.path)
+        setSelectedDiff(diff)
+      } else {
+        const diff =
+          prevFile.type === 'staged'
+            ? await getIndexFileDiff(currentWorkspace.path, prevFile.path)
+            : await getWorktreeFileDiff(currentWorkspace.path, prevFile.path)
+        setSelectedDiff(diff)
+      }
+    } catch (err) {
+      logger.error('[GitPanel] 切换到上一个文件失败:', err)
+    } finally {
+      setIsDiffLoading(false)
+    }
+  }, [currentFileIndex, allChangedFiles, currentWorkspace, getWorktreeFileDiff, getIndexFileDiff])
+
+  // 切换到下一个文件
+  const handleNextFile = useCallback(async () => {
+    if (currentFileIndex < 0 || currentFileIndex >= allChangedFiles.length - 1 || !currentWorkspace) return
+    const nextFile = allChangedFiles[currentFileIndex + 1]
+    setIsDiffLoading(true)
+    try {
+      if (nextFile.type === 'untracked') {
+        const diff = await getWorktreeFileDiff(currentWorkspace.path, nextFile.path)
+        setSelectedDiff(diff)
+      } else {
+        const diff =
+          nextFile.type === 'staged'
+            ? await getIndexFileDiff(currentWorkspace.path, nextFile.path)
+            : await getWorktreeFileDiff(currentWorkspace.path, nextFile.path)
+        setSelectedDiff(diff)
+      }
+    } catch (err) {
+      logger.error('[GitPanel] 切换到下一个文件失败:', err)
+    } finally {
+      setIsDiffLoading(false)
+    }
+  }, [currentFileIndex, allChangedFiles, currentWorkspace, getWorktreeFileDiff, getIndexFileDiff])
+
   const useInternalDiff = !onOpenDiffInTab
 
   // 非 Git 仓库视图
@@ -301,9 +363,33 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
       {/* Diff 查看器（覆盖模式） */}
       {useInternalDiff && selectedDiff && (
         <div className="flex-1 overflow-hidden flex flex-col min-h-0">
-          <div className="px-3 py-2 text-xs font-medium text-text-secondary bg-background-surface border-b border-border-subtle flex items-center justify-between shrink-0">
-            <span className="truncate">{selectedDiff.file_path}</span>
-            <div className="flex items-center gap-1">
+          <div className="px-3 py-2 text-xs font-medium text-text-secondary bg-background-surface border-b border-border-subtle flex items-center justify-between shrink-0 gap-2">
+            {/* 文件导航 */}
+            <div className="flex items-center gap-1 min-w-0">
+              <button
+                onClick={handlePrevFile}
+                disabled={currentFileIndex <= 0 || isDiffLoading}
+                className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-hover rounded transition-colors disabled:opacity-30 disabled:cursor-not-allowed shrink-0"
+                title={t('diff.prevFile')}
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <span className="text-text-tertiary shrink-0">
+                {currentFileIndex + 1}/{allChangedFiles.length}
+              </span>
+              <button
+                onClick={handleNextFile}
+                disabled={currentFileIndex >= allChangedFiles.length - 1 || isDiffLoading}
+                className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-hover rounded transition-colors disabled:opacity-30 disabled:cursor-not-allowed shrink-0"
+                title={t('diff.nextFile')}
+              >
+                <ChevronRight size={14} />
+              </button>
+            </div>
+            {/* 文件名 */}
+            <span className="truncate flex-1 min-w-0 text-center">{selectedDiff.file_path}</span>
+            {/* 操作按钮 */}
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 onClick={() => handleOpenBlame(selectedDiff.file_path)}
                 className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-hover rounded transition-colors"

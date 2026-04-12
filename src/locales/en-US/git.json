@@ -360,6 +360,8 @@
     "diffSummary": "Diff Summary",
     "linesAdded": "lines added",
     "linesRemoved": "lines removed",
-    "noChanges": "No changes"
+    "noChanges": "No changes",
+    "prevFile": "Previous file",
+    "nextFile": "Next file"
   }
 }

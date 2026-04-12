@@ -360,6 +360,8 @@
     "diffSummary": "差异摘要",
     "linesAdded": "行添加",
     "linesRemoved": "行删除",
-    "noChanges": "无变化"
+    "noChanges": "无变化",
+    "prevFile": "上一个文件",
+    "nextFile": "下一个文件"
   }
 }
