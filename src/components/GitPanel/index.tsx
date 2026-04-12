@@ -1,32 +1,33 @@
 /**
- * Git 面板主组件
+ * Git 面板主组件（重构版）
+ *
+ * 新布局：
+ * - Header: 分支选择器 + 同步状态 + Push/Pull + 更多菜单
+ * - CommitArea: 提交信息输入 + 提交按钮
+ * - FileList: 扁平化文件列表
  */
 
 import { useEffect, useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight, GitPullRequest, X, Check, RotateCcw, MoreHorizontal, GitBranch, FolderGit2, FileText, History, Archive, Globe, Tag, GitCommit, FileX } from 'lucide-react'
+import { GitPullRequest, X, GitCommit, FolderGit2, Loader2 } from 'lucide-react'
 import { useGitStore } from '@/stores/gitStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useToastStore } from '@/stores/toastStore'
-import { GitStatusHeader } from './GitStatusHeader'
+import { Header } from './Header'
+import { CommitArea } from './CommitArea'
 import { FileChangesList } from './FileChangesList'
-import { CommitInput } from './CommitInput'
-import { QuickActions } from './QuickActions'
 import { HistoryTab } from './HistoryTab'
 import { BranchTab } from './BranchTab'
 import { StashTab } from './StashTab'
-import { RemoteTab } from './RemoteTab'
 import { TagsTab } from './TagsTab'
 import { BlameView } from './BlameView'
 import { GitignoreTab } from './GitignoreTab'
 import { DiffViewer } from '@/components/Diff/DiffViewer'
 import { Button } from '@/components/Common/Button'
-import { DropdownMenu } from '@/components/Common/DropdownMenu'
-import { ConfirmDialog } from '@/components/Common/ConfirmDialog'
 import { logger } from '@/utils/logger'
 import type { GitFileChange, GitDiffEntry } from '@/types'
 
-type TabType = 'changes' | 'history' | 'branch' | 'remote' | 'tags' | 'stash' | 'gitignore'
+type MoreViewType = 'none' | 'history' | 'branch' | 'stash' | 'tags' | 'gitignore'
 
 interface GitPanelProps {
   className?: string
@@ -35,120 +36,114 @@ interface GitPanelProps {
 
 export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
   const { t } = useTranslation('git')
-  const { status, isLoading, error, refreshStatus, getWorktreeFileDiff, getIndexFileDiff, stageFile, unstageFile, discardChanges, initRepository } = useGitStore()
+  const {
+    status,
+    error,
+    refreshStatus,
+    getWorktreeFileDiff,
+    getIndexFileDiff,
+    initRepository,
+  } = useGitStore()
+
   const currentWorkspace = useWorkspaceStore((s) => {
-    // 优先使用文件浏览器的 viewingWorkspaceId，如果没有则使用 currentWorkspaceId
     const { workspaces, currentWorkspaceId, viewingWorkspaceId } = s
     const targetId = viewingWorkspaceId || currentWorkspaceId
-    return workspaces.find(w => w.id === targetId) || null
+    return workspaces.find((w) => w.id === targetId) || null
   })
   const toast = useToastStore()
 
-  const [activeTab, setActiveTab] = useState<TabType>('changes')
+  // 视图状态
+  const [moreView, setMoreView] = useState<MoreViewType>('none')
   const [selectedDiff, setSelectedDiff] = useState<GitDiffEntry | null>(null)
   const [isDiffLoading, setIsDiffLoading] = useState(false)
   const [showBlame, setShowBlame] = useState(false)
   const [blameFilePath, setBlameFilePath] = useState<string | null>(null)
   const [targetCommitSha, setTargetCommitSha] = useState<string | null>(null)
 
-  const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
-  const [isBatchOperating, setIsBatchOperating] = useState(false)
-  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(null)
+  // 初始化仓库状态
   const [isInitializing, setIsInitializing] = useState(false)
   const [showInitPrompt, setShowInitPrompt] = useState(false)
   const [initBranchName, setInitBranchName] = useState('main')
-  // 确认对话框状态
-  const [confirmDialog, setConfirmDialog] = useState<{
-    show: boolean;
-    title?: string;
-    message: string;
-    type?: 'danger' | 'warning' | 'info';
-    onConfirm: () => void;
-  } | null>(null)
 
-  const handleFileClick = async (file: GitFileChange, type: 'staged' | 'unstaged') => {
-    if (!currentWorkspace) return
+  // 文件选择状态
+  const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set())
 
-    logger.debug('[GitPanel] handleFileClick 被调用:', {
-      filePath: file.path,
-      type,
-      timestamp: new Date().toISOString()
-    })
-
-    setIsDiffLoading(true)
-    try {
-      const diff = type === 'staged'
-        ? await getIndexFileDiff(currentWorkspace.path, file.path)
-        : await getWorktreeFileDiff(currentWorkspace.path, file.path)
-
-      logger.debug('[GitPanel] 获取到 diff:', {
-        filePath: diff.file_path,
-        changeType: diff.change_type,
-        oldContentLength: diff.old_content?.length ?? 0,
-        newContentLength: diff.new_content?.length ?? 0,
-        contentOmitted: diff.content_omitted,
-        timestamp: new Date().toISOString()
-      })
-
-      if (onOpenDiffInTab) {
-        onOpenDiffInTab(diff)
-      } else {
-        setSelectedDiff(diff)
-      }
-    } catch (err) {
-      logger.error('[GitPanel] 获取文件 diff 失败:', err)
-      toast.error(t('errors.getDiffFailed'), err instanceof Error ? err.message : String(err))
-    } finally {
-      setIsDiffLoading(false)
+  // 刷新状态
+  useEffect(() => {
+    if (currentWorkspace) {
+      refreshStatus(currentWorkspace.path)
     }
-  }
+  }, [currentWorkspace?.path, refreshStatus])
 
-  const handleUntrackedFileClick = async (filePath: string) => {
-    if (!currentWorkspace) return
+  // 点击文件查看 diff
+  const handleFileClick = useCallback(
+    async (file: GitFileChange, type: 'staged' | 'unstaged') => {
+      if (!currentWorkspace) return
 
-    setIsDiffLoading(true)
-    try {
-      const diff = await getWorktreeFileDiff(currentWorkspace.path, filePath)
+      logger.debug('[GitPanel] handleFileClick:', { filePath: file.path, type })
 
-      if (onOpenDiffInTab) {
-        onOpenDiffInTab(diff)
-      } else {
-        setSelectedDiff(diff)
+      setIsDiffLoading(true)
+      try {
+        const diff =
+          type === 'staged'
+            ? await getIndexFileDiff(currentWorkspace.path, file.path)
+            : await getWorktreeFileDiff(currentWorkspace.path, file.path)
+
+        if (onOpenDiffInTab) {
+          onOpenDiffInTab(diff)
+        } else {
+          setSelectedDiff(diff)
+        }
+      } catch (err) {
+        logger.error('[GitPanel] 获取文件 diff 失败:', err)
+        toast.error(t('errors.getDiffFailed'), err instanceof Error ? err.message : String(err))
+      } finally {
+        setIsDiffLoading(false)
       }
-    } catch (err) {
-      logger.error('[GitPanel] 获取未跟踪文件 diff 失败:', err)
-      toast.error(t('errors.getDiffFailed'), err instanceof Error ? err.message : String(err))
-    } finally {
-      setIsDiffLoading(false)
-    }
-  }
+    },
+    [currentWorkspace, getIndexFileDiff, getWorktreeFileDiff, onOpenDiffInTab, toast, t]
+  )
 
-  const handleCloseDiff = () => {
+  // 点击未跟踪文件
+  const handleUntrackedFileClick = useCallback(
+    async (filePath: string) => {
+      if (!currentWorkspace) return
+
+      setIsDiffLoading(true)
+      try {
+        const diff = await getWorktreeFileDiff(currentWorkspace.path, filePath)
+
+        if (onOpenDiffInTab) {
+          onOpenDiffInTab(diff)
+        } else {
+          setSelectedDiff(diff)
+        }
+      } catch (err) {
+        logger.error('[GitPanel] 获取未跟踪文件 diff 失败:', err)
+        toast.error(t('errors.getDiffFailed'), err instanceof Error ? err.message : String(err))
+      } finally {
+        setIsDiffLoading(false)
+      }
+    },
+    [currentWorkspace, getWorktreeFileDiff, onOpenDiffInTab, toast, t]
+  )
+
+  // 关闭 diff
+  const handleCloseDiff = useCallback(() => {
     setSelectedDiff(null)
-  }
-
-  const toggleFileSelection = useCallback((path: string) => {
-    setSelectedFiles(prev => {
-      const next = new Set(prev)
-      if (next.has(path)) {
-        next.delete(path)
-      } else {
-        next.add(path)
-      }
-      return next
-    })
   }, [])
 
+  // 全选/取消全选
   const toggleSelectAll = useCallback(() => {
     if (!status) return
 
     const allPaths = [
-      ...status.staged.map(f => f.path),
-      ...status.unstaged.map(f => f.path),
-      ...status.untracked
+      ...status.staged.map((f) => f.path),
+      ...status.unstaged.map((f) => f.path),
+      ...status.untracked,
     ]
 
-    setSelectedFiles(prev => {
+    setSelectedFiles((prev) => {
       if (prev.size === allPaths.length && allPaths.length > 0) {
         return new Set()
       } else {
@@ -157,106 +152,7 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
     })
   }, [status])
 
-  const handleBatchStage = useCallback(async () => {
-    if (!currentWorkspace || selectedFiles.size === 0) return
-
-    setIsBatchOperating(true)
-    try {
-      const stageablePaths = Array.from(selectedFiles).filter(path => {
-        return status?.unstaged.some(f => f.path === path) ||
-               status?.untracked.includes(path)
-      })
-
-      setBatchProgress({ current: 0, total: stageablePaths.length })
-
-      for (let i = 0; i < stageablePaths.length; i++) {
-        const path = stageablePaths[i]
-        await stageFile(currentWorkspace.path, path)
-        setBatchProgress({ current: i + 1, total: stageablePaths.length })
-      }
-
-      await refreshStatus(currentWorkspace.path)
-      setSelectedFiles(new Set())
-      toast.success(t('batchStageSuccess'))
-    } catch (err) {
-      toast.error(t('errors.batchStageFailed'), err instanceof Error ? err.message : String(err))
-      // 操作失败后刷新状态
-      await refreshStatus(currentWorkspace.path)
-    } finally {
-      setIsBatchOperating(false)
-      setBatchProgress(null)
-    }
-  }, [currentWorkspace, selectedFiles, status, stageFile, refreshStatus, toast])
-
-  const handleBatchUnstage = useCallback(async () => {
-    if (!currentWorkspace || selectedFiles.size === 0) return
-
-    setIsBatchOperating(true)
-    try {
-      const unstageablePaths = Array.from(selectedFiles).filter(path => {
-        return status?.staged.some(f => f.path === path)
-      })
-
-      setBatchProgress({ current: 0, total: unstageablePaths.length })
-
-      for (let i = 0; i < unstageablePaths.length; i++) {
-        const path = unstageablePaths[i]
-        await unstageFile(currentWorkspace.path, path)
-        setBatchProgress({ current: i + 1, total: unstageablePaths.length })
-      }
-
-      await refreshStatus(currentWorkspace.path)
-      setSelectedFiles(new Set())
-      toast.success(t('batchUnstageSuccess'))
-    } catch (err) {
-      toast.error(t('errors.batchUnstageFailed'), err instanceof Error ? err.message : String(err))
-      // 操作失败后刷新状态
-      await refreshStatus(currentWorkspace.path)
-    } finally {
-      setIsBatchOperating(false)
-      setBatchProgress(null)
-    }
-  }, [currentWorkspace, selectedFiles, status, unstageFile, refreshStatus, toast])
-
-  const handleBatchDiscard = useCallback(() => {
-    if (!currentWorkspace || selectedFiles.size === 0) return
-
-    setConfirmDialog({
-      show: true,
-      title: t('confirmDiscardTitle'),
-      message: t('confirmDiscard', { count: selectedFiles.size }),
-      type: 'danger',
-      onConfirm: async () => {
-        setConfirmDialog(null)
-        setIsBatchOperating(true)
-        try {
-          const discardablePaths = Array.from(selectedFiles).filter(path => {
-            return status?.unstaged.some(f => f.path === path)
-          })
-
-          setBatchProgress({ current: 0, total: discardablePaths.length })
-
-          for (let i = 0; i < discardablePaths.length; i++) {
-            const path = discardablePaths[i]
-            await discardChanges(currentWorkspace.path, path)
-            setBatchProgress({ current: i + 1, total: discardablePaths.length })
-          }
-
-          await refreshStatus(currentWorkspace.path)
-          setSelectedFiles(new Set())
-          toast.success(t('batchDiscardSuccess'))
-        } catch (err) {
-          toast.error(t('errors.batchDiscardFailed'), err instanceof Error ? err.message : String(err))
-          // 操作失败后刷新状态
-          await refreshStatus(currentWorkspace.path)
-        } finally {
-          setIsBatchOperating(false)
-          setBatchProgress(null)
-        }
-      }
-    })
-  }, [currentWorkspace, selectedFiles, status, discardChanges, refreshStatus, toast, t])
-
+  // 初始化仓库
   const handleInitRepository = useCallback(async () => {
     if (!currentWorkspace) return
 
@@ -272,36 +168,29 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
     } finally {
       setIsInitializing(false)
     }
-  }, [currentWorkspace, initBranchName, initRepository, toast])
+  }, [currentWorkspace, initBranchName, initRepository, toast, t])
+
+  // 打开 Blame
+  const handleOpenBlame = useCallback((filePath: string) => {
+    setBlameFilePath(filePath)
+    setShowBlame(true)
+  }, [])
+
+  // 打开更多视图
+  const handleOpenHistory = useCallback(() => setMoreView('history'), [])
+  const handleOpenBranchManager = useCallback(() => setMoreView('branch'), [])
+  const handleOpenStash = useCallback(() => setMoreView('stash'), [])
+  const handleOpenTags = useCallback(() => setMoreView('tags'), [])
+  const handleOpenGitignore = useCallback(() => setMoreView('gitignore'), [])
+  const handleCloseMoreView = useCallback(() => setMoreView('none'), [])
 
   const useInternalDiff = !onOpenDiffInTab
 
-  useEffect(() => {
-    if (currentWorkspace) {
-      refreshStatus(currentWorkspace.path)
-    }
-  }, [currentWorkspace?.path])
-
-  const hasChanges =
-    status &&
-    (status.staged.length > 0 ||
-     status.unstaged.length > 0 ||
-     status.untracked.length > 0)
-
-  const tabs = [
-    { id: 'changes' as const, icon: FileText, label: t('tabs.changes'), count: hasChanges ? (status.staged.length + status.unstaged.length + status.untracked.length) : 0 },
-    { id: 'history' as const, icon: History, label: t('tabs.history'), count: 0 },
-    { id: 'branch' as const, icon: GitBranch, label: t('tabs.branch'), count: 0 },
-    { id: 'remote' as const, icon: Globe, label: t('tabs.remote'), count: 0 },
-    { id: 'tags' as const, icon: Tag, label: t('tabs.tags'), count: 0 },
-    { id: 'stash' as const, icon: Archive, label: t('tabs.stash'), count: 0 },
-    { id: 'gitignore' as const, icon: FileX, label: t('tabs.gitignore'), count: 0 },
-  ]
-
+  // 非 Git 仓库视图
   if (!status) {
     return (
       <div className={`h-full flex flex-col ${className}`}>
-        <div className="flex items-center justify-between px-4 py-3 border-b border-border-subtle">
+        <div className="flex items-center justify-between px-3 py-2 border-b border-border-subtle shrink-0">
           <div className="flex items-center gap-2">
             <GitPullRequest size={16} className="text-primary" />
             <span className="text-sm font-medium text-text-primary">Git</span>
@@ -320,7 +209,7 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
               <div className="text-xs text-text-tertiary break-all text-center max-w-full">
                 {t('workspacePath')}: {currentWorkspace.path}
               </div>
-              
+
               {!showInitPrompt ? (
                 <Button
                   variant="primary"
@@ -328,7 +217,6 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
                   onClick={() => setShowInitPrompt(true)}
                   className="mt-2"
                 >
-                  <GitBranch size={14} className="mr-1" />
                   {t('init.button')}
                 </Button>
               ) : (
@@ -362,7 +250,7 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
                       onClick={handleInitRepository}
                       disabled={isInitializing || !initBranchName.trim()}
                     >
-                      {isInitializing ? t('init.initializing') : t('init.confirm')}
+                      {isInitializing ? <Loader2 size={14} className="animate-spin" /> : t('init.confirm')}
                     </Button>
                   </div>
                 </div>
@@ -376,186 +264,116 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
 
   return (
     <div className={`h-full flex flex-col ${className}`}>
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border-subtle shrink-0">
-        <div className="flex items-center gap-2">
-          <GitPullRequest size={16} className="text-primary" />
-          <span className="text-sm font-medium text-text-primary">{t('title')}</span>
-        </div>
-        {useInternalDiff && selectedDiff && (
-          <button
-            onClick={handleCloseDiff}
-            className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-surface rounded transition-all"
-            title={t('closeDiff')}
-          >
-            <X size={14} />
-          </button>
-        )}
-        {!(useInternalDiff && selectedDiff) && <ChevronRight size={14} className="text-text-tertiary" />}
-      </div>
+      {/* Header */}
+      <Header
+        onOpenHistory={handleOpenHistory}
+        onOpenBranchManager={handleOpenBranchManager}
+        onOpenStash={handleOpenStash}
+        onOpenTags={handleOpenTags}
+        onOpenGitignore={handleOpenGitignore}
+      />
 
+      {/* Diff 查看器（覆盖模式） */}
       {useInternalDiff && selectedDiff && (
-        <div className="flex-1 overflow-hidden flex flex-col min-h-0 border-b border-border-subtle">
-          {isDiffLoading ? (
-            <div className="flex-1 flex items-center justify-center text-text-tertiary text-sm">
-              {t('loading')}
+        <div className="flex-1 overflow-hidden flex flex-col min-h-0">
+          <div className="px-3 py-2 text-xs font-medium text-text-secondary bg-background-surface border-b border-border-subtle flex items-center justify-between shrink-0">
+            <span className="truncate">{selectedDiff.file_path}</span>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => handleOpenBlame(selectedDiff.file_path)}
+                className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-hover rounded transition-colors"
+                title={t('blame.button')}
+              >
+                <GitCommit size={14} />
+              </button>
+              <button
+                onClick={handleCloseDiff}
+                className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-hover rounded transition-colors"
+                title={t('closeDiff')}
+              >
+                <X size={14} />
+              </button>
             </div>
-          ) : (
-            <div className="h-full">
-              <div className="px-4 py-2 text-xs font-medium text-text-secondary bg-background-surface border-b border-border-subtle flex items-center justify-between">
-                <span className="truncate">{selectedDiff.file_path}</span>
-                <button
-                  onClick={() => {
-                    setBlameFilePath(selectedDiff.file_path)
-                    setShowBlame(true)
-                  }}
-                  className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-hover rounded transition-colors"
-                  title={t('blame.button')}
-                >
-                  <GitCommit size={14} />
-                </button>
+          </div>
+          <div className="flex-1">
+            {isDiffLoading ? (
+              <div className="flex items-center justify-center h-full text-text-tertiary text-sm">
+                <Loader2 size={20} className="animate-spin" />
               </div>
-              <div className="h-[calc(100%-32px)]">
-                <DiffViewer
-                  oldContent={selectedDiff.old_content}
-                  newContent={selectedDiff.new_content}
-                  changeType={selectedDiff.change_type}
-                  statusHint={selectedDiff.status_hint}
-                  contentOmitted={selectedDiff.content_omitted ?? false}
-                />
-              </div>
-            </div>
-          )}
+            ) : (
+              <DiffViewer
+                oldContent={selectedDiff.old_content}
+                newContent={selectedDiff.new_content}
+                changeType={selectedDiff.change_type}
+                statusHint={selectedDiff.status_hint}
+                contentOmitted={selectedDiff.content_omitted ?? false}
+              />
+            )}
+          </div>
         </div>
       )}
 
-      {!(useInternalDiff && selectedDiff) && (
+      {/* 更多视图（覆盖模式） */}
+      {moreView !== 'none' && !selectedDiff && (
         <div className="flex-1 overflow-hidden flex flex-col min-h-0">
-          <div className="flex items-center border-b border-border-subtle shrink-0 overflow-x-auto">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                title={tab.label}
-                className={`flex-1 min-w-0 flex items-center justify-center gap-1 px-1.5 py-2 text-xs font-medium transition-colors ${
-                  activeTab === tab.id
-                    ? 'text-primary border-b-2 border-primary bg-primary/5'
-                    : 'text-text-tertiary hover:text-text-primary hover:bg-background-hover'
-                }`}
-              >
-                <tab.icon size={14} />
-                {tab.count > 0 && (
-                  <span className="flex items-center justify-center min-w-[14px] h-4 px-1 text-[10px] bg-primary/20 text-primary rounded-full">
-                    {tab.count}
-                  </span>
-                )}
-              </button>
-            ))}
+          {/* 返回按钮 */}
+          <div className="px-3 py-2 border-b border-border-subtle flex items-center gap-2 shrink-0">
+            <button
+              onClick={handleCloseMoreView}
+              className="text-xs text-text-secondary hover:text-text-primary"
+            >
+              ← {t('back', { ns: 'common' })}
+            </button>
+            <span className="text-sm font-medium text-text-primary">
+              {moreView === 'history' && t('tabs.history')}
+              {moreView === 'branch' && t('tabs.branch')}
+              {moreView === 'stash' && t('tabs.stash')}
+              {moreView === 'tags' && t('tabs.tags')}
+              {moreView === 'gitignore' && t('tabs.gitignore')}
+            </span>
           </div>
 
-          <div className="flex-1 overflow-hidden flex flex-col min-h-0">
-          {activeTab === 'changes' && (
-            <>
-              <GitStatusHeader
-                status={status}
-                isLoading={isLoading}
-                onRefresh={() => currentWorkspace && refreshStatus(currentWorkspace.path)}
+          <div className="flex-1 overflow-hidden">
+            {moreView === 'history' && (
+              <HistoryTab
+                targetCommitSha={targetCommitSha}
+                onCommitSelected={() => setTargetCommitSha(null)}
               />
-
-              {selectedFiles.size > 0 && (
-                <div className="px-3 py-2 bg-primary/5 border-b border-primary/20 flex items-center justify-between gap-2">
-                  <span className="text-xs text-text-secondary flex-1 truncate">
-                    {batchProgress
-                      ? t('batchProgress', { current: batchProgress.current, total: batchProgress.total })
-                      : t('selectedFiles', { count: selectedFiles.size })
-                    }
-                  </span>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={handleBatchStage}
-                      disabled={isBatchOperating || isLoading}
-                      className="px-2"
-                      title={t('stageSelected')}
-                    >
-                      <Check size={14} />
-                    </Button>
-
-                    <DropdownMenu
-                      trigger={
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={isBatchOperating || isLoading}
-                          className="px-2"
-                          title={t('moreActions')}
-                        >
-                          <MoreHorizontal size={14} />
-                        </Button>
-                      }
-                      align="right"
-                      items={[
-                        {
-                          key: 'unstage',
-                          label: t('unstage'),
-                          icon: <X size={14} />,
-                          onClick: handleBatchUnstage,
-                        },
-                        {
-                          key: 'discard',
-                          label: t('discard'),
-                          icon: <RotateCcw size={14} />,
-                          variant: 'danger',
-                          onClick: handleBatchDiscard,
-                        },
-                      ]}
-                    />
-                  </div>
-                </div>
-              )}
-
-              <FileChangesList
-                staged={status.staged}
-                unstaged={status.unstaged}
-                untracked={status.untracked}
-                workspacePath={currentWorkspace?.path || ''}
-                onFileClick={handleFileClick}
-                onUntrackedFileClick={handleUntrackedFileClick}
-                onBlame={(filePath) => {
-                  setBlameFilePath(filePath)
-                  setShowBlame(true)
-                }}
-                selectedFiles={selectedFiles}
-                onToggleFileSelection={toggleFileSelection}
-                onSelectAll={toggleSelectAll}
-                isSelectionDisabled={isBatchOperating}
-              />
-
-              {error && (
-                <div className="px-4 py-2 mx-4 mb-2 text-xs text-danger bg-danger/10 border border-danger/20 rounded-lg">
-                  {error}
-                </div>
-              )}
-
-              {hasChanges && <CommitInput selectedFiles={selectedFiles} />}
-              <QuickActions hasChanges={hasChanges ?? false} />
-            </>
-          )}
-
-          {activeTab === 'history' && (
-            <HistoryTab
-              targetCommitSha={targetCommitSha}
-              onCommitSelected={() => setTargetCommitSha(null)}
-            />
-          )}
-          {activeTab === 'branch' && <BranchTab />}
-          {activeTab === 'remote' && <RemoteTab />}
-          {activeTab === 'tags' && <TagsTab />}
-          {activeTab === 'stash' && <StashTab />}
-          {activeTab === 'gitignore' && <GitignoreTab />}
+            )}
+            {moreView === 'branch' && <BranchTab />}
+            {moreView === 'stash' && <StashTab />}
+            {moreView === 'tags' && <TagsTab />}
+            {moreView === 'gitignore' && <GitignoreTab />}
           </div>
         </div>
+      )}
+
+      {/* 主视图 */}
+      {moreView === 'none' && !selectedDiff && (
+        <>
+          {/* 提交区域 */}
+          <CommitArea selectedFiles={selectedFiles} />
+
+          {/* 文件列表 */}
+          <FileChangesList
+            staged={status.staged}
+            unstaged={status.unstaged}
+            untracked={status.untracked}
+            workspacePath={currentWorkspace?.path || ''}
+            onFileClick={handleFileClick}
+            onUntrackedFileClick={handleUntrackedFileClick}
+            onBlame={handleOpenBlame}
+            selectedFiles={selectedFiles}
+            onSelectAll={toggleSelectAll}
+          />
+
+          {/* 错误提示 */}
+          {error && (
+            <div className="px-3 py-2 mx-3 mb-2 text-xs text-danger bg-danger/10 border border-danger/20 rounded-lg shrink-0">
+              {error}
+            </div>
+          )}
+        </>
       )}
 
       {/* Blame 视图 */}
@@ -570,19 +388,8 @@ export function GitPanel({ className = '', onOpenDiffInTab }: GitPanelProps) {
             setShowBlame(false)
             setBlameFilePath(null)
             setTargetCommitSha(commitSha)
-            setActiveTab('history')
+            setMoreView('history')
           }}
-        />
-      )}
-
-      {/* 确认对话框 */}
-      {confirmDialog?.show && (
-        <ConfirmDialog
-          title={confirmDialog.title}
-          message={confirmDialog.message}
-          type={confirmDialog.type}
-          onConfirm={confirmDialog.onConfirm}
-          onCancel={() => setConfirmDialog(null)}
         />
       )}
     </div>

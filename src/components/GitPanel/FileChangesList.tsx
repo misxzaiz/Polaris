@@ -1,13 +1,23 @@
 /**
- * 文件变更列表组件
+ * 文件变更列表组件（重构版）
  *
- * 显示暂存和未暂存的文件变更
+ * 扁平化显示所有文件变更，用 checkbox 表示暂存状态
+ * 点击 checkbox 切换暂存/取消暂存
  */
 
+import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { File, Check, X, Plus, Minus, GitCommit } from 'lucide-react'
+import { File, Plus, Minus, GitCommit, RotateCcw } from 'lucide-react'
 import { useGitStore } from '@/stores/gitStore'
 import type { GitFileChange } from '@/types'
+
+interface FlatFileItem {
+  path: string
+  status: GitFileChange['status']
+  isStaged: boolean
+  additions?: number
+  deletions?: number
+}
 
 interface FileChangesListProps {
   staged: GitFileChange[]
@@ -18,7 +28,6 @@ interface FileChangesListProps {
   onUntrackedFileClick?: (path: string) => void
   onBlame?: (filePath: string) => void
   selectedFiles?: Set<string>
-  onToggleFileSelection?: (path: string) => void
   onSelectAll?: () => void
   isSelectionDisabled?: boolean
 }
@@ -32,14 +41,117 @@ export function FileChangesList({
   onUntrackedFileClick,
   onBlame,
   selectedFiles = new Set(),
-  onToggleFileSelection,
   onSelectAll,
-  isSelectionDisabled = false
+  isSelectionDisabled = false,
 }: FileChangesListProps) {
   const { t } = useTranslation('git')
-  const { stageFile, unstageFile } = useGitStore()
+  const { stageFile, unstageFile, discardChanges } = useGitStore()
 
-  const getChangeIcon = (status: GitFileChange['status']) => {
+  // 扁平化文件列表：已暂存的在前，未暂存的在后
+  const allFiles = useMemo<FlatFileItem[]>(() => {
+    const files: FlatFileItem[] = []
+
+    // 已暂存的文件
+    for (const file of staged) {
+      files.push({
+        path: file.path,
+        status: file.status,
+        isStaged: true,
+        additions: file.additions,
+        deletions: file.deletions,
+      })
+    }
+
+    // 未暂存的文件
+    for (const file of unstaged) {
+      files.push({
+        path: file.path,
+        status: file.status,
+        isStaged: false,
+        additions: file.additions,
+        deletions: file.deletions,
+      })
+    }
+
+    // 未跟踪的文件
+    for (const path of untracked) {
+      files.push({
+        path,
+        status: 'untracked',
+        isStaged: false,
+      })
+    }
+
+    return files
+  }, [staged, unstaged, untracked])
+
+  const totalChanges = allFiles.length
+  const stagedCount = staged.length
+  const isAllSelected = totalChanges > 0 && selectedFiles.size === totalChanges
+  const isPartialSelected = selectedFiles.size > 0 && !isAllSelected
+
+  // 切换暂存状态
+  const handleToggleStaged = useCallback(
+    (file: FlatFileItem, e: React.MouseEvent<HTMLInputElement>) => {
+      e.stopPropagation()
+      if (file.isStaged) {
+        unstageFile(workspacePath, file.path)
+      } else {
+        stageFile(workspacePath, file.path)
+      }
+    },
+    [workspacePath, stageFile, unstageFile]
+  )
+
+  // 取消暂存
+  const handleUnstage = useCallback(
+    (path: string, e: React.MouseEvent) => {
+      e.stopPropagation()
+      unstageFile(workspacePath, path)
+    },
+    [workspacePath, unstageFile]
+  )
+
+  // 丢弃变更
+  const handleDiscard = useCallback(
+    (path: string, e: React.MouseEvent) => {
+      e.stopPropagation()
+      discardChanges(workspacePath, path)
+    },
+    [workspacePath, discardChanges]
+  )
+
+  // 打开 Blame
+  const handleBlame = useCallback(
+    (path: string, e: React.MouseEvent) => {
+      e.stopPropagation()
+      onBlame?.(path)
+    },
+    [onBlame]
+  )
+
+  // 点击文件行
+  const handleFileClick = useCallback(
+    (file: FlatFileItem) => {
+      if (file.status === 'untracked') {
+        onUntrackedFileClick?.(file.path)
+      } else {
+        onFileClick?.(
+          {
+            path: file.path,
+            status: file.status,
+            additions: file.additions,
+            deletions: file.deletions,
+          },
+          file.isStaged ? 'staged' : 'unstaged'
+        )
+      }
+    },
+    [onFileClick, onUntrackedFileClick]
+  )
+
+  // 状态图标
+  const getStatusIcon = (status: GitFileChange['status']) => {
     switch (status) {
       case 'added':
       case 'untracked':
@@ -55,9 +167,23 @@ export function FileChangesList({
     }
   }
 
-  const totalChanges = staged.length + unstaged.length + untracked.length
-  const isAllSelected = totalChanges > 0 && selectedFiles.size === totalChanges
-  const isSomeSelected = selectedFiles.size > 0
+  // 状态文字
+  const getStatusText = (status: GitFileChange['status']) => {
+    switch (status) {
+      case 'added':
+        return 'A'
+      case 'deleted':
+        return 'D'
+      case 'modified':
+        return 'M'
+      case 'renamed':
+        return 'R'
+      case 'untracked':
+        return '?'
+      default:
+        return ' '
+    }
+  }
 
   if (totalChanges === 0) {
     return (
@@ -69,192 +195,117 @@ export function FileChangesList({
 
   return (
     <div className="flex-1 overflow-y-auto min-h-0">
-      <div className="px-4 py-2 border-b border-border-subtle flex items-center gap-2">
+      {/* 顶部统计和全选 */}
+      <div className="px-3 py-2 border-b border-border-subtle flex items-center gap-2 sticky top-0 bg-background z-10">
         <input
           type="checkbox"
           checked={isAllSelected}
           ref={(input) => {
             if (input) {
-              input.indeterminate = isSomeSelected && !isAllSelected
+              input.indeterminate = isPartialSelected
             }
           }}
           onChange={onSelectAll}
           disabled={isSelectionDisabled}
-          className="w-4 h-4 rounded border-border"
+          className="w-4 h-4 rounded border-border cursor-pointer"
         />
-        <span className="text-xs text-text-secondary">
-          {selectedFiles.size > 0 ? t('selectedFiles', { count: selectedFiles.size }) : t('selectAll')}
+        <span className="text-xs text-text-secondary flex-1">
+          {stagedCount > 0 && (
+            <span className="text-primary mr-2">
+              {t('status.staged')} ({stagedCount})
+            </span>
+          )}
+          {selectedFiles.size > 0
+            ? t('selectedFiles', { count: selectedFiles.size })
+            : t('selectAll')}
         </span>
       </div>
 
-      {staged.length > 0 && (
-        <div className="border-b border-border-subtle">
-          <div className="px-4 py-2 text-xs font-medium text-text-secondary bg-background-surface">
-            {t('status.staged')} ({staged.length})
-          </div>
-          <div className="py-1">
-            {staged.map((file) => (
-              <div
-                key={file.path}
-                className="flex items-center gap-2 px-4 py-1.5 hover:bg-background-hover group cursor-pointer"
-                onClick={() => onFileClick?.(file, 'staged')}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedFiles.has(file.path)}
-                  onChange={(e) => {
-                    e.stopPropagation()
-                    onToggleFileSelection?.(file.path)
-                  }}
-                  disabled={isSelectionDisabled}
-                  className="w-4 h-4 rounded border-border"
-                  onClick={(e) => e.stopPropagation()}
-                />
-                {getChangeIcon(file.status)}
-                <span className="flex-1 text-sm text-text-primary truncate">
-                  {file.path}
-                </span>
-                {file.additions !== undefined && file.deletions !== undefined && (
-                  <span className="text-xs text-text-tertiary">
-                    <span className="text-success">+{file.additions}</span>
-                    <span className="text-danger ml-1">-{file.deletions}</span>
-                  </span>
-                )}
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100">
-                  {onBlame && file.status !== 'untracked' && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onBlame(file.path)
-                      }}
-                      className="p-1 text-text-tertiary hover:text-primary hover:bg-background-surface rounded transition-all"
-                      title={t('blame.button')}
-                    >
-                      <GitCommit size={12} />
-                    </button>
-                  )}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      unstageFile(workspacePath, file.path)
-                    }}
-                    className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-surface rounded transition-all"
-                    title={t('unstage')}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {/* 文件列表 */}
+      {allFiles.map((file) => (
+        <div
+          key={file.path}
+          className={`flex items-center gap-2 px-3 py-1.5 hover:bg-background-hover group cursor-pointer ${
+            file.isStaged ? 'bg-primary/5' : ''
+          }`}
+          onClick={() => handleFileClick(file)}
+        >
+          {/* Checkbox - 点击切换暂存状态 */}
+          <input
+            type="checkbox"
+            checked={file.isStaged}
+            onClick={(e) => handleToggleStaged(file, e)}
+            onChange={() => {}}
+            disabled={isSelectionDisabled}
+            className="w-4 h-4 rounded border-border cursor-pointer"
+            title={file.isStaged ? t('unstage') : t('stage')}
+          />
 
-      {unstaged.length > 0 && (
-        <div className="border-b border-border-subtle">
-          <div className="px-4 py-2 text-xs font-medium text-text-secondary bg-background-surface">
-            {t('status.unstaged')} ({unstaged.length})
-          </div>
-          <div className="py-1">
-            {unstaged.map((file) => (
-              <div
-                key={file.path}
-                className="flex items-center gap-2 px-4 py-1.5 hover:bg-background-hover group cursor-pointer"
-                onClick={() => onFileClick?.(file, 'unstaged')}
-              >
-                <input
-                  type="checkbox"
-                  checked={selectedFiles.has(file.path)}
-                  onChange={(e) => {
-                    e.stopPropagation()
-                    onToggleFileSelection?.(file.path)
-                  }}
-                  disabled={isSelectionDisabled}
-                  className="w-4 h-4 rounded border-border"
-                  onClick={(e) => e.stopPropagation()}
-                />
-                {getChangeIcon(file.status)}
-                <span className="flex-1 text-sm text-text-primary truncate">
-                  {file.path}
-                </span>
-                {file.additions !== undefined && file.deletions !== undefined && (
-                  <span className="text-xs text-text-tertiary">
-                    <span className="text-success">+{file.additions}</span>
-                    <span className="text-danger ml-1">-{file.deletions}</span>
-                  </span>
-                )}
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100">
-                  {onBlame && file.status !== 'untracked' && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onBlame(file.path)
-                      }}
-                      className="p-1 text-text-tertiary hover:text-primary hover:bg-background-surface rounded transition-all"
-                      title={t('blame.button')}
-                    >
-                      <GitCommit size={12} />
-                    </button>
-                  )}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      stageFile(workspacePath, file.path)
-                    }}
-                    className="p-1 text-text-tertiary hover:text-success hover:bg-background-surface rounded transition-all"
-                    title={t('stage')}
-                  >
-                    <Check size={12} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+          {/* 状态图标 */}
+          {getStatusIcon(file.status)}
 
-      {untracked.length > 0 && (
-        <div className="border-b border-border-subtle">
-          <div className="px-4 py-2 text-xs font-medium text-text-secondary bg-background-surface">
-            {t('status.untracked')} ({untracked.length})
-          </div>
-          <div className="py-1">
-            {untracked.map((path) => (
-              <div
-                key={path}
-                className="flex items-center gap-2 px-4 py-1.5 hover:bg-background-hover group cursor-pointer"
-                onClick={() => onUntrackedFileClick?.(path)}
+          {/* 状态文字 */}
+          <span
+            className={`text-xs font-mono w-4 text-center ${
+              file.status === 'added' || file.status === 'untracked'
+                ? 'text-success'
+                : file.status === 'deleted'
+                  ? 'text-danger'
+                  : file.status === 'modified'
+                    ? 'text-warning'
+                    : 'text-info'
+            }`}
+          >
+            {getStatusText(file.status)}
+          </span>
+
+          {/* 文件路径 */}
+          <span className="flex-1 text-sm text-text-primary truncate">{file.path}</span>
+
+          {/* 变更统计 */}
+          {file.additions !== undefined && file.deletions !== undefined && (
+            <span className="text-xs text-text-tertiary shrink-0">
+              <span className="text-success">+{file.additions}</span>
+              <span className="text-danger ml-1">-{file.deletions}</span>
+            </span>
+          )}
+
+          {/* 操作按钮 */}
+          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+            {/* Blame - 非未跟踪文件显示 */}
+            {onBlame && file.status !== 'untracked' && (
+              <button
+                onClick={(e) => handleBlame(file.path, e)}
+                className="p-1 text-text-tertiary hover:text-primary hover:bg-background-surface rounded transition-colors"
+                title={t('blame.button')}
               >
-                <input
-                  type="checkbox"
-                  checked={selectedFiles.has(path)}
-                  onChange={(e) => {
-                    e.stopPropagation()
-                    onToggleFileSelection?.(path)
-                  }}
-                  disabled={isSelectionDisabled}
-                  className="w-4 h-4 rounded border-border"
-                  onClick={(e) => e.stopPropagation()}
-                />
-                <Plus size={12} className="text-text-tertiary" />
-                <span className="flex-1 text-sm text-text-primary truncate">
-                  {path}
-                </span>
+                <GitCommit size={12} />
+              </button>
+            )}
+
+            {/* 取消暂存 / 暂存 */}
+            {file.isStaged ? (
+              <button
+                onClick={(e) => handleUnstage(file.path, e)}
+                className="p-1 text-text-tertiary hover:text-text-primary hover:bg-background-surface rounded transition-colors"
+                title={t('unstage')}
+              >
+                <Minus size={12} />
+              </button>
+            ) : (
+              file.status !== 'untracked' && (
                 <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    stageFile(workspacePath, path)
-                  }}
-                  className="opacity-0 group-hover:opacity-100 p-1 text-text-tertiary hover:text-success hover:bg-background-surface rounded transition-all"
-                  title={t('stage')}
+                  onClick={(e) => handleDiscard(file.path, e)}
+                  className="p-1 text-text-tertiary hover:text-danger hover:bg-danger/10 rounded transition-colors"
+                  title={t('discard')}
                 >
-                  <Check size={12} />
+                  <RotateCcw size={12} />
                 </button>
-              </div>
-            ))}
+              )
+            )}
           </div>
         </div>
-      )}
+      ))}
     </div>
   )
 }

@@ -72,9 +72,11 @@
     "placeholder": "输入提交信息...",
     "button": "提交",
     "generateWithAI": "AI 生成提交信息",
-    "selectedFiles": "将提交 {{count}} 个选中文件",
+    "selectedFiles": "提交选中 ({{count}})",
     "stagedFiles": "将提交 {{count}} 个已暂存文件",
     "noFiles": "没有可提交的文件",
+    "noSelection": "提交选中",
+    "stageAllAndCommit": "全部暂存并提交",
     "noMessage": "请输入提交信息",
     "noStaged": "没有已暂存的文件",
     "success": "提交成功"

@@ -72,9 +72,11 @@
     "placeholder": "Enter commit message...",
     "button": "Commit",
     "generateWithAI": "Generate with AI",
-    "selectedFiles": "Will commit {{count}} selected files",
+    "selectedFiles": "Commit selected ({{count}})",
     "stagedFiles": "Will commit {{count}} staged files",
     "noFiles": "No files to commit",
+    "noSelection": "Commit selected",
+    "stageAllAndCommit": "Stage all & commit",
     "noMessage": "Please enter a commit message",
     "noStaged": "No staged files",
     "success": "Commit successful"
