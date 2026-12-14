@@ -17,7 +17,7 @@ export function isUpstreamDisconnectFrame(json: unknown): boolean {
 
 /** 创建 SSE 读取器：管理半行缓冲与 [DONE] 标记；调用方逐 chunk 喂入 */
 export function createSseReader(): {
-  push(chunk: string): { data: string | null; done: boolean }[];
+  push(chunk: string): { data: string | null; done: boolean; event?: string }[];
   sawDone: boolean;
   markDone(): void;
 } {
@@ -33,9 +33,15 @@ export function createSseReader(): {
       buf += chunk;
       const lines = buf.split('\n');
       buf = lines.pop() ?? '';
-      const out: { data: string | null; done: boolean }[] = [];
+      const out: { data: string | null; done: boolean; event?: string }[] = [];
+      let curEvent = '';
       for (const line of lines) {
         const trimmed = line.trim();
+        // event: 行标记后续 data 帧的类型（Claude 协议用：content_block_delta 等）
+        if (trimmed.startsWith('event:')) {
+          curEvent = trimmed.slice(6).trim();
+          continue;
+        }
         if (!trimmed.startsWith('data:')) continue;
         const data = trimmed.slice(5).trim();
         if (!data) continue;
@@ -45,7 +51,8 @@ export function createSseReader(): {
           out.push({ data: null, done: true });
           continue;
         }
-        out.push({ data, done: false });
+        out.push({ data, done: false, event: curEvent || undefined });
+        curEvent = '';
       }
       return out;
     },

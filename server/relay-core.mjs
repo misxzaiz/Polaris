@@ -14,7 +14,7 @@
  * - SSE 逐块透传 + 背压 + X-Accel-Buffering:no；客户端断开即 abort 上游。
  */
 import { readJson, sendJson, BODY_LIMIT_LARGE } from './http-util.mjs';
-import { Agent, fetch as undiciFetch } from 'undici';
+import { Agent, ProxyAgent, fetch as undiciFetch } from 'undici';
 
 /**
  * 上游 fetch 的专用 dispatcher：拉长 undici 默认超时。
@@ -29,6 +29,15 @@ const upstreamAgent = new Agent({
   headersTimeout: UPSTREAM_TIMEOUT_MS,
   bodyTimeout: UPSTREAM_TIMEOUT_MS,
 });
+/** 代理分发器缓存：同一代理 URL 只建一次 ProxyAgent */
+const proxyAgentCache = new Map();
+function getProxyAgent(proxyUrl) {
+  if (!proxyUrl) return null;
+  if (!proxyAgentCache.has(proxyUrl)) {
+    proxyAgentCache.set(proxyUrl, new ProxyAgent(proxyUrl));
+  }
+  return proxyAgentCache.get(proxyUrl);
+}
 
 export function createRelayMiddleware({ store, policy, getSession }) {
   return async function relay(req, res, next) {
@@ -75,13 +84,17 @@ export function createRelayMiddleware({ store, policy, getSession }) {
     try {
       // undici.fetch + 自有 Agent（node 内置 fetch 与 undici 8.x Agent 协议不兼容，
       // 实测 UND_ERR_INVALID_ARG；undici 自带 fetch 与其 Agent 配套正常）
+      // provider.proxy 存在时（如中转站需经本地 clash 出口、或 TLS 指纹要求走代理），
+      // 用 ProxyAgent 发起——部分上游（anyrouter.top 实测）直连会 SSL handshake
+      // failure，经本地 HTTP 代理隧道则正常。
+      const dispatcher = provider.proxy ? getProxyAgent(String(provider.proxy)) : upstreamAgent;
       const up = await undiciFetch(upstreamUrl, {
         method,
         headers,
         body: method === 'GET' ? undefined : JSON.stringify(parsed.body ?? {}),
         redirect: 'manual',
         signal: abort.signal,
-        dispatcher: upstreamAgent, // 拉长思考期超时（默认 300s 会掐断长思考，见顶部说明）
+        dispatcher, // 拉长思考期超时（默认 300s 会掐断长思考，见顶部说明）
       });
 
       res.writeHead(up.status, {

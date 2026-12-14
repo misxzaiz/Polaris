@@ -84,6 +84,11 @@ function normalize(input, prev) {
     activeModel: String(input.activeModel ?? prev?.activeModel ?? models[0]?.id ?? ''),
     enabled: input.enabled !== false,
     isDefault: input.isDefault === true,
+    // 上游出口代理（如 http://127.0.0.1:7897）：某些中转站直连 TLS 握手失败，
+    // 需经本地代理隧道。中继据此选择 ProxyAgent。
+    proxy: typeof input.proxy === 'string' && input.proxy.trim()
+      ? input.proxy.trim()
+      : (typeof prev?.proxy === 'string' ? prev.proxy : undefined),
   };
 }
 
@@ -133,6 +138,8 @@ export function createProviderStore({ dataDir = '.polaris-lite' } = {}) {
     baseURL: c.baseURL,
     /** 自定义请求头（非密钥）——面板可见/可编辑，供中继转发时合并 */
     headers: c.headers ?? {},
+    /** 上游出口代理（如 http://127.0.0.1:7897），中继据此走 ProxyAgent */
+    proxy: c.proxy ?? undefined,
     keyMasked: maskKey(c.apiKey),
     hasKey: !!c.apiKey,
     models: c.models ?? [],

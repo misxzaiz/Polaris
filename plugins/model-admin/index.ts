@@ -67,6 +67,10 @@ export interface PublicProvider {
   activeModel: string;
   enabled: boolean;
   isDefault: boolean;
+  /** 自定义请求头（非密钥；如 anthropic-version、x-api-key 等 Claude 协议标记） */
+  headers?: Record<string, string>;
+  /** 上游出口代理（如 http://127.0.0.1:7897），中继据此走 ProxyAgent */
+  proxy?: string;
 }
 
 /** 服务端 API 调用（同源、会话 cookie 自动携带；非 2xx 或 ok:false 统一抛错） */

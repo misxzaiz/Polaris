@@ -46,6 +46,10 @@ interface ActiveProvider {
   enabled: boolean;
   isDefault: boolean;
   hasKey: boolean;
+  /** 自定义请求头（Claude 协议标记：x-api-key / anthropic-version 存在即走 /messages） */
+  headers?: Record<string, string>;
+  /** 上游出口代理（走 ProxyAgent） */
+  proxy?: string;
 }
 
 const running = new Map<string, () => void>();
@@ -69,17 +73,28 @@ let refreshProvider: () => Promise<void> = async () => {};
 /**
  * 中继请求。sessionId 供浏览器层取证插件（transcript-share netTap）按会话归因
  * API 调用轨迹——服务端不消费该 header，纯旁路标记，不改变请求行为。
+ * path 可选：Claude 协议（/messages）传 '/messages'，缺省 OpenAI '/chat/completions'。
  */
-async function relayFetch(body: unknown, providerId: string, sessionId: string, signal?: AbortSignal): Promise<Response> {
+async function relayFetch(body: unknown, providerId: string, sessionId: string, signal?: AbortSignal, path?: string): Promise<Response> {
   return fetch(RELAY_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(sessionId && sessionId !== 'unknown' ? { 'X-Plite-Session': sessionId } : {}),
     },
-    body: JSON.stringify({ providerId, body }),
+    body: JSON.stringify({ providerId, body, ...(path ? { path } : {}) }),
     signal,
   });
+}
+
+/**
+ * 判断供应商走 Claude 原生协议（/v1/messages）还是 OpenAI 兼容（/chat/completions）。
+ * 依据：provider.headers 存在 Claude 协议标记（x-api-key 或 anthropic-version）。
+ * 中继透传这些头 + path='/messages' 即构成 Claude 调用；引擎据此改请求体与 SSE 解析。
+ */
+function isAnthropicProtocol(provider: ActiveProvider): boolean {
+  const h = provider.headers ?? {};
+  return Boolean(h['x-api-key'] || h['anthropic-version']);
 }
 
 function pickProvider(): ActiveProvider | null {
@@ -313,18 +328,46 @@ const streamHandler: StreamCapabilityHandler = async (req, emit) => {
         ? [...messages, { role: 'assistant' as const, content: carriedText }]
         : messages;
 
+      const anthropic = isAnthropicProtocol(provider);
+      // Claude 原生协议：system 提示词提到顶层 system 字段（messages 内不允许 role:'system'），
+      // max_tokens 必填，不支持 reasoning_effort/stream_options；OpenAI 兼容：messages 原样，
+      // max_tokens 由能力表兜底。工具调用在 Claude 分支暂不开启（Claude 的 tools 格式是
+      // {name,description,input_schema}，与 OpenAI 的 {type:'function'} 不同；agent-loop 编排
+      // 走纯文本对话不受影响，需要工具时上游会拒绝该帧，不阻塞正文流）。
+      const claudeMessages = anthropic
+        ? attemptMessages
+            .filter((m) => (m as { role?: string }).role !== 'system')
+            .map((m) => ({ role: (m as { role?: string }).role, content: (m as { content?: unknown }).content }))
+        : attemptMessages;
+      const claudeSystem = anthropic
+        ? attemptMessages.filter((m) => (m as { role?: string }).role === 'system')
+            .map((m) => (m as { content?: unknown }).content)
+            .filter((c): c is string => typeof c === 'string' && c.length > 0)
+            .join('\n\n')
+        : undefined;
+      const capsParams = buildCapabilityParams(provider, payload.thinking);
       const relayBody: Record<string, unknown> = {
         model: provider.activeModel || (provider.models[0]?.id ?? ''),
         stream: true,
-        messages: attemptMessages,
-        // 工具定义透传（agent-loop 编排；引擎不理解语义，仅管道）
-        ...(payload.tools?.length ? { tools: payload.tools, tool_choice: payload.toolChoice ?? 'auto' } : {}),
-        ...buildCapabilityParams(provider, payload.thinking),
+        ...(anthropic
+          ? {
+              max_tokens: capsParams.max_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+              ...(claudeSystem ? { system: claudeSystem } : {}),
+            }
+          : {}),
+        messages: claudeMessages,
+        // 工具定义透传（agent-loop 编排；引擎不理解语义，仅管道）——仅 OpenAI 分支
+        ...(!anthropic && payload.tools?.length
+          ? { tools: payload.tools, tool_choice: payload.toolChoice ?? 'auto' }
+          : {}),
+        // 思考/能力参数：Claude 分支不用 reasoning_effort（Anthropic 无此字段）
+        ...(anthropic ? {} : capsParams),
       };
       // usage 帧主动索取（被动校准与用量归因依赖真实 usage；方言拒绝时拉黑本会话不再发）
-      if (!streamOptionsBlocked.has(provider.id)) relayBody.stream_options = { include_usage: true };
+      // Claude 原生协议不支持 stream_options，跳过。
+      if (!anthropic && !streamOptionsBlocked.has(provider.id)) relayBody.stream_options = { include_usage: true };
 
-      const resp = await relayFetch(relayBody, provider.id, sessionId, abort.signal);
+      const resp = await relayFetch(relayBody, provider.id, sessionId, abort.signal, anthropic ? '/messages' : undefined);
 
       if (!resp.ok) {
         const text = await resp.text().catch(() => '');
@@ -392,6 +435,44 @@ const streamHandler: StreamCapabilityHandler = async (req, emit) => {
               broke = true;
               break pump;
             }
+            if (anthropic) {
+              // ---- Claude 原生协议 SSE 帧（type 区分）：----
+              // message_start → responseModel；content_block_delta(text_delta)→正文；
+              // thinking_delta→思考；content_block_start(tool_use)→工具开始；
+              // content_block_delta(input_json_delta)→工具参数增量；
+              // message_delta(stop_reason)→结束原因；message_stop→正常结束标记。
+              const t = (json as { type?: string }).type;
+              if (t === 'message_start') {
+                const model = (json as { message?: { model?: string } }).message?.model;
+                if (typeof model === 'string' && model) responseModel = model;
+              } else if (t === 'content_block_start') {
+                const block = (json as { content_block?: { type?: string; id?: string; name?: string } }).content_block;
+                if (block?.type === 'tool_use') {
+                  const idx = Number((json as { index?: number }).index ?? toolAcc.size);
+                  toolAcc.set(idx, { id: block.id ?? '', name: block.name ?? '', arguments: '' });
+                }
+              } else if (t === 'content_block_delta') {
+                const delta = (json as { delta?: { type?: string; text?: string; thinking?: string; partial_json?: string } }).delta;
+                const idx = Number((json as { index?: number }).index ?? 0);
+                if (delta?.type === 'text_delta' && typeof delta.text === 'string' && delta.text) {
+                  attemptText += delta.text;
+                  emit({ kind: 'message.delta', payload: { sessionId, messageId, delta: delta.text } });
+                } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
+                  emit({ kind: 'message.reasoning', payload: { sessionId, messageId, delta: delta.thinking } });
+                } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string' && delta.partial_json) {
+                  const slot = toolAcc.get(idx);
+                  const cid = slot?.id || '';
+                  if (cid) emit({ kind: 'tool.args.delta', payload: { sessionId, messageId, callId: cid, delta: delta.partial_json } });
+                }
+              } else if (t === 'message_delta') {
+                const stop = (json as { delta?: { stop_reason?: string } }).delta?.stop_reason;
+                if (stop) { finishReason = String(stop); }
+              } else if (t === 'message_stop') {
+                sawDoneMarker = true;
+                sse.markDone();
+              }
+              continue;
+            }
             const choice = json.choices?.[0];
             // usage：流式协议下通常在最后一个 data 帧（stream_options.include_usage）。
             // 逐帧覆盖，最后一条非空 usage 为准（兼容逐帧都带的供应商）。
@@ -434,8 +515,10 @@ const streamHandler: StreamCapabilityHandler = async (req, emit) => {
       if (!sawDoneMarker) broke = true; // 干净 EOF 但无结束标记：同样是中途断流
 
       if (!broke) {
-        // 上游要求调用工具：聚合结果整体发出，由编排方（agent-loop）决策执行
-        if (finishReason === 'tool_calls' && toolAcc.size > 0) {
+        // 上游要求调用工具：聚合结果整体发出，由编排方（agent-loop）决策执行。
+        // OpenAI stop_reason='tool_calls'；Claude stop_reason='tool_use'（同语义）。
+        const toolStop = finishReason === 'tool_calls' || finishReason === 'tool_use';
+        if (toolStop && toolAcc.size > 0) {
           const toolCalls = [...toolAcc.entries()]
             .sort(([a], [b]) => a - b)
             .map(([, v]) => ({ id: v.id, name: v.name, arguments: v.arguments }));
@@ -445,7 +528,7 @@ const streamHandler: StreamCapabilityHandler = async (req, emit) => {
         emit({ kind: 'ai.usage', payload: buildUsagePayload({ sessionId, messageId, messages: attemptMessages, wireUsage, model: responseModel, maxInputTokens: activeCaps(provider)?.maxInputTokens, startedAt }) });
         // length 截断时聚合中的半截 tool_calls 上报编排层（不再静默丢弃）：
         // 模型想调工具的意图是重要信号，编排层据此自动 nudge 重试
-        const partialToolCalls = finishReason && finishReason !== 'tool_calls' ? toolAcc.size : 0;
+        const partialToolCalls = finishReason && !toolStop ? toolAcc.size : 0;
         emit({
           kind: 'message.done',
           payload: {
