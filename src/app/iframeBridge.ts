@@ -1,0 +1,345 @@
+/**
+ * 沙箱 iframe 受控双向通信桥 v2.0（宿主能力总线 + AI 双向面板操控 RPC）：
+ * - 完整处理 window.polaris v2 全部 8 大命名空间：
+ *   ai / media / device / storage(kv+collection) / net(http) / host / panel(双向RPC+事件总线) / ui
+ * - 自动将挂载中的插件/HTML 应用注册到 panelRuntime，AI 调用 panel_state / panel_act 时
+ *   通过 postMessage 下发到沙箱并异步回传执行结果！
+ */
+import { useEffect, useRef, type RefObject } from 'react';
+import { panelRuntime, type PanelActionSpec } from '../core/panel-runtime.ts';
+import type { StageDockPos } from '../core/settings.ts';
+import { app } from './controller.ts';
+
+export interface SandboxRuntimeError {
+  message: string;
+  line: number;
+  stack: string;
+}
+
+export interface IframeBridgeOptions {
+  pluginId?: string;
+  panelId?: string;
+  title?: string;
+  initialData?: unknown;
+  onResize?: (height: number) => void;
+  onClose?: () => void;
+  onRuntimeError?: (err: SandboxRuntimeError) => void;
+}
+
+export function useIframeBridge(
+  iframeRef: RefObject<HTMLIFrameElement | null>,
+  opts: IframeBridgeOptions = {},
+): void {
+  const { pluginId, panelId, title, initialData, onResize, onClose, onRuntimeError } = opts;
+  const stateRef = useRef<Record<string, unknown>>({});
+  const actionsRef = useRef<PanelActionSpec[]>([]);
+  const pendingActs = useRef(new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number }>());
+
+  useEffect(() => {
+    const effectivePanelId = panelId || (pluginId ? `plugin:${pluginId}` : undefined);
+    let unregisterPanel: (() => void) | null = null;
+
+    const registerNow = (): void => {
+      if (!effectivePanelId) return;
+      unregisterPanel?.();
+      unregisterPanel = panelRuntime.register({
+        id: effectivePanelId,
+        title: title || effectivePanelId,
+        kind: effectivePanelId.startsWith('app:') ? 'app' : 'plugin',
+        getState: () => ({ ...stateRef.current }),
+        actions: actionsRef.current,
+        invoke: (action, params) =>
+          new Promise((resolve, reject) => {
+            const win = iframeRef.current?.contentWindow;
+            if (!win) {
+              reject(new Error(`面板「${effectivePanelId}」窗口未就绪`));
+              return;
+            }
+            const actId = `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+            const timer = window.setTimeout(() => {
+              pendingActs.current.delete(actId);
+              reject(new Error(`面板动作「${action}」执行超时`));
+            }, 15_000);
+            pendingActs.current.set(actId, { resolve, reject, timer });
+            win.postMessage({ type: 'polaris:panel-act', actId, action, params }, '*');
+          }),
+      });
+    };
+
+    // 转发跨面板事件到沙箱
+    const unsubBus = panelRuntime.on('panel:custom', (payload) => {
+      const p = payload as { event?: string; data?: unknown; from?: string } | null;
+      if (!p?.event || p.from === effectivePanelId) return;
+      try {
+        iframeRef.current?.contentWindow?.postMessage({ type: 'polaris:event', event: p.event, payload: p.data }, '*');
+      } catch {
+        /* ignore */
+      }
+    });
+
+    const onMsg = (e: MessageEvent): void => {
+      const win = iframeRef.current?.contentWindow;
+      if (!win || e.source !== win) return;
+      const d = e.data as Record<string, unknown> | null;
+      if (!d || typeof d !== 'object') return;
+      const type = typeof d.type === 'string' ? d.type : '';
+      const reqId = typeof d.reqId === 'string' || typeof d.reqId === 'number' ? d.reqId : undefined;
+      const reply = (payload: Record<string, unknown>): void => {
+        try {
+          win.postMessage({ type: 'polaris:reply', reqId, ...payload }, '*');
+        } catch {
+          /* iframe 已卸载 */
+        }
+      };
+
+      // ---------- 生命周期与错误上报 ----------
+      if (type === 'polaris:ready') {
+        const scheme = app.state.settings.appearance.scheme;
+        const dark = scheme === 'dark' || (scheme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)')?.matches);
+        registerNow();
+        try {
+          win.postMessage(
+            { type: 'polaris:init', pluginId: pluginId ?? 'html-app', theme: dark ? 'dark' : 'light', data: initialData ?? null },
+            '*',
+          );
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      if (type === 'polaris:resize') {
+        const h = Number(d.height ?? d.h);
+        if (Number.isFinite(h) && h >= 80) onResize?.(Math.min(1200, Math.round(h)));
+        return;
+      }
+      if (type === 'polaris:close') {
+        onClose?.();
+        return;
+      }
+      if (type === 'polaris:runtime-error') {
+        onRuntimeError?.({
+          message: String(d.message ?? '页面脚本执行异常').slice(0, 300),
+          line: Number(d.line) || 0,
+          stack: String(d.stack ?? '').slice(0, 800),
+        });
+        return;
+      }
+
+      // ---------- AI ↔ 面板双向协议 ----------
+      if (type === 'polaris:panel-register') {
+        const raw = Array.isArray(d.actions) ? (d.actions as Array<Record<string, unknown>>) : [];
+        actionsRef.current = raw
+          .filter((a) => typeof a?.name === 'string' && a.name.trim())
+          .map((a) => ({
+            name: String(a.name).trim(),
+            description: String(a.description ?? a.name),
+            ...(a.parameters && typeof a.parameters === 'object' ? { parameters: a.parameters as Record<string, unknown> } : {}),
+          }));
+        registerNow();
+        return;
+      }
+      if (type === 'polaris:panel-state') {
+        if (d.state && typeof d.state === 'object' && !Array.isArray(d.state)) {
+          stateRef.current = d.state as Record<string, unknown>;
+          if (effectivePanelId) panelRuntime.updateSnapshot(effectivePanelId, stateRef.current);
+        }
+        return;
+      }
+      if (type === 'polaris:panel-act-reply') {
+        const aid = String(d.actId ?? '');
+        const p = pendingActs.current.get(aid);
+        if (p) {
+          window.clearTimeout(p.timer);
+          pendingActs.current.delete(aid);
+          if (d.ok) p.resolve(d.result);
+          else p.reject(new Error(String(d.error || '面板动作执行失败')));
+        }
+        return;
+      }
+      if (type === 'polaris:panel-emit') {
+        const ev = String(d.event ?? '').trim();
+        if (ev) panelRuntime.emit('panel:custom', { event: ev, data: d.payload, from: effectivePanelId });
+        return;
+      }
+
+      // ---------- 共视演播台静默双向感知 ----------
+      if (type === 'polaris:study-report') {
+        const snap = d.snapshot && typeof d.snapshot === 'object' && !Array.isArray(d.snapshot)
+          ? (d.snapshot as Record<string, unknown>)
+          : undefined;
+        const actText = typeof d.actionText === 'string' ? d.actionText : undefined;
+        if (snap) {
+          stateRef.current = { ...stateRef.current, ...snap };
+          if (effectivePanelId) panelRuntime.updateSnapshot(effectivePanelId, stateRef.current);
+        }
+        void app.reportStudyTelemetry(snap, actText);
+        return;
+      }
+      if (type === 'polaris:study-poke') {
+        const summary = typeof d.summary === 'string' ? d.summary.trim().slice(0, 200) : '';
+        if (summary) {
+          const sid = app.state.sessionId;
+          if (sid && app.state.turns[sid]) {
+            app.enqueueText(summary, sid);
+            app.toast('导师正在回复，已排入下一句点评', 'info');
+          } else {
+            void app.send(summary);
+          }
+        }
+        return;
+      }
+
+      // ---------- 宿主交互 ----------
+      if (type === 'polaris:toast') {
+        const text = typeof d.text === 'string' ? d.text.trim() : '';
+        if (text) app.toast(text.slice(0, 120), d.kind === 'error' ? 'error' : 'info');
+        return;
+      }
+      if (type === 'polaris:ask') {
+        const text = typeof d.text === 'string' ? d.text.trim() : '';
+        if (!text) return;
+        if (d.send === true) void app.send(text.slice(0, 4000));
+        else window.dispatchEvent(new CustomEvent('polaris:ask', { detail: text.slice(0, 4000) }));
+        return;
+      }
+      if (type === 'polaris:host.openPanel') {
+        const pid = String(d.panelId ?? '').trim();
+        if (pid) app.openPanelHub(pid);
+        return;
+      }
+      if (type === 'polaris:host.dockPanel') {
+        const pid = String(d.panelId ?? '').trim();
+        const pos = String(d.position ?? 'top') as StageDockPos;
+        if (pid) {
+          app.updateSettings({
+            ui: { ...app.state.settings.ui, dockPanelId: pid },
+            galleryDock: { ...app.state.settings.galleryDock, position: pos, collapsed: false },
+          });
+        }
+        return;
+      }
+      if (type === 'polaris:host.memory.list') {
+        return reply({ ok: true, value: app.state.memory });
+      }
+      if (type === 'polaris:host.memory.add') {
+        const t = String(d.text ?? '').trim();
+        if (t && !app.state.memory.includes(t)) app.saveMemory([...app.state.memory, t]);
+        return reply({ ok: true, value: true });
+      }
+      if (type === 'polaris:host.session.current') {
+        const sid = app.state.sessionId;
+        const meta = app.state.sessions.find((s) => s.id === sid) ?? null;
+        return reply({
+          ok: true,
+          value: meta ? { id: meta.id, title: meta.title, count: meta.count } : null,
+        });
+      }
+
+      // ---------- 存储：KV + Collection ----------
+      const ns = pluginId || 'html-app';
+      if (type === 'polaris:kv.get') {
+        const key = typeof d.key === 'string' ? d.key.trim() : '';
+        if (!key) return reply({ ok: false, error: 'missing key' });
+        void app.pluginKvGet(ns, key).then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: String(err) }));
+        return;
+      }
+      if (type === 'polaris:kv.set') {
+        const key = typeof d.key === 'string' ? d.key.trim() : '';
+        if (!key) return reply({ ok: false, error: 'missing key' });
+        void app.pluginKvSet(ns, key, d.value).then(() => reply({ ok: true }), (err) => reply({ ok: false, error: String(err) }));
+        return;
+      }
+      if (type === 'polaris:kv.del') {
+        const key = typeof d.key === 'string' ? d.key.trim() : '';
+        if (!key) return reply({ ok: false, error: 'missing key' });
+        void app.pluginKvDel(ns, key).then(() => reply({ ok: true }), (err) => reply({ ok: false, error: String(err) }));
+        return;
+      }
+      if (type === 'polaris:kv.keys') {
+        void app.pluginKvKeys(ns).then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: String(err) }));
+        return;
+      }
+      if (type === 'polaris:kv.clear') {
+        void app.pluginKvClear(ns).then(() => reply({ ok: true }), (err) => reply({ ok: false, error: String(err) }));
+        return;
+      }
+      if (type === 'polaris:col.op') {
+        void app
+          .pluginCollectionOp(ns, String(d.col ?? 'default'), String(d.op ?? 'list'), {
+            id: d.id as string | undefined,
+            doc: d.doc as Record<string, unknown> | undefined,
+            patch: d.patch as Record<string, unknown> | undefined,
+            filter: d.filter as Record<string, unknown> | undefined,
+          })
+          .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return;
+      }
+
+      // ---------- AI 推理 / 画图 / 手机设备能力 / 受控联网 / 工具 ----------
+      if (type === 'polaris:ai.complete') {
+        const req = (d.req ?? {}) as { prompt?: string; messages?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>; system?: string; maxTokens?: number };
+        void app
+          .pluginAiComplete(req)
+          .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return;
+      }
+      if (type === 'polaris:media.draw') {
+        const o = (d.opts ?? {}) as { prompt?: string; size?: string; n?: number; usePersona?: boolean; addToGallery?: boolean };
+        void app
+          .drawImage({ prompt: String(o.prompt ?? ''), size: o.size, n: o.n, usePersona: o.usePersona, addToGallery: o.addToGallery !== false })
+          .then(
+            (items) => reply({ ok: true, value: items.map((it) => ({ id: it.id, url: it.dataUrl, prompt: it.prompt, model: it.model })) }),
+            (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+          );
+        return;
+      }
+      if (type === 'polaris:media.gallery.list') {
+        return reply({
+          ok: true,
+          value: app.state.galleryItems.slice(-24).reverse().map((it) => ({ id: it.id, url: it.dataUrl, scene: it.scene, prompt: it.prompt, at: it.at })),
+        });
+      }
+      if (type === 'polaris:device.op') {
+        void app
+          .pluginDeviceOp(String(d.op ?? ''), d)
+          .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return;
+      }
+      if (type === 'polaris:ui.confirm') {
+        const ok = window.confirm(String(d.title ?? '请确认'));
+        return reply({ ok: true, value: ok });
+      }
+      if (type === 'polaris:ui.prompt') {
+        const val = window.prompt(String(d.title ?? '请输入'), String(d.placeholder ?? ''));
+        return reply({ ok: true, value: val });
+      }
+      if (type === 'polaris:http') {
+        const req = (d.req ?? d) as { url?: string; method?: string; headers?: Record<string, string>; body?: string };
+        void app
+          .pluginHttp({ url: String(req.url ?? ''), method: req.method, headers: req.headers, body: req.body })
+          .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        return;
+      }
+      if (type === 'polaris:tool.call') {
+        const toolName = typeof d.tool === 'string' ? d.tool.trim() : '';
+        const args = d.args && typeof d.args === 'object' && !Array.isArray(d.args) ? (d.args as Record<string, unknown>) : {};
+        if (!toolName) return reply({ ok: false, error: 'missing tool' });
+        void app
+          .invokePluginTool(pluginId, toolName, args)
+          .then((result) => reply({ ok: true, result }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      }
+    };
+
+    window.addEventListener('message', onMsg);
+    return () => {
+      window.removeEventListener('message', onMsg);
+      unsubBus();
+      unregisterPanel?.();
+      for (const p of pendingActs.current.values()) {
+        window.clearTimeout(p.timer);
+        p.reject(new Error('面板已卸载'));
+      }
+      pendingActs.current.clear();
+    };
+  }, [iframeRef, pluginId, panelId, title, initialData, onResize, onClose, onRuntimeError]);
+}

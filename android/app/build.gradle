@@ -1,0 +1,34 @@
+// Android 应用模块。纯框架 API，不引入 AndroidX 或任何第三方依赖。
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'phone.polaris.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'phone.polaris.app'
+        minSdk 26
+        targetSdk 35
+        versionCode 49
+        versionName '5.1.2'
+    }
+
+    buildTypes {
+        // 对外分发的就是这一种：调试签名，但行为与正式包一致（仅在调试包里打开 WebView 调试口）
+        debug {
+            applicationIdSuffix ''
+            versionNameSuffix ''
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

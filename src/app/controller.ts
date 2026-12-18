@@ -1,0 +1,7705 @@
+/**
+ * 应用控制器（v1.2 深度重构版）：
+ * - 多会话并发流式（turns / aborts / queuedBySession / novelBySession 按 sessionId 严格隔离）；
+ * - 真实上下文窗口（以模型 maxInputTokens 为唯一分母）+ EMA 估算 + 自动/手动非破坏摘要压缩；
+ * - 真正挂起等待的交互表单闭环（interactive 工具：question/form/confirm）；
+ * - 纯手机直连画图模型的本地动态画廊引擎（零电脑服务依赖，含形象图参考、定时生图、场景队列、分片排图、draw 工具）；
+ * - 统一沙箱插件/应用运行时支持（受控 polaris.http 代理 + polaris.callTool + 私有 KV）。
+ */
+import { createStore, type Store } from './store.ts';
+import { BridgeError, detectBridge, describeError, type DeviceInfo, type EventCursor, type HostEvent, type NativeBridge, type RelayRequest } from '../core/bridge.ts';
+import { buildCapabilities, makeApprovalPolicy, type Capability, type CapStatus } from '../core/capabilities.ts';
+import { panelRuntime } from '../core/panel-runtime.ts';
+import { buildExtendedCapabilities, type ConfigSnapshot } from '../core/self-ops.ts';
+import { isPrivateUrl, isTrustedLocalHost, pluginToCapability, validateManifest, type PluginManifest } from '../core/plugins.ts';
+import { createComputerClient, validateComputerAddress, type ComputerClient, type ComputerInfo } from '../core/computer.ts';
+import { runAgentLoop, toToolSpec, type LoopResult, type ToolDef } from '../core/loop.ts';
+import { buildSystemPrompt } from '../core/prompt.ts';
+import { chat as chatOpenai, listModels, ModelError } from '../core/providers/openai.ts';
+import { chat as chatAnthropic } from '../core/providers/anthropic.ts';
+import {
+  clampCtxPolicy,
+  compactWireMessages,
+  estimateWirePayload,
+  learnTokPerChar,
+} from '../core/context-compact.ts';
+import { generateImages } from '../core/image-gen.ts';
+import { base64ToBytes, transcribeAudio } from '../core/stt.ts';
+import {
+  LEDGER_NS,
+  addBillToKv,
+  addBillsToKv,
+  buildLedgerTool,
+  computeStats,
+  currentMonth,
+  deleteBillFromKv,
+  loadLedgerSettings,
+  loadMonthBills,
+  toCsv,
+} from '../core/ledger.ts';
+import { TOKEN_LEDGER_NS, loadMonthTokenSummary, recordTokenUsage } from '../core/token-ledger.ts';
+import { TRANSLATE_NS, buildTranslateTool, runTranslate } from '../core/translate.ts';
+import { SUGGESTIONS_NS, buildSuggestionsTool, loadSuggestionPool, saveSuggestionPool } from '../core/suggestions.ts';
+import {
+  FOLLOWUP_MAX_TOKENS,
+  FOLLOWUP_RECENT_MAX,
+  FOLLOWUP_TIMEOUT_MS,
+  buildFollowupPrompt,
+  buildInlineFollowupInstruction,
+  extractInlineFollowup,
+  parseFollowupItems,
+  resolveFollowupModel,
+  shouldTriggerFollowup,
+  shouldUseInlineFollowup,
+  stripFollowupFromResult,
+  type FollowupState,
+} from '../core/followup.ts';
+import { BUILTIN_PANELS } from './panels/registry.ts';
+import {
+  EMPTY_WEB_BROWSER,
+  buildBrowserTools,
+  normalizeBrowserTarget,
+  type BrowserViewMode,
+  type ParsedBrowserTarget,
+  type WebBrowserState,
+} from '../core/browser.ts';
+import {
+  TEMP_FILES_NS,
+  buildTempFilesTool,
+  clearTempFiles,
+  deleteTempFile,
+  listTempFiles,
+  readTempFile,
+  saveTempFile,
+  type TempFileContent,
+  type TempFileMeta,
+  type TempFileSource,
+} from '../core/temp-files.ts';
+import { buildLookTool, describeActiveVisionModel, runVisionLook } from '../core/vision.ts';
+import { buildMediaTools, base64ToBytes as mediaBase64ToBytes } from '../core/media.ts';
+import {
+  PET_NS,
+  buildAnimeSpriteGenPrompt,
+  buildPetSystemPrompt,
+  buildPetTools,
+  loadPetBundle,
+  removeCharacterFromBundle,
+  restoreDefaultSeedsInBundle,
+  savePetCharacters,
+  savePetCustomMotions,
+  savePetCustomParts,
+  savePetCustomRigs,
+  savePetPrefs,
+  savePetRules,
+} from '../core/pet.ts';
+import { autoCutoutSpriteDataUrl, blendFaceVariantDataUrl } from '../core/pet-cutout.ts';
+import type { PetCharacterDoc, PetIntent, PetPrefs, PetStoreBundle, WorldEvent } from '../core/pet-types.ts';
+import {
+  CHATROOM_NS,
+  appendRoomMessages,
+  applyMessageReaction,
+  buildChatroomTools,
+  clearRoomUnread,
+  deleteRoomMessage,
+  loadChatRoomBundle,
+  loadRoomMessagesPage,
+  loadSeenCache,
+  mutateChatroomEntity,
+  revertEvolutionEntry,
+  searchRoomMessages,
+  toggleMessageEmojiReaction,
+  upgradeBuiltinPresets,
+  type ChatRoom,
+  type ChatRoomBundle,
+  type ChatroomKv,
+  type EvolutionTarget,
+  type MessageReaction,
+  type ReplyQuote,
+  type RoomAttachment,
+  type RoomMessage,
+  type RoomProcessTrace,
+} from '../core/chatroom.ts';
+import {
+  computeNextPulseAt,
+  mergeOfflineInbox,
+  runChatroomReply,
+  runProactivePulse,
+  type LlmTextCall,
+  type OfflineInboxEntry,
+  type OfflineProactiveSnapshot,
+  type PulseRunResult,
+  type StreamingBubble,
+} from '../core/proactive-engine.ts';
+import { fetchWatchSource, runWebSearch, type SearchResultItem } from '../core/web-search.ts';
+import {
+  DEFAULT_PHONE_PREFS,
+  PHONE_CTRL_NS,
+  buildPhoneControlTools,
+  isCrossAppToolCall,
+  loadNfcRules,
+  loadPhonePrefs,
+  matchNfcRule,
+  parseNotificationIntel,
+  saveNfcRules,
+  savePhonePrefs,
+  type NfcRule,
+  type PhoneControlPrefs,
+  type RawNotificationItem,
+} from '../core/phone-control.ts';
+import {
+  MACROS_NS,
+  buildMacroTools,
+  deleteMacro,
+  extractMacroStepsFromTraces,
+  loadMacros,
+  replayMacro,
+  saveMacros,
+  upsertMacro,
+  type ActionMacro,
+  type MacroReplayResult,
+} from '../core/macros.ts';
+import {
+  DEFAULT_RECORDER_PREFS,
+  EMPTY_RECORDER_STATE,
+  buildScreenRecorderTool,
+  loadRecorderPrefs,
+  normalizeRecorderPrefs,
+  saveRecorderPrefs,
+  type RecorderLiveState,
+  type RecordingItem,
+  type ScreenRecorderPrefs,
+  type TimelineEventKind,
+} from '../core/screen-recorder.ts';
+import {
+  STUDY_NS,
+  buildStudySystemPrompt,
+  buildStudyTools,
+  createStudyState,
+  emptyTelemetry,
+  loadStudyState,
+  loadStudyTemplates,
+  mergeStudyTelemetry,
+  removeStudyTemplate,
+  resolveTemplateStage,
+  saveStudyState,
+  upsertStudyTemplate,
+  type StudySessionState,
+  type StudyStyle,
+  type StudyTemplate,
+} from '../core/study.ts';
+import { buildGalleryPrompt, extractNovelScenes, splitTextChunks } from '../core/gallery.ts';
+import {
+  capEnabled,
+  chromeForPreset,
+  DEFAULT_VISIBLE_PANELS,
+  effectiveProtocol,
+  getProviderModels,
+  loadSettings,
+  normalizeSettings,
+  resolveActiveModel,
+  resolveImageGenConfig,
+  saveSettings,
+  SNAPSHOTS_KEY,
+  toModelConfig,
+  validateProvider,
+  type CustomSlashCommand,
+  type Kv,
+  type Provider,
+  type Settings,
+  type UiChromePreset,
+} from '../core/settings.ts';
+import type { ModelCapabilities, ModelConfig } from '../core/model-catalog.ts';
+import { buildContext, createSession, hasImages, newId, sessionToMarkdown, titleFrom, type SessionRepo } from '../core/sessions.ts';
+import type {
+  ArtifactDoc,
+  CompactRecord,
+  CtxPolicy,
+  GalleryItemDoc,
+  GalleryPersonaDoc,
+  InteractiveCardPayload,
+  ModelRef,
+  Msg,
+  MsgBlock,
+  SessionDoc,
+  SessionMeta,
+  ThinkingEffort,
+  ToolTrace,
+  Usage,
+  UsageRecord,
+  UserContent,
+  WireContentPart,
+} from '../core/types.ts';
+import { attachmentsToContent, filesToAttach, type Attach } from './attachments.ts';
+
+function chatFor(p: Provider, model?: ModelConfig): typeof chatOpenai {
+  return effectiveProtocol(p, model) === 'anthropic' ? chatAnthropic : chatOpenai;
+}
+
+export interface ApprovalRequest {
+  callId: string;
+  name: string;
+  label: string;
+  summary: string;
+  args: Record<string, unknown>;
+  risk?: ToolDef['risk'];
+}
+
+export interface TurnState {
+  sessionId: string;
+  assistantId: string;
+  text: string;
+  reasoning: string;
+  tools: ToolTrace[];
+  blocks: MsgBlock[];
+  usage?: Usage;
+  approval: ApprovalRequest | null;
+  startedAt: number;
+  firstTokenAt: number;
+}
+
+export interface NovelRunState {
+  running: boolean;
+  done: number;
+  left: number;
+}
+
+/** 单会话上下文透视状态 */
+export interface SessionCtxInsight {
+  usedTokens: number;
+  window: number;
+  percent: number;
+  toolTokens: number;
+  messages: number;
+  compacting: boolean;
+  compacted: boolean;
+  exhausted: boolean;
+  compactFailed?: string;
+  lastUsage?: UsageRecord;
+  history: UsageRecord[];
+  compacts: CompactRecord[];
+  cacheTotal?: { cached: number; creation: number; totalInput: number; inputWithCache: number; rounds: number };
+  lastCacheHitRate?: number;
+  policy: CtxPolicy;
+}
+
+export interface SharePayload {
+  text?: string;
+  files?: Array<{ name: string; url: string; mime: string; size: number }>;
+}
+
+export interface Incoming {
+  id: number;
+  text: string;
+  attaches: Attach[];
+}
+
+export type Section = 'models' | 'capabilities' | 'plugins' | 'computer' | 'general' | 'data' | 'about';
+
+const IDLE_NOVEL: NovelRunState = { running: false, done: 0, left: 0 };
+const SAFE_SANDBOX_HOST_TOOLS = new Set([
+  'time_now',
+  'device_info',
+  'location_get',
+  'clipboard_read',
+  'speak',
+  'translate',
+  'web_fetch',
+  'map_search',
+  'map_regeo',
+  'map_route',
+  'map_show',
+  'map_weather',
+  'draw',
+  'ledger',
+  'phone_hardware',
+  'phone_sensors',
+  'phone_schedule',
+  'browser_open',
+  'browser_act',
+  'look',
+  'temp_files',
+  'push_media',
+  'make_sheet',
+  'send_voice',
+  'push_video',
+  'pet_character',
+  'pet_part',
+  'pet_rig',
+  'pet_motion',
+  'pet_behavior',
+  'panel_open',
+  'panel_state',
+  'panel_act',
+]);
+
+export interface SpeechEngineInfo {
+  micPermission: boolean;
+  onDeviceAvailable: boolean;
+  serviceAvailable: boolean;
+  defaultActivityPackage: string;
+  xiaomiEnginePackage: string;
+  isXiaomiEngine: boolean;
+  hasNonXiaomiService: boolean;
+  services: Array<{ package: string; className: string; label: string }>;
+}
+
+export type OverlayTaskPhase =
+  | 'idle'
+  | 'requesting'
+  | 'thinking'
+  | 'tool_args'
+  | 'executing'
+  | 'waiting_ui'
+  | 'replying'
+  | 'paused'
+  | 'handoff'
+  | 'done'
+  | 'error';
+
+export interface CrossAppTaskState {
+  sessionId: string;
+  mode: 'idle' | 'running' | 'paused' | 'handoff' | 'approval' | 'interactive' | 'done' | 'error';
+  phase?: OverlayTaskPhase;
+  step: number;
+  title: string;
+  detail: string;
+  appName: string;
+  logs: string[];
+  userText?: string;
+  thinking?: string;
+  replyText?: string;
+  startedAt?: number;
+  phaseStartedAt?: number;
+  canSwitchAway?: boolean;
+  approval?: { label: string; summary: string } | null;
+  interactive?: InteractiveCardPayload | null;
+}
+
+/** 提取思考流最新一句摘要（供灵动胶囊单行预览） */
+export function lastThinkingLine(raw: string, maxChars = 42): string {
+  const lines = String(raw || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^[#>*\-\d.\s]+/, '').trim())
+    .filter(Boolean);
+  const last = lines[lines.length - 1] ?? '';
+  if (!last) return '';
+  return last.length <= maxChars ? last : `${last.slice(0, maxChars - 1)}…`;
+}
+
+function interactiveHintText(payload: InteractiveCardPayload): string {
+  if (payload.description?.trim()) return payload.description.trim();
+  if (payload.kind === 'confirm') return '请在下方选择确认或取消';
+  if (payload.kind === 'question') return payload.multiple ? '请选择一个或多个选项后提交' : '请选择一个选项后提交';
+  const count = payload.fields?.length ?? 0;
+  return count > 0 ? `请填写以下 ${count} 项信息后提交` : '请填写后提交';
+}
+
+function contentToPlainText(c: UserContent | undefined): string {
+  if (!c) return '';
+  if (typeof c === 'string') return c;
+  return c
+    .map((p) => (p.type === 'text' ? p.text : p.type === 'image' ? '[图片]' : `[文件:${p.name}]`))
+    .join(' ');
+}
+
+export function formatOverlayPlainText(raw: string, maxChars = 900): string {
+  const clean = String(raw || '')
+    .replace(/```[\s\S]*?```/g, (m) => m.replace(/```[a-zA-Z0-9_-]*\n?/g, '').replace(/```/g, '').trim())
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (clean.length <= maxChars) return clean;
+  return `…${clean.slice(clean.length - maxChars)}`;
+}
+
+export interface AppState {
+  ready: boolean;
+  initError: string | null;
+  settings: Settings;
+  sessions: SessionMeta[];
+  sessionId: string | null;
+  messages: Msg[];
+  turns: Record<string, TurnState>;
+  turn: TurnState | null;
+  caps: Capability[];
+  capStatus: Record<string, CapStatus>;
+  capsRefreshing: boolean;
+  computerInfo: ComputerInfo | null;
+  device: DeviceInfo | null;
+  bridgeKind: 'shell' | 'web';
+  drawerOpen: boolean;
+  page: 'chat' | 'chatroom' | 'settings';
+  section: Section;
+  panelHubOpen: boolean;
+  activePanelId: string;
+  panelProps: Record<string, unknown> | null;
+  sessionSettingsOpen: boolean;
+  sessionSettingsTab: 'model' | 'prompt' | 'exec' | 'queue';
+  contextMeterOpen: boolean;
+  artifacts: ArtifactDoc[];
+  plugins: PluginManifest[];
+  snapshots: ConfigSnapshot[];
+  /** 本地直连画图模型的画廊状态（零电脑依赖） */
+  galleryItems: GalleryItemDoc[];
+  galleryPersonas: GalleryPersonaDoc[];
+  galleryBusy: boolean;
+  galleryScenePending: number;
+  galleryLastErr: string;
+  galleryNextIn: number;
+  /** 每会话上下文透视与压缩状态 */
+  ctxBySession: Record<string, SessionCtxInsight>;
+  /** 正在等待用户填表/确认的会话提示（sessionId -> 标题，供跨会话待办条展示） */
+  awaitingInteractiveBySession: Record<string, string>;
+  busy: string | null;
+  toast: { id: number; kind: 'info' | 'error'; text: string } | null;
+  inbox: SharePayload | null;
+  incoming: Incoming | null;
+  warning: string | null;
+  memory: string[];
+  novelBySession: Record<string, NovelRunState>;
+  novelState: NovelRunState;
+  queuedBySession: Record<string, string[]>;
+  queuedTexts: string[];
+  /** 共视可玩带学模式：是否处于专注分屏 + 当前会话演播台状态 */
+  studyActive: boolean;
+  studyState: StudySessionState | null;
+  /** 手机控制中枢：后台保活/自动记账偏好 + 最近通知与 NFC 标签事件 + 跨应用实时操控状态 + 语音实时听写 */
+  phonePrefs: PhoneControlPrefs;
+  recentNotifications: RawNotificationItem[];
+  lastNfcTag: { uid: string; text: string; at: number } | null;
+  crossAppTask: CrossAppTaskState | null;
+  speechPartial: string;
+  /** 内置轻浏览器（网页预览壳与原生引擎协同状态） */
+  webBrowser: WebBrowserState;
+  /** 宣传级跨应用录屏演播配置、实时状态与作品列表 */
+  recorderPrefs: ScreenRecorderPrefs;
+  recorderState: RecorderLiveState;
+  recordings: RecordingItem[];
+  /** 桌宠状态包（白模 / 全部位部件 / 角色 / 动作 / 行为规则与偏好） */
+  petBundle: PetStoreBundle | null;
+  /** 聊天室与主动发消息状态 */
+  chatroomBundle: ChatRoomBundle | null;
+  activeChatRoomId: string;
+  chatroomMessages: Record<string, RoomMessage[]>;
+  chatroomHasMore: Record<string, boolean>;
+  chatroomLoadedMonths: Record<string, string[]>;
+  chatroomTypingName: string;
+  chatroomMode: 'fast' | 'deep';
+  chatroomEffort: ThinkingEffort | null;
+  chatroomLiveBubbles: StreamingBubble[];
+  chatroomLiveTools: ToolTrace[];
+  chatroomLiveProcess: RoomProcessTrace | null;
+  chatroomApproval: ApprovalRequest | null;
+  chatroomLastError: { roomId: string; text: string; retryText: string; replyTo?: ReplyQuote } | null;
+  chatroomSending: boolean;
+  chatroomProactiveRunning: boolean;
+  chatroomProactiveStatus: string;
+  chatroomConfigOpen: boolean;
+  /** 按会话隔离的回复后继续对话建议（瞬态 UI，不落会话档案） */
+  followups: Record<string, FollowupState>;
+}
+
+const LAST_KEY = 'polaris-phone.last-session';
+const MEMORY_KEY = 'polaris-phone.memory';
+const EVENT_KEY = 'polaris-phone.event-cursor';
+const INBOX_KEY = 'polaris-phone.inbox';
+const PLUGINS_KEY = 'polaris-phone.plugins';
+
+const LOCAL_KV: Kv = {
+  get: (k) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set: (k, v) => {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      /* ignore */
+    }
+  },
+  remove: (k) => {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+function computerConnectionChanged(a: { baseUrl: string; token: string }, b: { baseUrl: string; token: string }): boolean {
+  return a.baseUrl !== b.baseUrl || a.token !== b.token;
+}
+
+export class AppController {
+  readonly store: Store<AppState> = createStore<AppState>({
+    ready: false,
+    initError: null,
+    settings: normalizeSettings(null),
+    sessions: [],
+    sessionId: null,
+    messages: [],
+    turns: {},
+    turn: null,
+    caps: [],
+    capStatus: {},
+    capsRefreshing: false,
+    computerInfo: null,
+    device: null,
+    bridgeKind: 'web',
+    drawerOpen: false,
+    page: 'chat',
+    section: 'models',
+    panelHubOpen: false,
+    activePanelId: 'map',
+    panelProps: null,
+    sessionSettingsOpen: false,
+    sessionSettingsTab: 'model',
+    contextMeterOpen: false,
+    artifacts: [],
+    plugins: [],
+    snapshots: [],
+    galleryItems: [],
+    galleryPersonas: [],
+    galleryBusy: false,
+    galleryScenePending: 0,
+    galleryLastErr: '',
+    galleryNextIn: 0,
+    ctxBySession: {},
+    awaitingInteractiveBySession: {},
+    busy: null,
+    toast: null,
+    inbox: null,
+    incoming: null,
+    warning: null,
+    memory: [],
+    novelBySession: {},
+    novelState: IDLE_NOVEL,
+    queuedBySession: {},
+    queuedTexts: [],
+    studyActive: false,
+    studyState: null,
+    phonePrefs: { ...DEFAULT_PHONE_PREFS },
+    recentNotifications: [],
+    lastNfcTag: null,
+    crossAppTask: null,
+    speechPartial: '',
+    webBrowser: { ...EMPTY_WEB_BROWSER },
+    recorderPrefs: { ...DEFAULT_RECORDER_PREFS },
+    recorderState: { ...EMPTY_RECORDER_STATE },
+    recordings: [],
+    petBundle: null,
+    chatroomBundle: null,
+    activeChatRoomId: 'room_banter',
+    chatroomMessages: {},
+    chatroomHasMore: {},
+    chatroomLoadedMonths: {},
+    chatroomTypingName: '',
+    chatroomMode: 'fast',
+    chatroomEffort: null,
+    chatroomLiveBubbles: [],
+    chatroomLiveTools: [],
+    chatroomLiveProcess: null,
+    chatroomApproval: null,
+    chatroomLastError: null,
+    chatroomSending: false,
+    chatroomProactiveRunning: false,
+    chatroomProactiveStatus: '',
+    chatroomConfigOpen: false,
+    followups: {},
+  });
+
+  private petRecentActions: string[] = [];
+  private followupAborts = new Map<string, AbortController>();
+  private recentFollowups: string[] = [];
+  private proactiveTimer: number | undefined;
+  private proactiveInFlight: Promise<PulseRunResult> | null = null;
+  private chatroomSendAbort: AbortController | null = null;
+  private chatroomPlayCancel: (() => void) | null = null;
+  private chatroomApprovalResolve: ((allow: boolean) => void) | null = null;
+  private cachedChatroomKv: ChatroomKv | null = null;
+
+  private repo: SessionRepo | null = null;
+  private kv: Kv = LOCAL_KV;
+  private bridge: NativeBridge | null = null;
+  private computer: ComputerClient | null = null;
+  private aborts = new Map<string, AbortController>();
+  private approvalResolves = new Map<string, (allow: boolean) => void>();
+  private interactiveResolves = new Map<string, (answer: Record<string, unknown>) => void>();
+  private pendingInteractives = new Map<string, { sessionId: string; payload: InteractiveCardPayload }>();
+  private activeCrossAppSessionId: string | null = null;
+  private overlayChatSessionId: string | null = null;
+  private overlayDismissedSessionId: string | null = null;
+  private lastOverlayTextPushAt = 0;
+  private lastOverlayThinkingPushAt = 0;
+  private lastOverlayArgsPushAt = 0;
+  private overlayPermissionWarned = false;
+  private crossAppTargetPkg: string | null = null;
+  private crossAppPaused = false;
+  private crossAppWaiters = new Set<(resumed: boolean) => void>();
+  private handoffNoteResolver: ((res: { resumed: boolean; note?: string }) => void) | null = null;
+  private flushTimers = new Map<string, number>();
+  private pendingBuffers = new Map<string, { text: string; reasoning: string }>();
+  private novelTimers = new Map<string, number>();
+  private galleryTimer: number | undefined;
+  private galleryLastTick = 0;
+  private gallerySceneQueue: Array<{ scene: string; rawPrompt?: string; usePersona?: boolean }> = [];
+  private galleryDraining = false;
+  private approvalsSuppressed = false;
+  private pollTimer: number | undefined;
+  private toastTimer: number | undefined;
+  private reconnectTimer: number | undefined;
+  private reconnectAttempts = 0;
+  private incomingSeq = 0;
+  private capsBusy = 0;
+  private capsRefreshedAt = 0;
+  private capsSeq = 0;
+
+  get state(): AppState {
+    return this.store.get();
+  }
+
+  // ------------------------------------------------------------ 启动
+
+  async init(repo: SessionRepo, kv: Kv = LOCAL_KV): Promise<void> {
+    this.repo = repo;
+    this.kv = kv;
+    const settings = loadSettings(kv);
+    const memory = this.loadMemory();
+    const snapshots = this.loadSnapshots();
+    this.bridge = await detectBridge();
+    this.computer = createComputerClient(
+      () => {
+        const c = this.state.settings.computer;
+        return c.baseUrl ? { baseUrl: c.baseUrl, token: c.token } : null;
+      },
+      (req) => {
+        if (!this.bridge) throw new Error('桥尚未就绪');
+        return this.bridge.relay(req);
+      },
+    );
+    this.store.set({ settings, memory, snapshots, bridgeKind: this.bridge.kind });
+    const plugins = this.loadPlugins();
+    const caps = this.assembleCapabilities(plugins);
+    this.store.set({ plugins, caps });
+    try {
+      this.store.set({ device: await this.bridge.device() });
+    } catch {
+      /* ignore */
+    }
+    const [sessions, artifacts, galleryItems, galleryPersonas] = await Promise.all([
+      repo.list(),
+      repo.listArtifacts ? repo.listArtifacts().catch(() => [] as ArtifactDoc[]) : Promise.resolve([] as ArtifactDoc[]),
+      repo.listGalleryItems ? repo.listGalleryItems().catch(() => [] as GalleryItemDoc[]) : Promise.resolve([] as GalleryItemDoc[]),
+      repo.listGalleryPersonas ? repo.listGalleryPersonas().catch(() => [] as GalleryPersonaDoc[]) : Promise.resolve([] as GalleryPersonaDoc[]),
+    ]);
+    this.store.set({ sessions, artifacts, galleryItems, galleryPersonas, inbox: this.pendingInbox(), ready: true });
+    this.store.set({ recorderPrefs: loadRecorderPrefs(kv) });
+    void this.loadPhoneControlState();
+    void this.loadPetState();
+    void this.loadChatroomState(true);
+    void this.refreshScreenRecorder();
+    try {
+      void navigator.storage?.persist?.().catch(() => {});
+    } catch {
+      /* ignore */
+    }
+    const last = kv.get(LAST_KEY);
+    if (last && sessions.some((s) => s.id === last)) await this.selectSession(last);
+    void this.refreshCapsOnStart();
+    this.startEventPolling();
+    this.syncGalleryTimer();
+    this.registerBuiltinPanels();
+  }
+
+  /** 将内置画廊常驻注册到 panelRuntime，AI 随时可经 panel_state('gallery') / panel_act('gallery', ...) 操控 */
+  private registerBuiltinPanels(): void {
+    panelRuntime.register({
+      id: 'gallery',
+      title: '本地动态画廊',
+      kind: 'builtin',
+      actions: [
+        { name: 'generate', description: '立即生成一张图片 {scene?}' },
+        { name: 'setPosition', description: '切换停靠位置 {position: top|aboveInput|floating|background|hidden}' },
+        { name: 'toggleAuto', description: '开启或关闭自动定时生图 {on?: boolean}' },
+        { name: 'toggleMask', description: '开启或关闭隐私蒙版 {on?: boolean}' },
+        { name: 'addScene', description: '向场景池添加一条描述 {scene}' },
+        { name: 'setPrompt', description: '设置通用画风提示词模板 {prompt}' },
+      ],
+      getState: () => {
+        const gd = this.state.settings.galleryDock;
+        const resolved = resolveImageGenConfig(this.state.settings);
+        return {
+          count: this.state.galleryItems.length,
+          busy: this.state.galleryBusy,
+          pending: this.state.galleryScenePending,
+          position: gd.position,
+          run: gd.run,
+          mask: gd.mask,
+          model: resolved?.model ?? '',
+          scenes: gd.scenes.slice(0, 12),
+          personasCount: this.state.galleryPersonas.length,
+        };
+      },
+      invoke: async (action, params = {}) => {
+        const gd = this.state.settings.galleryDock;
+        if (action === 'generate') {
+          const r = await this.galleryRunOnce(typeof params.scene === 'string' ? params.scene : undefined);
+          if (!r.ok) throw new Error(r.error || '生图失败');
+          const latest = this.state.galleryItems[this.state.galleryItems.length - 1];
+          return { ok: true, id: latest?.id, scene: latest?.scene, count: this.state.galleryItems.length };
+        }
+        if (action === 'setPosition') {
+          const pos = String(params.position || 'top');
+          if (!['top', 'aboveInput', 'floating', 'background', 'hidden'].includes(pos)) {
+            throw new Error(`无效位置：${pos}`);
+          }
+          this.updateSettings({
+            ui: { ...this.state.settings.ui, dockPanelId: 'gallery' },
+            galleryDock: { ...gd, position: pos as Settings['galleryDock']['position'], collapsed: false },
+          });
+          return { ok: true, position: pos };
+        }
+        if (action === 'toggleAuto') {
+          const on = typeof params.on === 'boolean' ? params.on : !gd.run;
+          this.updateSettings({ galleryDock: { ...gd, run: on } });
+          return { ok: true, run: on };
+        }
+        if (action === 'toggleMask') {
+          const on = typeof params.on === 'boolean' ? params.on : !gd.mask;
+          this.updateSettings({ galleryDock: { ...gd, mask: on } });
+          return { ok: true, mask: on };
+        }
+        if (action === 'addScene') {
+          const s = String(params.scene || '').trim();
+          if (!s) throw new Error('addScene 需要 scene');
+          this.updateSettings({ galleryDock: { ...gd, scenes: [...gd.scenes, s].slice(-60) } });
+          return { ok: true, scenesCount: gd.scenes.length + 1 };
+        }
+        if (action === 'setPrompt') {
+          const p = String(params.prompt || '');
+          this.updateSettings({ galleryDock: { ...gd, prompt: p } });
+          return { ok: true, promptLength: p.length };
+        }
+        if (action === 'removeItem') {
+          const id = String(params.id || '');
+          if (!id) throw new Error('removeItem 需要 id');
+          await this.galleryRemoveItem(id);
+          return { ok: true, id };
+        }
+        if (action === 'removePersona') {
+          const id = String(params.id || '');
+          if (!id) throw new Error('removePersona 需要 id');
+          await this.galleryRemovePersona(id);
+          return { ok: true, id };
+        }
+        throw new Error(`画廊不支持动作：${action}`);
+      },
+    });
+
+    const nsKv = (ns: string) => ({
+      get: (k: string) => this.pluginKvGet(ns, k),
+      set: (k: string, v: unknown) => this.pluginKvSet(ns, k, v),
+      keys: () => this.pluginKvKeys(ns),
+    });
+
+    // 1.5 手机中枢（phone）
+    panelRuntime.register({
+      id: 'phone',
+      title: '手机中枢',
+      kind: 'builtin',
+      actions: [
+        { name: 'openTab', description: '打开手机中枢指定子页 {tab: remote|sensors|schedule|auto|notifs}' },
+        { name: 'setKeepAlive', description: '开关后台继续运行保活 {on: boolean}' },
+      ],
+      getState: () => ({
+        platform: this.state.device?.platform ?? 'web',
+        phonePrefs: this.state.phonePrefs,
+        recentNotificationsCount: this.state.recentNotifications.length,
+        lastNfcTag: this.state.lastNfcTag,
+      }),
+      invoke: async (action, params = {}) => {
+        if (action === 'openTab') {
+          this.openPanelHub('phone', { tab: String(params.tab || 'remote') });
+          return { ok: true };
+        }
+        if (action === 'setKeepAlive') {
+          await this.updatePhonePrefs({ bgKeepAlive: params.on !== false });
+          return { ok: true, bgKeepAlive: this.state.phonePrefs.bgKeepAlive };
+        }
+        throw new Error(`手机中枢不支持动作：${action}`);
+      },
+    });
+
+    // 2. 共视可玩带学（study）
+    panelRuntime.register({
+      id: 'study',
+      title: '互动演播台',
+      kind: 'builtin',
+      actions: [
+        { name: 'toggleMode', description: '进入或退出专注带学视口 {on?: boolean}' },
+        { name: 'start', description: '按主题开启新互动带学 {topic, style?}' },
+      ],
+      getState: () => ({
+        active: this.state.studyActive,
+        topic: this.state.studyState?.topic ?? '',
+        stageIndex: this.state.studyState?.activeIndex ?? 0,
+        stagesCount: this.state.studyState?.stages.length ?? 0,
+        telemetry: this.state.studyState?.telemetry ?? null,
+      }),
+      invoke: async (action, params = {}) => {
+        if (action === 'toggleMode') {
+          this.toggleStudyMode(typeof params.on === 'boolean' ? params.on : undefined);
+          return { ok: true, active: this.state.studyActive };
+        }
+        if (action === 'start') {
+          const topic = String(params.topic || '').trim();
+          const style = typeof params.style === 'string' ? (params.style as StudyStyle) : undefined;
+          await this.startStudySession(topic || undefined, style);
+          return { ok: true, topic };
+        }
+        throw new Error(`带学不支持动作：${action}`);
+      },
+    });
+
+    // 3. 日常记账（ledger）
+    panelRuntime.register({
+      id: 'ledger',
+      title: '日常记账',
+      kind: 'builtin',
+      actions: [
+        { name: 'stats', description: '查看某月收支统计 {month?: YYYY-MM}' },
+        { name: 'addBill', description: '记一笔 {amount, category?, note?, type?: expense|income}' },
+        { name: 'addBills', description: '批量记多笔 {items: [{amount, category?, note?, type?, date?}], date?}' },
+        { name: 'deleteBill', description: '删除一笔账单 {id, ts?}' },
+        { name: 'exportCsv', description: '导出某月账单 CSV 文本 {month?: YYYY-MM}' },
+      ],
+      getState: () => ({ month: currentMonth() }),
+      invoke: async (action, params = {}) => {
+        const kv = nsKv(LEDGER_NS);
+        const month = String(params.month || currentMonth());
+        if (action === 'stats') {
+          const [bills, cfg] = await Promise.all([loadMonthBills(kv, month), loadLedgerSettings(kv)]);
+          return computeStats(bills, cfg, month);
+        }
+        if (action === 'addBill') {
+          const amount = Number(params.amount);
+          if (!Number.isFinite(amount) || amount <= 0) throw new Error('addBill 需要正数 amount');
+          const bill = await addBillToKv(kv, {
+            amount,
+            type: params.type === 'income' ? 'income' : 'expense',
+            category: String(params.category || '其他'),
+            note: String(params.note || ''),
+            source: 'ai',
+          });
+          return { ok: true, bill };
+        }
+        if (action === 'addBills') {
+          const items = Array.isArray(params.items) ? (params.items as Array<Record<string, unknown>>) : [];
+          if (!items.length) throw new Error('addBills 需要非空 items 数组');
+          const res = await addBillsToKv(kv, items, {
+            source: 'ai',
+            ...(typeof params.date === 'string' && params.date ? { date: params.date } : {}),
+          });
+          if (!res.ok) throw new Error(res.error || '批量记账失败');
+          return res;
+        }
+        if (action === 'deleteBill') {
+          const id = String(params.id || '');
+          if (!id) throw new Error('deleteBill 需要 id');
+          const ok = await deleteBillFromKv(kv, id);
+          return { ok };
+        }
+        if (action === 'exportCsv') {
+          const bills = await loadMonthBills(kv, month);
+          return { ok: true, month, count: bills.length, csv: toCsv(bills) };
+        }
+        throw new Error(`记账面板不支持动作：${action}`);
+      },
+    });
+
+    // 4. 多语翻译（translate）
+    panelRuntime.register({
+      id: 'translate',
+      title: '多语翻译',
+      kind: 'builtin',
+      actions: [
+        { name: 'run', description: '执行翻译 {text, to?: zh|en|jp|..., from?: auto}' },
+        { name: 'history', description: '读取最近翻译历史' },
+        { name: 'clearHistory', description: '清空翻译历史' },
+      ],
+      getState: () => ({ ready: true }),
+      invoke: async (action, params = {}) => {
+        const kv = nsKv(TRANSLATE_NS);
+        if (action === 'run') {
+          const text = String(params.text || '').trim();
+          if (!text) throw new Error('run 需要 text');
+          return await runTranslate(
+            {
+              kv,
+              relay: (req) => this.relay(req),
+              aiComplete: async (prompt, system) => (await this.pluginAiComplete({ prompt, system, maxTokens: 1500 })).text,
+            },
+            { text, from: String(params.from || 'auto'), to: String(params.to || 'auto') },
+          );
+        }
+        if (action === 'history') {
+          const h = await kv.get('history');
+          return Array.isArray(h) ? h.slice(0, 30) : [];
+        }
+        if (action === 'clearHistory') {
+          await kv.set('history', []);
+          return { ok: true };
+        }
+        throw new Error(`翻译面板不支持动作：${action}`);
+      },
+    });
+
+    // 5. 开场建议池（suggestions）
+    panelRuntime.register({
+      id: 'suggestions',
+      title: '开场建议',
+      kind: 'builtin',
+      actions: [
+        { name: 'list', description: '列出开场建议池' },
+        { name: 'add', description: '添加一条开场建议 {text, category?}' },
+        { name: 'toggle', description: '开关一条开场建议 {id}' },
+        { name: 'remove', description: '删除一条开场建议 {id}' },
+      ],
+      getState: () => ({ ready: true }),
+      invoke: async (action, params = {}) => {
+        const kv = nsKv(SUGGESTIONS_NS);
+        const pool = await loadSuggestionPool(kv);
+        const notify = () => {
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:suggestions-changed'));
+        };
+        if (action === 'list') return pool;
+        if (action === 'add') {
+          const text = String(params.text || '').trim();
+          if (!text) throw new Error('add 需要 text');
+          const next = await saveSuggestionPool(kv, [{ id: newId('sg'), text, category: String(params.category || '常用'), enabled: true }, ...pool]);
+          notify();
+          return { ok: true, count: next.length };
+        }
+        if (action === 'toggle') {
+          const id = String(params.id || '');
+          const next = await saveSuggestionPool(kv, pool.map((x) => (x.id === id ? { ...x, enabled: !x.enabled } : x)));
+          notify();
+          return { ok: true, count: next.length };
+        }
+        if (action === 'remove') {
+          const id = String(params.id || '');
+          const next = await saveSuggestionPool(kv, pool.filter((x) => x.id !== id));
+          notify();
+          return { ok: true, count: next.length };
+        }
+        throw new Error(`开场建议面板不支持动作：${action}`);
+      },
+    });
+
+    // 6. 个人空间（personal-hub：书签 / 待办 / 笔记首次全量打通 AI 控制）
+    panelRuntime.register({
+      id: 'personal-hub',
+      title: '个人空间',
+      kind: 'builtin',
+      actions: [
+        { name: 'list', description: '列出个人空间条目 {kind?: link|todo|note}' },
+        { name: 'add', description: '新增书签/待办/笔记 {kind: link|todo|note, title, url?, content?}' },
+        { name: 'toggleTodo', description: '切换待办完成状态 {id}' },
+        { name: 'remove', description: '删除一条记录 {id}' },
+      ],
+      getState: () => ({ namespace: 'personal-hub' }),
+      invoke: async (action, params = {}) => {
+        const raw = await this.pluginKvGet('personal-hub', 'items');
+        const items: Array<Record<string, unknown>> = Array.isArray(raw) ? (raw as Array<Record<string, unknown>>) : [];
+        if (action === 'list') {
+          const kind = typeof params.kind === 'string' ? params.kind : '';
+          return kind ? items.filter((x) => x.kind === kind) : items;
+        }
+        if (action === 'add') {
+          const kind = params.kind === 'link' || params.kind === 'note' ? params.kind : 'todo';
+          const title = String(params.title || '').trim();
+          if (!title) throw new Error('add 需要 title');
+          const row = {
+            id: newId('hub'),
+            kind,
+            title,
+            ...(kind === 'link' ? { url: String(params.url || '').trim() } : {}),
+            ...(kind === 'note' ? { content: String(params.content || '') } : {}),
+            ...(kind === 'todo' ? { done: false } : {}),
+            at: Date.now(),
+          };
+          const next = [row, ...items].slice(0, 300);
+          await this.pluginKvSet('personal-hub', 'items', next);
+          return { ok: true, item: row };
+        }
+        if (action === 'toggleTodo') {
+          const id = String(params.id || '');
+          const next = items.map((x) => (x.id === id ? { ...x, done: !x.done } : x));
+          await this.pluginKvSet('personal-hub', 'items', next);
+          return { ok: true, id };
+        }
+        if (action === 'remove') {
+          const id = String(params.id || '');
+          const next = items.filter((x) => x.id !== id);
+          await this.pluginKvSet('personal-hub', 'items', next);
+          return { ok: true, removed: items.length - next.length };
+        }
+        throw new Error(`个人空间不支持动作：${action}`);
+      },
+    });
+
+    // 7. Token 台账（token-ledger：首次打通 AI 用量查询）
+    panelRuntime.register({
+      id: 'token-ledger',
+      title: 'Token台账',
+      kind: 'builtin',
+      actions: [{ name: 'summary', description: '查询某月 Token 用量、缓存命中率与模型分布 {month?: YYYY-MM}' }],
+      getState: () => ({ month: currentMonth() }),
+      invoke: async (action, params = {}) => {
+        if (action === 'summary') {
+          const month = String(params.month || currentMonth());
+          return await loadMonthTokenSummary(nsKv(TOKEN_LEDGER_NS), month);
+        }
+        throw new Error(`Token台账不支持动作：${action}`);
+      },
+    });
+
+    // 8. HTML 应用架（apps）
+    panelRuntime.register({
+      id: 'apps',
+      title: 'HTML应用架',
+      kind: 'builtin',
+      actions: [
+        { name: 'list', description: '列出已保存的 HTML 应用' },
+        { name: 'pin', description: '置顶或取消置顶应用 {appId}' },
+        { name: 'delete', description: '删除指定应用 {appId}' },
+        { name: 'upgradeToPlugin', description: '把 HTML 应用一键升级为独立插件 {appId}' },
+      ],
+      getState: () => ({
+        count: this.state.artifacts.length,
+        apps: this.state.artifacts.slice(0, 20).map((a) => ({ id: a.id, title: a.title, pinned: !!a.pinned, version: a.version })),
+      }),
+      invoke: async (action, params = {}) => {
+        if (action === 'list') return this.state.artifacts.map((a) => ({ id: a.id, title: a.title, pinned: !!a.pinned, version: a.version }));
+        const appId = String(params.appId || params.id || '');
+        if (!appId) throw new Error(`${action} 需要 appId`);
+        if (action === 'pin') {
+          await this.togglePinArtifact(appId);
+          return { ok: true, appId };
+        }
+        if (action === 'delete') {
+          await this.deleteArtifact(appId);
+          return { ok: true, appId };
+        }
+        if (action === 'upgradeToPlugin') {
+          return await this.upgradeArtifactToPlugin(appId);
+        }
+        throw new Error(`应用架不支持动作：${action}`);
+      },
+    });
+
+    // 9. 跨应用录屏演播（recorder）
+    panelRuntime.register({
+      id: 'recorder',
+      title: '录屏演播',
+      kind: 'builtin',
+      actions: [
+        { name: 'status', description: '读取当前录屏状态、预设与作品数量' },
+        { name: 'setPrefs', description: '更新录屏预设/字幕胶囊/触控特效 {resolution?, fps?, audioMode?, showcaseCapsule?, showcaseTouchFx?}' },
+        { name: 'toggleShowcase', description: '开关独立宣传特效层 {on: boolean}' },
+        { name: 'mark', description: '写入时间轴与字幕胶囊标记 {label, kind?: note|prompt|done}' },
+        { name: 'list', description: '列出已录视频作品' },
+      ],
+      getState: () => ({
+        status: this.state.recorderState.status,
+        elapsedMs: this.state.recorderState.elapsedMs,
+        showcaseActive: !!this.state.recorderState.showcaseActive,
+        prefs: this.state.recorderPrefs,
+        count: this.state.recordings.length,
+      }),
+      invoke: async (action, params = {}) => {
+        if (action === 'status') {
+          await this.pollScreenRecorderStatus();
+          return { state: this.state.recorderState, prefs: this.state.recorderPrefs, count: this.state.recordings.length };
+        }
+        if (action === 'setPrefs') {
+          return { ok: true, prefs: this.updateRecorderPrefs(params as Partial<ScreenRecorderPrefs>) };
+        }
+        if (action === 'toggleShowcase') {
+          await this.toggleShowcaseOnly(params.on !== false);
+          return { ok: true, showcaseOnlyMode: this.state.recorderPrefs.showcaseOnlyMode };
+        }
+        if (action === 'mark') {
+          const label = String(params.label ?? '').trim();
+          if (!label) throw new Error('mark 需要 label');
+          const kind = params.kind === 'prompt' || params.kind === 'done' ? params.kind : 'note';
+          await this.markScreenRecording(kind, label);
+          return { ok: true };
+        }
+        if (action === 'list') {
+          await this.refreshRecordings();
+          return this.state.recordings;
+        }
+        throw new Error(`录屏演播不支持动作：${action}`);
+      },
+    });
+
+    // 10. 桌宠工坊（pet）
+    panelRuntime.register({
+      id: 'pet',
+      title: '桌宠工坊',
+      kind: 'builtin',
+      actions: [
+        { name: 'status', description: '查看当前桌宠开关、活跃角色、白模、装扮与情绪内驱' },
+        { name: 'toggle', description: '开启或隐藏桌宠 {on: boolean}' },
+        { name: 'playMotion', description: '让桌宠播放指定动作 {motionId, loop?}' },
+        { name: 'say', description: '让桌宠弹出台词气泡 {text, durationMs?}' },
+      ],
+      getState: () => {
+        const b = this.state.petBundle;
+        const active = b?.characters.find((c) => c.id === b.prefs.activeCharacterId);
+        return {
+          enabled: b?.prefs.enabled ?? false,
+          activeCharacterId: b?.prefs.activeCharacterId ?? '',
+          activeName: active?.name ?? '',
+          rigId: active?.rigId ?? '',
+          drives: active?.drives ?? null,
+        };
+      },
+      invoke: async (action, params = {}) => {
+        const b = this.state.petBundle ?? (await this.loadPetState());
+        if (action === 'status') {
+          const active = b.characters.find((c) => c.id === b.prefs.activeCharacterId);
+          return { enabled: b.prefs.enabled, active, count: b.characters.length };
+        }
+        if (action === 'toggle') {
+          await this.updatePetPrefs({ enabled: params.on !== false });
+          return { ok: true, enabled: this.state.petBundle?.prefs.enabled ?? false };
+        }
+        if (action === 'playMotion') {
+          const motionId = String(params.motionId ?? 'wave_hi').trim();
+          this.dispatchPetIntents([{ type: 'play_motion', motionId, ...(typeof params.loop === 'boolean' ? { loop: params.loop } : {}) }]);
+          return { ok: true, motionId };
+        }
+        if (action === 'say') {
+          const text = String(params.text ?? '').trim();
+          if (!text) throw new Error('say 需要 text');
+          this.dispatchPetIntents([{ type: 'say', text, durationMs: Number(params.durationMs) || 3500 }]);
+          return { ok: true };
+        }
+        throw new Error(`桌宠工坊不支持动作：${action}`);
+      },
+    });
+  }
+
+  private assembleCapabilities(plugins: PluginManifest[]): Capability[] {
+    if (!this.bridge) return [];
+    const computer = this.computer ?? createComputerClient(() => null, () => Promise.reject(new Error('未就绪')));
+    const base = buildCapabilities({
+      bridge: this.bridge,
+      settings: () => this.state.settings,
+      computer,
+    });
+    const extended = buildExtendedCapabilities({
+      bridge: this.bridge,
+      getSettings: () => this.state.settings,
+      updateSettings: (next, reason) => this.updateSettings(next, reason),
+      listSnapshots: () => this.state.snapshots,
+      rollbackSnapshot: (id) => this.rollbackSnapshot(id),
+      getMemory: () => this.state.memory,
+      saveMemory: (items) => this.saveMemory(items),
+      listPlugins: () => this.state.plugins,
+      deployPlugin: (manifest, files) => this.deployPlugin(manifest, files),
+      removePlugin: (id) => this.removePlugin(id),
+      saveArtifact: (doc) => this.saveArtifact(doc),
+      listArtifacts: () => this.listArtifacts(),
+      openPanel: (panelId, mode, props) => {
+        if (mode === 'dock') {
+          this.updateSettings({
+            ui: { ...this.state.settings.ui, dockPanelId: panelId },
+            galleryDock: {
+              ...this.state.settings.galleryDock,
+              position: this.state.settings.galleryDock.position === 'hidden' ? 'top' : this.state.settings.galleryDock.position,
+              collapsed: false,
+            },
+          });
+        } else {
+          this.openPanelHub(panelId, props);
+        }
+      },
+      getCurrentSessionId: () => this.state.sessionId,
+      manageSession: async (op) => {
+        const sid = this.state.sessionId;
+        if (!sid) throw new Error('当前没有活动会话');
+        if (op.action === 'rename' && op.title) {
+          await this.renameSession(sid, op.title);
+          return `已将当前会话重命名为「${op.title}」。`;
+        }
+        if (op.action === 'pin') {
+          const cur = this.state.sessions.find((x) => x.id === sid);
+          if (op.pinned === undefined || cur?.pinned !== op.pinned) await this.togglePinSession(sid);
+          return op.pinned === false ? '已取消置顶当前会话。' : '已置顶当前会话。';
+        }
+        if (op.action === 'lock_model') {
+          await this.lockSessionModel(sid, op.modelRef ?? null);
+          return op.modelRef ? `已将当前会话锁定为模型 ${op.modelRef.modelId}。` : '已解除当前会话的模型锁定。';
+        }
+        return '操作已完成。';
+      },
+      askInteractive: (payload, signal) => this.askInteractive(payload, signal),
+      drawImage: (opts) => this.drawImage(opts),
+      getAppState: () => this.getAppStateSnapshot(),
+      runAppAction: (action, params) => this.runAppAction(action, params),
+      listKnownPanels: () => [
+        ...BUILTIN_PANELS.map((p) => ({ id: p.id, title: p.title, kind: 'builtin' as const })),
+        ...this.state.plugins.filter((p) => !!p.uiPath).map((p) => ({ id: `plugin:${p.id}`, title: p.name, kind: 'plugin' as const })),
+      ],
+    });
+    const makeNsKv = (ns: string) => ({
+      get: (k: string) => this.pluginKvGet(ns, k),
+      set: (k: string, v: unknown) => this.pluginKvSet(ns, k, v),
+      keys: () => this.pluginKvKeys(ns),
+    });
+    const lifeCaps: Capability[] = [
+      {
+        id: 'ledger',
+        title: '日常记账',
+        desc: '收支记账、月度统计、预算提醒与 CSV 导出（纯本地离线）',
+        tools: [buildLedgerTool(makeNsKv(LEDGER_NS))],
+        status: async () => ({ available: true, detail: '本地记账本就绪' }),
+      },
+      {
+        id: 'translate',
+        title: '多语翻译',
+        desc: '支持大模型免 Key 直译与百度翻译 API 互译，保存 50 条历史',
+        tools: [
+          buildTranslateTool({
+            kv: makeNsKv(TRANSLATE_NS),
+            relay: (req) => this.relay(req),
+            aiComplete: async (prompt, system) => (await this.pluginAiComplete({ prompt, system, maxTokens: 1500 })).text,
+          }),
+        ],
+        status: async () => ({ available: true, detail: '大模型/百度双引擎就绪' }),
+      },
+      {
+        id: 'suggestions',
+        title: '开场建议池',
+        desc: '管理新对话空白页推荐提问，支持 AI 与手动增删改',
+        tools: [
+          buildSuggestionsTool(makeNsKv(SUGGESTIONS_NS), () => {
+            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:suggestions-changed'));
+          }),
+        ],
+        status: async () => ({ available: true, detail: '本地建议池就绪' }),
+      },
+      {
+        id: 'study',
+        title: '共视互动演播台',
+        desc: '人机共看共操的可玩可视化学习：互动演播台（曲线/动画/沙盘/预测/自定义画布）与 AI 反向演示',
+        tools: buildStudyTools({
+          kv: {
+            ...makeNsKv(STUDY_NS),
+            del: (k: string) => this.pluginKvDel(STUDY_NS, k),
+          },
+          getCurrentSessionId: () => this.state.sessionId,
+          getStudySettings: () => this.state.settings.study,
+          ensureStudySession: (topic) => this.ensureStudySession(topic),
+          onStateUpdated: (next) => {
+            if (next.sessionId === this.state.sessionId) {
+              this.store.set({ studyActive: true, studyState: next });
+            }
+          },
+          selectStageIndex: (idx) => this.selectStudyStageIndex(idx),
+          setStudioFullscreen: (on) => {
+            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:study-fullscreen', { detail: { on } }));
+          },
+          closeStudio: () => this.toggleStudyMode(false),
+        }),
+        status: async () => ({ available: true, detail: '共视演播台引擎就绪' }),
+      },
+      {
+        id: 'phone_control',
+        title: '手机控制中枢',
+        desc: '后台保活、手电/音量/亮度/波形震动、传感器与声学仪、闹钟/提醒/日历、SAF本机文件、无障碍Phone Use、通知雷达自动记账与NFC',
+        tools: [
+          ...buildPhoneControlTools({
+            bridge: () => {
+              if (!this.bridge) throw new Error('原生桥尚未就绪');
+              return this.bridge;
+            },
+            kv: makeNsKv(PHONE_CTRL_NS),
+            openPhonePanel: (tab) => this.openPanelHub('phone', tab ? { tab } : undefined),
+            requestHandoff: (reason, signal) => this.requestCrossAppHandoff(reason, signal),
+          }),
+          ...buildMacroTools({
+            kv: makeNsKv(MACROS_NS),
+            getRecentTraces: () => this.collectRecentSessionTraces(),
+            executeTool: (toolName, toolArgs) => this.executeRegisteredTool(toolName, toolArgs),
+            onMacrosChanged: () => {
+              if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:macros-changed'));
+            },
+            onReplayProgress: (macroName, step, total, note) => {
+              const prev = this.state.crossAppTask;
+              if (prev && prev.mode === 'running') {
+                this.syncCrossAppOverlay({
+                  ...prev,
+                  phase: 'executing',
+                  title: `宏「${macroName}」${step}/${total}`,
+                  detail: note,
+                  phaseStartedAt: Date.now(),
+                });
+              }
+            },
+          }),
+        ],
+        status: async () => ({
+          available: true,
+          detail: this.state.device?.platform === 'android' ? 'Android 原生全能力就绪' : '浏览器模式（支持震动/网络/音频等回落）',
+        }),
+      },
+      {
+        id: 'browser',
+        title: '内置轻量浏览器',
+        desc: '独立无沙箱限制轻浏览器引擎：应用内流畅播 B 站/直链视频与网页，支持 AI 查看画面、点击、搜索与视频快进倍速',
+        tools: buildBrowserTools({
+          bridge: () => {
+            if (!this.bridge) throw new Error('设备桥尚未就绪');
+            return this.bridge;
+          },
+          supportsNativeBrowser: () => this.supports('browser.open'),
+          openWebBrowser: (target, mode, forceMode) => this.openWebBrowserTarget(target, mode, forceMode),
+          setWebBrowserMode: (mode) => this.setWebBrowserMode(mode),
+          closeWebBrowser: () => this.closeWebBrowser(),
+          controlWebVideo: (cmd, params) => this.controlWebBrowserVideo(cmd, params),
+          getWebBrowserState: () => this.state.webBrowser,
+          saveScreenshotTemp: async (mime, data) => {
+            const meta = await saveTempFile(this.tempKv(), {
+              name: 'browser_shot.jpg',
+              mime,
+              data,
+              source: 'screenshot',
+              sessionId: this.state.sessionId ?? undefined,
+            });
+            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+            return meta.path;
+          },
+        }),
+        status: async () => ({
+          available: true,
+          detail: this.supports('browser.open') ? 'Android 原生独立浏览器引擎就绪' : '网页无沙箱轻播器就绪',
+        }),
+      },
+      {
+        id: 'vision',
+        title: '图片识别 (look)',
+        desc: '调用独立配置的视觉模型识别图片内容（OCR/画面/图表），让非视觉对话模型也能看图',
+        tools: [
+          buildLookTool({
+            getSettings: () => this.state.settings,
+            relay: (req) => this.relay(req),
+            tempKv: this.tempKv(),
+            getGalleryItems: () => this.state.galleryItems,
+          }),
+        ],
+        status: async () => {
+          const desc = describeActiveVisionModel(this.state.settings);
+          return { available: !desc.startsWith('未配置'), detail: desc };
+        },
+      },
+      {
+        id: 'temp_files',
+        title: '临时文件与附件箱',
+        desc: '保存用户上传的图片/文档附件与 AI 临时文件（temp:... 路径），支持读写与管理',
+        tools: [
+          buildTempFilesTool({
+            kv: this.tempKv(),
+            getCurrentSessionId: () => this.state.sessionId,
+            onChanged: () => {
+              if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+            },
+          }),
+        ],
+        status: async () => ({ available: true, detail: '本地 temp: 工作空间就绪' }),
+      },
+      {
+        id: 'media',
+        title: '富媒体与 Excel 推送',
+        desc: '向对话发送图片、视频、语音磁带卡、纯手机生成可交互 Excel(.xlsx/.csv) 表格、PDF、代码与压缩包卡片',
+        tools: buildMediaTools({
+          tempKv: this.tempKv(),
+          relay: (req) => this.relay(req),
+          getGalleryItems: () => this.state.galleryItems,
+          getCurrentSessionId: () => this.state.sessionId,
+          readSafFile: this.supports('saf.read')
+            ? async (relPath) => {
+                const r = await this.bridge!.native<{ name?: string; mime?: string; text?: string; base64?: string }>('saf.read', { path: relPath });
+                return {
+                  name: r?.name || relPath.split('/').pop() || 'file',
+                  mime: r?.mime || 'application/octet-stream',
+                  ...(typeof r?.text === 'string' ? { text: r.text } : {}),
+                  ...(typeof r?.base64 === 'string' ? { data: r.base64 } : {}),
+                };
+              }
+            : undefined,
+          readComputerFile: this.computer
+            ? async (cPath) => {
+                const f = await this.computer!.read(cPath, 4 * 1024 * 1024);
+                return {
+                  name: f.path.split(/[\\/]/).pop() || 'file',
+                  ...(f.encoding === 'base64' ? { data: f.content } : { text: f.content }),
+                };
+              }
+            : undefined,
+          speakLocal: (text) => this.speak(text),
+          openFloatingVideo: (url, title) => this.openMediaInFloatingBrowser(url, title),
+          onTempFilesChanged: () => {
+            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+          },
+        }),
+        status: async () => ({ available: true, detail: '支持图片/视频/语音/Excel(.xlsx)/PDF/ZIP 卡片' }),
+      },
+      {
+        id: 'pet',
+        title: '桌宠工坊',
+        desc: '可定义骨骼白模、全部位自由拼装换装、60fps 弹簧物理、动作/行为规则注册（预留世界与 AI 自主意识接口）',
+        tools: buildPetTools({
+          getBundle: async () => this.state.petBundle ?? (await this.loadPetState()),
+          commitBundle: (next) => this.savePetBundle(next),
+          dispatchIntents: (intents, cid) => this.dispatchPetIntents(intents, cid),
+          openPetStudio: () => this.openPanelHub('pet'),
+          generateAnimeSprite: (opts) => this.generateAnimePetSprite(opts),
+        }),
+        status: async () => {
+          const b = this.state.petBundle;
+          const active = b?.characters.find((c) => c.id === b.prefs.activeCharacterId);
+          return {
+            available: true,
+            detail: b?.prefs.enabled && active ? `陪伴中 · ${active.name}（${active.rigId}）` : '已就绪（在 /pet 或对话中召唤）',
+          };
+        },
+      },
+      {
+        id: 'chatroom',
+        title: '聊天室与主动消息',
+        desc: '单聊/群聊陪伴空间，支持主动逛网发现最新政策与好玩新鲜事，AI 可自主修改关注话题、情报源与巡检节奏并可撤销',
+        tools: buildChatroomTools({
+          kv: this.chatroomKv(),
+          relay: (req) => this.bridge!.relay(req),
+          getSearchConfig: () => this.state.settings.webSearch,
+          getTrustedLocalHosts: () => this.state.settings.trustedLocalHosts,
+          onChanged: () => {
+            void this.refreshChatroomState();
+          },
+          onTriggerPulse: async (opts) => {
+            const res = await this.triggerProactivePulse(opts);
+            return `${res.status}: ${res.note}`;
+          },
+          onPostMessage: async (roomId, msg) => {
+            const viewing = this.state.page === 'chatroom' && this.state.activeChatRoomId === roomId;
+            await appendRoomMessages(this.chatroomKv(), roomId, [msg], { markUnread: !viewing });
+            await this.refreshChatroomState(roomId);
+            const roomName = this.state.chatroomBundle?.rooms.find((r) => r.id === roomId)?.name || '聊天室';
+            if (!viewing) void this.notifyChatroomArrival(roomId, roomName, msg.senderName, msg.text);
+          },
+        }),
+        status: async () => {
+          const b = this.state.chatroomBundle;
+          if (!b) return { available: true, detail: '聊天室已就绪' };
+          const activeTopics = b.topics.filter((t) => t.enabled).length;
+          return {
+            available: true,
+            detail: `${b.rooms.length} 房间 · ${activeTopics} 个话题 · 主动${b.schedule.enabled ? `开(${b.schedule.intervalMin}分)` : '关'}`,
+          };
+        },
+      },
+      {
+        id: 'recorder',
+        title: '跨应用录屏演播',
+        desc: '录制 Polaris 与外部应用操作视频（发抖音/B站），支持 AI 触控波纹、安全区步骤字幕、时间轴 SRT 导出与无损掐头去尾',
+        tools: [
+          buildScreenRecorderTool({
+            bridge: () => this.bridge,
+            getPrefs: () => this.state.recorderPrefs,
+            updatePrefs: (patch) => this.updateRecorderPrefs(patch),
+            getLiveState: () => this.state.recorderState,
+            openRecorderPanel: () => this.openPanelHub('recorder'),
+          }),
+        ],
+        status: async () => ({
+          available: true,
+          detail: this.supports('screen.record.start')
+            ? 'Android 原生 MediaProjection 跨应用录屏与特效层就绪'
+            : '网页预览模式（支持预设/构图/SRT，Android App 内启用硬件录屏）',
+        }),
+      },
+    ];
+    const builtinIds = new Set([...base.map((c) => c.id), ...extended.map((c) => c.id), ...lifeCaps.map((c) => c.id)]);
+    return [...base, ...extended, ...lifeCaps, ...plugins.filter((p) => !builtinIds.has(p.id)).map((m) => this.pluginCap(m))];
+  }
+
+  // ------------------------------------------------------------ 交互卡片挂起与回填
+
+  private pushInteractiveToOverlay(ownerSid: string, payload: InteractiveCardPayload, vibrate: boolean): void {
+    const prev = this.state.crossAppTask;
+    if (ownerSid && this.activeCrossAppSessionId !== ownerSid && !this.overlayChatSessionId) {
+      this.overlayChatSessionId = ownerSid;
+    }
+    const latest = this.latestOverlayMessages(ownerSid || this.state.sessionId);
+    this.syncCrossAppOverlay({
+      sessionId: ownerSid,
+      mode: 'interactive',
+      step: prev?.sessionId === ownerSid ? prev.step : 0,
+      title: payload.title || '需要你的作答',
+      detail: interactiveHintText(payload),
+      appName: prev?.appName ?? '',
+      logs: prev?.sessionId === ownerSid ? prev.logs : [],
+      userText: prev?.userText || latest.userText,
+      replyText: prev?.replyText || latest.replyText,
+      approval: null,
+      interactive: payload,
+    });
+    if (vibrate) {
+      void this.bridge?.native('vibrate', { pattern: [0, 70, 50, 90] }).catch(() => {});
+    }
+  }
+
+  private findPendingInteractive(preferredSid?: string | null): { sessionId: string; payload: InteractiveCardPayload } | null {
+    if (preferredSid) {
+      for (const entry of this.pendingInteractives.values()) {
+        if (entry.sessionId === preferredSid) return entry;
+      }
+    }
+    const first = this.pendingInteractives.values().next().value;
+    return first ?? null;
+  }
+
+  askInteractive(payload: InteractiveCardPayload, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return new Promise((resolve) => {
+      const callId = payload.callId;
+      // 查找该 callId 所属的正在运行的会话（供后台待办提醒与悬浮窗同步使用）
+      const ownerSid =
+        Object.values(this.state.turns).find((t) => t.tools.some((x) => x.id === callId))?.sessionId ??
+        this.state.sessionId;
+      const sidKey = ownerSid ?? '';
+      this.pendingInteractives.set(callId, { sessionId: sidKey, payload });
+      if (ownerSid) {
+        this.store.set((s) => ({
+          awaitingInteractiveBySession: { ...s.awaitingInteractiveBySession, [ownerSid]: payload.title || '需要你的作答' },
+        }));
+      }
+      let done = false;
+      let timer: number | undefined;
+      const finish = (answer: Record<string, unknown>): void => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) window.clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        this.interactiveResolves.delete(callId);
+        this.pendingInteractives.delete(callId);
+        if (ownerSid) {
+          this.store.set((s) => {
+            const next = { ...s.awaitingInteractiveBySession };
+            delete next[ownerSid];
+            return { awaitingInteractiveBySession: next };
+          });
+        }
+        // 双向同步：无论从主界面还是悬浮窗提交/跳过/取消，统一消退悬浮窗阻塞表单
+        const curOverlay = this.state.crossAppTask;
+        if (curOverlay?.mode === 'interactive' && curOverlay.interactive?.callId === callId) {
+          const nextPending = this.findPendingInteractive(ownerSid);
+          if (nextPending) {
+            this.pushInteractiveToOverlay(nextPending.sessionId, nextPending.payload, false);
+          } else if (ownerSid && this.aborts.has(ownerSid)) {
+            const receipt =
+              answer.__skipped === true
+                ? '已跳过，AI 继续中…'
+                : answer.__cancelled === true
+                  ? '已取消作答'
+                  : answer.__timeout === true
+                    ? '等待超时，AI 继续中…'
+                    : '已提交回答，AI 继续中…';
+            this.syncCrossAppOverlay({
+              ...curOverlay,
+              mode: this.crossAppPaused ? 'paused' : 'running',
+              detail: receipt,
+              approval: null,
+              interactive: null,
+            });
+          } else {
+            this.syncCrossAppOverlay(null);
+          }
+        }
+        resolve(answer);
+      };
+      const onAbort = (): void => finish({ __cancelled: true });
+      if (signal?.aborted) {
+        finish({ __cancelled: true });
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      timer = window.setTimeout(() => finish({ __timeout: true }), 180_000);
+      this.interactiveResolves.set(callId, finish);
+
+      const inBg = typeof document !== 'undefined' && document.hidden === true;
+      const overlayLinked = Boolean(
+        ownerSid && (this.activeCrossAppSessionId === ownerSid || this.overlayChatSessionId === ownerSid),
+      );
+      if (overlayLinked || inBg) {
+        this.pushInteractiveToOverlay(sidKey, payload, true);
+      }
+      this.emitPetEvent({ kind: 'ai.interactive', at: Date.now(), detail: payload.title });
+    });
+  }
+
+  respondInteractive(callId: string, answer: Record<string, unknown>): boolean {
+    const fn = this.interactiveResolves.get(callId);
+    if (!fn) return false;
+    fn(answer);
+    return true;
+  }
+
+  // ------------------------------------------------------------ 纯本地画图与动态画廊引擎（零电脑依赖）
+
+  async drawImage(opts: {
+    prompt: string;
+    size?: string;
+    n?: number;
+    usePersona?: boolean;
+    personaId?: string;
+    referenceImage?: string;
+    addToGallery?: boolean;
+    scene?: string;
+  }): Promise<GalleryItemDoc[]> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    const cfg = resolveImageGenConfig(this.state.settings);
+    if (!cfg) {
+      throw new Error('尚未配置画图模型：请在「工作台 → 画廊 → 配置」或「设置 → 模型服务」中添加一个画图模型');
+    }
+    const personas = this.state.galleryPersonas;
+    const pickedPersona = opts.personaId
+      ? personas.find((p) => p.id === opts.personaId || p.name === opts.personaId) ?? null
+      : opts.usePersona && personas.length
+        ? personas[Math.floor(Math.random() * personas.length)]
+        : null;
+    const generated = await generateImages(cfg, (req) => this.bridge!.relay(req), {
+      prompt: opts.prompt,
+      size: opts.size || cfg.size,
+      n: opts.n ?? 1,
+      referenceImage: opts.referenceImage || pickedPersona?.dataUrl,
+    });
+    const docs: GalleryItemDoc[] = generated.map((g) => ({
+      id: newId('gal'),
+      dataUrl: g.dataUrl,
+      scene: opts.scene || opts.prompt.slice(0, 60),
+      prompt: g.revisedPrompt || opts.prompt,
+      model: cfg.model,
+      ref: pickedPersona?.name || '',
+      at: Date.now(),
+    }));
+    if (opts.addToGallery !== false) {
+      for (const d of docs) {
+        if (this.repo?.putGalleryItem) await this.repo.putGalleryItem(d);
+      }
+      await this.trimAndSyncGallery();
+    }
+    // 同步落盘一份到 temp: 临时文件空间，方便 AI 后续用 look / temp_files 引用
+    for (const d of docs) {
+      const m = /^data:(image\/[^;]+);base64,(.+)$/i.exec(d.dataUrl);
+      if (m) {
+        void saveTempFile(this.tempKv(), {
+          name: `${(d.scene || 'draw').slice(0, 24)}.png`,
+          mime: m[1],
+          data: m[2],
+          source: 'draw',
+          sessionId: this.state.sessionId ?? undefined,
+        }).catch(() => {});
+      }
+    }
+    return docs;
+  }
+
+  private async trimAndSyncGallery(): Promise<void> {
+    if (!this.repo?.listGalleryItems) return;
+    const all = await this.repo.listGalleryItems();
+    const keep = this.state.settings.galleryDock.keep || 40;
+    if (all.length > keep) {
+      const victims = all.slice(0, all.length - keep);
+      for (const v of victims) await this.repo.removeGalleryItem?.(v.id);
+    }
+    this.store.set({ galleryItems: await this.repo.listGalleryItems() });
+  }
+
+  async galleryRunOnce(sceneOverride?: string): Promise<{ ok: boolean; error?: string }> {
+    if (this.state.galleryBusy) return { ok: false, error: '正在生图中，请稍候' };
+    const gd = this.state.settings.galleryDock;
+    const scene = (sceneOverride ?? '').trim() || (gd.scenes.length ? gd.scenes[Math.floor(Math.random() * gd.scenes.length)] : '');
+    const prompt = buildGalleryPrompt(gd.prompt, scene);
+    if (!prompt) {
+      const msg = '请先在画廊配置中填写通用提示词或场景池';
+      this.store.set({ galleryLastErr: msg });
+      return { ok: false, error: msg };
+    }
+    this.store.set({ galleryBusy: true, galleryLastErr: '' });
+    try {
+      await this.drawImage({
+        prompt,
+        scene,
+        n: gd.n,
+        usePersona: gd.usePersona,
+        addToGallery: true,
+      });
+      this.galleryLastTick = Date.now();
+      return { ok: true };
+    } catch (e) {
+      const err = this.errorText(e);
+      this.store.set({ galleryLastErr: err });
+      return { ok: false, error: err };
+    } finally {
+      this.store.set({ galleryBusy: false });
+    }
+  }
+
+  galleryEnqueueScene(scene: string, opts: { rawPrompt?: string; usePersona?: boolean } = {}): void {
+    const clean = scene.trim();
+    if (!clean) return;
+    this.gallerySceneQueue.push({ scene: clean.slice(0, 300), rawPrompt: opts.rawPrompt, usePersona: opts.usePersona });
+    if (this.gallerySceneQueue.length > 24) this.gallerySceneQueue = this.gallerySceneQueue.slice(-24);
+    this.store.set({ galleryScenePending: this.gallerySceneQueue.length });
+    void this.drainGalleryQueue();
+  }
+
+  galleryEnqueueFromText(text: string): number {
+    const chunks = splitTextChunks(text, 260, 6);
+    for (const c of chunks) this.gallerySceneQueue.push({ scene: c });
+    if (this.gallerySceneQueue.length > 24) this.gallerySceneQueue = this.gallerySceneQueue.slice(-24);
+    this.store.set({ galleryScenePending: this.gallerySceneQueue.length });
+    if (chunks.length) {
+      this.toast(`已按文本分片排入 ${chunks.length} 张画廊任务`, 'info');
+      void this.drainGalleryQueue();
+    }
+    return chunks.length;
+  }
+
+  private async drainGalleryQueue(): Promise<void> {
+    if (this.galleryDraining || this.gallerySceneQueue.length === 0) return;
+    this.galleryDraining = true;
+    this.store.set({ galleryBusy: true, galleryLastErr: '' });
+    try {
+      while (this.gallerySceneQueue.length > 0) {
+        const job = this.gallerySceneQueue.shift()!;
+        this.store.set({ galleryScenePending: this.gallerySceneQueue.length });
+        const gd = this.state.settings.galleryDock;
+        const prompt = job.rawPrompt || buildGalleryPrompt(gd.sceneAppend || gd.prompt, job.scene);
+        if (!prompt) continue;
+        try {
+          await this.drawImage({
+            prompt,
+            scene: job.scene,
+            n: 1,
+            usePersona: job.usePersona ?? gd.sceneUsePersona,
+            addToGallery: true,
+          });
+        } catch (e) {
+          this.store.set({ galleryLastErr: this.errorText(e) });
+        }
+      }
+    } finally {
+      this.galleryDraining = false;
+      this.store.set({ galleryBusy: false, galleryScenePending: this.gallerySceneQueue.length });
+    }
+  }
+
+  async galleryRemoveItem(id: string): Promise<void> {
+    if (this.repo?.removeGalleryItem) await this.repo.removeGalleryItem(id);
+    this.store.set((s) => ({ galleryItems: s.galleryItems.filter((x) => x.id !== id) }));
+  }
+
+  async galleryAddPersona(name: string, dataUrl: string): Promise<void> {
+    const doc: GalleryPersonaDoc = { id: newId('pers'), name: name.trim() || '形象图', dataUrl, at: Date.now() };
+    if (this.repo?.putGalleryPersona) await this.repo.putGalleryPersona(doc);
+    this.store.set((s) => ({ galleryPersonas: [...s.galleryPersonas, doc] }));
+  }
+
+  async galleryRemovePersona(id: string): Promise<void> {
+    if (this.repo?.removeGalleryPersona) await this.repo.removeGalleryPersona(id);
+    this.store.set((s) => ({ galleryPersonas: s.galleryPersonas.filter((x) => x.id !== id) }));
+  }
+
+  private syncGalleryTimer(): void {
+    if (this.galleryTimer !== undefined) {
+      window.clearInterval(this.galleryTimer);
+      this.galleryTimer = undefined;
+    }
+    const gd = this.state.settings.galleryDock;
+    if (!gd.run) {
+      this.store.set({ galleryNextIn: 0 });
+      return;
+    }
+    this.galleryLastTick = Date.now();
+    this.galleryTimer = window.setInterval(() => {
+      const cur = this.state.settings.galleryDock;
+      if (!cur.run) return;
+      if (this.state.galleryBusy) {
+        this.store.set({ galleryNextIn: 0 });
+        return;
+      }
+      const gapSec = Math.max(5, cur.gap || 25);
+      const elapsed = Math.floor((Date.now() - this.galleryLastTick) / 1000);
+      const left = Math.max(0, gapSec - elapsed);
+      this.store.set({ galleryNextIn: left });
+      if (left === 0) void this.galleryRunOnce();
+    }, 2000);
+  }
+
+  // ------------------------------------------------------------ 会话与上下文透视/压缩
+
+  private computeSessionInsight(doc: SessionDoc | null): SessionCtxInsight {
+    const settings = this.state.settings;
+    const resolved = resolveActiveModel(settings, doc?.modelRef, doc?.providerId);
+    const windowTokens = resolved?.model.capabilities.maxInputTokens ?? 64_000;
+    const policy = clampCtxPolicy(doc?.ctxPolicy ?? settings.ctxPolicy);
+    const msgs = doc?.messages ?? [];
+    const existing = doc ? this.state.ctxBySession[doc.id] : undefined;
+
+    // 真实发给模型的消息 + 工具 Schema 精准估算
+    const vision = !!resolved?.model.capabilities.vision;
+    const toolsAllowed = resolved?.model.capabilities.tools !== false;
+    const activeTools = this.activeTools(vision, toolsAllowed);
+    const toolSpecs = activeTools.map(toToolSpec);
+    const system = buildSystemPrompt(settings, {
+      now: new Date(),
+      device: this.state.device,
+      caps: this.state.caps.filter((c) => capEnabled(settings, c.id) && this.state.capStatus[c.id]?.available !== false).map((c) => c.title),
+      computer: this.state.capStatus.computer?.info ?? null,
+      memory: this.state.memory,
+    });
+    const wire = buildContext(msgs, {
+      system,
+      maxChars: Math.max(80_000, Math.floor(windowTokens * 2.5)),
+      images: vision,
+      imageTurns: settings.runtime.imageTurns,
+      fileTextLimit: settings.runtime.fileTextLimit,
+      compactSummary: doc?.compact?.summary,
+      coveredUntilMsgId: doc?.compact?.coveredUntilMsgId,
+    });
+    const est = estimateWirePayload(wire, toolSpecs, doc?.tokPerChar ?? 0.45);
+
+    // 汇总历史轮次 usage（若内存中无，则从持久化 Msg 恢复）
+    const persistedHistory: UsageRecord[] = [];
+    let cacheSum = { cached: 0, creation: 0, totalInput: 0, inputWithCache: 0, rounds: 0 };
+    let lastCacheHitRate: number | undefined;
+    for (const m of msgs) {
+      if (m.role === 'assistant' && m.usage && (m.usage.promptTokens || m.usage.totalPromptTokens || m.usage.completionTokens)) {
+        // 多步工具调用的持久化消息：cacheReadTokens 是全步累计，分母必须对齐 totalPromptTokens（旧数据无此字段时退回 promptTokens 并钳制）
+        const inTok = m.usage.totalPromptTokens ?? m.usage.promptTokens ?? 0;
+        const outTok = m.usage.completionTokens ?? 0;
+        const cached = inTok > 0 ? Math.min(inTok, Math.max(0, m.usage.cacheReadTokens ?? 0)) : Math.max(0, m.usage.cacheReadTokens ?? 0);
+        const creation = Math.max(0, m.usage.cacheWriteTokens ?? 0);
+        const dur = Math.max(1, m.durationMs ?? 1000);
+        persistedHistory.push({
+          at: m.at,
+          inputTokens: inTok,
+          outputTokens: outTok,
+          durationMs: dur,
+          tps: outTok > 0 ? (outTok / dur) * 1000 : 0,
+          ...(cached > 0 ? { cachedTokens: cached } : {}),
+          ...(creation > 0 ? { cacheCreationTokens: creation } : {}),
+          ...(m.modelId ? { model: m.modelId } : {}),
+        });
+        if (inTok > 0) {
+          cacheSum.cached += cached;
+          cacheSum.creation += creation;
+          cacheSum.totalInput += inTok;
+          cacheSum.inputWithCache += Math.max(0, inTok - cached);
+          cacheSum.rounds += 1;
+          lastCacheHitRate = Math.min(1, cached / inTok);
+        }
+      }
+    }
+    const useExistingLive = Boolean(existing?.history.length);
+    const history = useExistingLive ? existing!.history : persistedHistory.slice(-16);
+    const lastUsage = history[history.length - 1];
+    // 若最后一条消息就是带真实 promptTokens 的助手消息，优先采用真实值 + 输出 token，否则采用精准估算
+    const lastMsg = msgs[msgs.length - 1];
+    const usedTokens =
+      lastMsg?.role === 'assistant' && lastMsg.usage?.promptTokens
+        ? lastMsg.usage.promptTokens + (lastMsg.usage.completionTokens ?? 0)
+        : est.tokens;
+
+    const finalCacheTotal = useExistingLive && existing?.cacheTotal
+      ? existing.cacheTotal
+      : cacheSum.rounds > 0
+        ? cacheSum
+        : existing?.cacheTotal;
+    const finalLastHitRate = useExistingLive && existing?.lastCacheHitRate !== undefined
+      ? existing.lastCacheHitRate
+      : lastCacheHitRate !== undefined
+        ? lastCacheHitRate
+        : existing?.lastCacheHitRate;
+
+    return {
+      usedTokens,
+      window: windowTokens,
+      percent: windowTokens > 0 ? Math.min(1, usedTokens / windowTokens) : 0,
+      toolTokens: est.toolTokens,
+      messages: wire.length,
+      compacting: existing?.compacting ?? false,
+      compacted: !!(doc?.compact?.summary),
+      exhausted: !!(doc?.compact?.exhausted),
+      compactFailed: existing?.compactFailed,
+      lastUsage,
+      history,
+      compacts: doc?.compact?.records ?? [],
+      ...(finalCacheTotal ? { cacheTotal: finalCacheTotal } : {}),
+      ...(finalLastHitRate !== undefined ? { lastCacheHitRate: finalLastHitRate } : {}),
+      policy,
+    };
+  }
+
+  private refreshSessionInsight(doc: SessionDoc | null): void {
+    if (!doc) return;
+    const insight = this.computeSessionInsight(doc);
+    this.store.set((s) => ({ ctxBySession: { ...s.ctxBySession, [doc.id]: insight } }));
+  }
+
+  async setSessionCtxPolicy(sessionId: string | null, patch: Partial<CtxPolicy>): Promise<void> {
+    if (!sessionId || !this.repo) {
+      this.updateSettings({ ctxPolicy: clampCtxPolicy({ ...this.state.settings.ctxPolicy, ...patch }) });
+      return;
+    }
+    const doc = await this.repo.get(sessionId);
+    if (!doc) return;
+    doc.ctxPolicy = clampCtxPolicy({ ...(doc.ctxPolicy ?? this.state.settings.ctxPolicy), ...patch });
+    await this.repo.put(doc);
+    this.refreshSessionInsight(doc);
+  }
+
+  /** 手动或自动触发上下文摘要压缩（非破坏：界面消息完整保留，发给模型时以摘要替代早期区间） */
+  async compactSession(sessionId: string): Promise<{ ok: boolean; error?: string; tokensBefore?: number; tokensAfter?: number }> {
+    if (!this.repo || !this.bridge) return { ok: false, error: '未就绪' };
+    const doc = await this.repo.get(sessionId);
+    if (!doc) return { ok: false, error: '会话不存在' };
+    const resolved = resolveActiveModel(this.state.settings, doc.modelRef, doc.providerId);
+    if (!resolved) return { ok: false, error: '未配置模型服务' };
+
+    const policy = clampCtxPolicy(doc.ctxPolicy ?? this.state.settings.ctxPolicy);
+    const windowTokens = resolved.model.capabilities.maxInputTokens || 64_000;
+    const curInsight = this.computeSessionInsight(doc);
+    this.store.set((s) => ({
+      ctxBySession: { ...s.ctxBySession, [sessionId]: { ...curInsight, compacting: true, compactFailed: undefined } },
+    }));
+
+    try {
+      // 确定被压缩的源消息边界（保留最近 keepRecent 条原始 Msg）
+      const startIdx = doc.compact?.coveredUntilMsgId
+        ? Math.max(0, doc.messages.findIndex((m) => m.id === doc.compact!.coveredUntilMsgId) + 1)
+        : 0;
+      const activeSlice = doc.messages.slice(startIdx);
+      const keepN = Math.max(2, policy.keepRecent);
+      if (activeSlice.length - keepN < 2) {
+        throw new Error(`当前活跃消息仅 ${activeSlice.length} 条，不足以压缩（保留最近 ${keepN} 条）`);
+      }
+      const cutInSlice = activeSlice.length - keepN;
+      const coveredUntilMsgId = activeSlice[cutInSlice - 1].id;
+
+      const wire = buildContext(doc.messages, {
+        system: '',
+        maxChars: Math.max(120_000, windowTokens * 3),
+        images: false,
+        compactSummary: doc.compact?.summary,
+        coveredUntilMsgId: doc.compact?.coveredUntilMsgId,
+      });
+
+      const runner = chatFor(resolved.provider, resolved.model);
+      const baseCfg = toModelConfig(resolved.provider, resolved.model, 'off');
+      const outcome = await compactWireMessages(
+        wire,
+        windowTokens,
+        keepN,
+        async ({ system, user, maxTokens }) => {
+          const r = await runner(
+            { ...baseCfg, maxTokens },
+            (req) => this.bridge!.relay(req),
+            [
+              { role: 'system', content: system },
+              { role: 'user', content: user },
+            ],
+            { timeoutMs: 90_000 },
+          );
+          return { text: r.text, truncated: r.finishReason === 'length' || r.finishReason === 'max_tokens' };
+        },
+        doc.tokPerChar ?? 0.45,
+      );
+
+      if (!outcome.ok || !outcome.summary) {
+        throw new Error(outcome.error || '压缩失败');
+      }
+
+      const rec: CompactRecord = {
+        at: Date.now(),
+        removedMessages: outcome.removedMessages ?? cutInSlice,
+        tokensBefore: outcome.tokensBefore ?? curInsight.usedTokens,
+        tokensAfter: outcome.tokensAfter ?? 0,
+        summary: outcome.summary,
+      };
+      doc.compact = {
+        summary: outcome.summary,
+        coveredUntilMsgId,
+        records: [...(doc.compact?.records ?? []), rec].slice(-8),
+        exhausted: false,
+        roundsSinceCompact: 0,
+      };
+      await this.repo.put(doc);
+      const nextInsight = this.computeSessionInsight(doc);
+      this.store.set((s) => ({
+        ctxBySession: { ...s.ctxBySession, [sessionId]: { ...nextInsight, compacting: false, compactFailed: undefined } },
+      }));
+      this.toast(`上下文已压缩（${rec.tokensBefore} → ${rec.tokensAfter} tokens）`, 'info');
+      return { ok: true, tokensBefore: rec.tokensBefore, tokensAfter: rec.tokensAfter };
+    } catch (e) {
+      const reason = this.errorText(e);
+      this.store.set((s) => ({
+        ctxBySession: {
+          ...s.ctxBySession,
+          [sessionId]: { ...(s.ctxBySession[sessionId] ?? curInsight), compacting: false, compactFailed: reason },
+        },
+      }));
+      return { ok: false, error: reason };
+    }
+  }
+
+  async selectSession(id: string | null): Promise<void> {
+    if (!this.repo) return;
+    if (!id) {
+      this.kv.remove(LAST_KEY);
+      this.store.set((s) => ({
+        sessionId: null,
+        messages: [],
+        turn: null,
+        queuedTexts: [],
+        novelState: IDLE_NOVEL,
+        studyActive: false,
+        studyState: null,
+        drawerOpen: false,
+        page: 'chat',
+        turns: s.turns,
+      }));
+      return;
+    }
+    const doc = await this.repo.get(id);
+    if (!doc) return;
+    this.kv.set(LAST_KEY, id);
+    const insight = this.computeSessionInsight(doc);
+    const loadedStudy = await loadStudyState(this.studyKv(), id).catch(() => null);
+    this.store.set((s) => ({
+      sessionId: id,
+      messages: doc.messages,
+      turn: s.turns[id] ?? null,
+      queuedTexts: s.queuedBySession[id] ?? [],
+      novelState: s.novelBySession[id] ?? IDLE_NOVEL,
+      studyActive: !!doc.studyMode,
+      studyState: loadedStudy,
+      ctxBySession: { ...s.ctxBySession, [id]: insight },
+      drawerOpen: false,
+      page: 'chat',
+    }));
+  }
+
+  newSession(): void {
+    void this.selectSession(null);
+  }
+
+  /** 从指定消息处分叉出一条新会话（保留此前全部上下文与模型锁，互不干扰） */
+  async forkSession(sessionId: string, upToMsgId: string): Promise<string | null> {
+    if (!this.repo) return null;
+    const src = await this.repo.get(sessionId);
+    if (!src) return null;
+    const idx = src.messages.findIndex((m) => m.id === upToMsgId);
+    if (idx < 0) return null;
+    const now = Date.now();
+    const forked: SessionDoc = {
+      id: newId('s'),
+      title: `${src.title.slice(0, 18)} (分支)`,
+      createdAt: now,
+      updatedAt: now,
+      messages: src.messages.slice(0, idx + 1).map((m) => ({ ...m })),
+      ...(src.providerId ? { providerId: src.providerId } : {}),
+      ...(src.modelRef ? { modelRef: { ...src.modelRef } } : {}),
+    };
+    await this.repo.put(forked);
+    await this.syncList();
+    await this.selectSession(forked.id);
+    this.toast(`已分叉为新会话「${forked.title}」`, 'info');
+    return forked.id;
+  }
+
+  /** 删除单条消息（不打断其他消息） */
+  async deleteMessage(sessionId: string, msgId: string): Promise<void> {
+    if (!this.repo || this.state.turns[sessionId]) return;
+    const doc = await this.repo.get(sessionId);
+    if (!doc) return;
+    const nextMsgs = doc.messages.filter((m) => m.id !== msgId);
+    if (nextMsgs.length === doc.messages.length) return;
+    doc.messages = nextMsgs;
+    doc.updatedAt = Date.now();
+    await this.repo.put(doc);
+    this.clearFollowup(sessionId);
+    if (this.state.sessionId === sessionId) this.store.set({ messages: [...doc.messages] });
+    this.refreshSessionInsight(doc);
+    await this.syncList();
+  }
+
+  /** 编辑某条用户消息并截断其后消息重新生成 */
+  async editAndResend(sessionId: string, msgId: string, newText: string): Promise<void> {
+    if (!this.repo || this.state.turns[sessionId]) return;
+    const clean = newText.trim();
+    if (!clean) return;
+    const doc = await this.repo.get(sessionId);
+    if (!doc) return;
+    const idx = doc.messages.findIndex((m) => m.id === msgId && m.role === 'user');
+    if (idx < 0) return;
+    const orig = doc.messages[idx];
+    const updatedContent: UserContent =
+      typeof orig.content === 'string'
+        ? clean
+        : [{ type: 'text', text: clean }, ...orig.content.filter((p) => p.type !== 'text')];
+    doc.messages = [...doc.messages.slice(0, idx), { ...orig, content: updatedContent, at: Date.now() }];
+    if (idx === 0) doc.title = titleFrom(updatedContent);
+    doc.updatedAt = Date.now();
+    await this.repo.put(doc);
+    if (this.state.sessionId === sessionId) this.store.set({ messages: [...doc.messages] });
+    await this.syncList();
+    await this.send(updatedContent, { resend: true, sessionId });
+  }
+
+  /** 更新热部署插件的静态源码文件（支持在工作台可视化编辑并热生效） */
+  async updatePluginFile(pluginId: string, fileName: string, content: string): Promise<void> {
+    const existing = await this.getPluginFiles(pluginId);
+    const nextFiles = { ...existing, [fileName]: content };
+    if (this.bridge && this.bridge.kind === 'shell') {
+      await this.bridge.native('plugin.save', { id: pluginId, files: nextFiles }).catch(() => {});
+    }
+    if (this.repo?.savePluginFiles) {
+      await this.repo.savePluginFiles(pluginId, nextFiles).catch(() => {});
+    }
+  }
+
+  async renameSession(id: string, title: string): Promise<void> {
+    if (!this.repo) return;
+    const doc = await this.repo.get(id);
+    if (!doc) return;
+    doc.title = title.trim() || doc.title;
+    await this.repo.put(doc);
+    await this.syncList();
+  }
+
+  async lockSessionProvider(id: string, providerId: string | null): Promise<void> {
+    if (!providerId) {
+      await this.lockSessionModel(id, null);
+      return;
+    }
+    const p = this.state.settings.providers.find((x) => x.id === providerId);
+    await this.lockSessionModel(id, { providerId, modelId: p?.activeModel || p?.model || '' });
+  }
+
+  async lockSessionModel(id: string, ref: ModelRef | null): Promise<void> {
+    if (!this.repo) return;
+    const doc = await this.repo.get(id);
+    if (!doc) return;
+    if (ref && ref.providerId) {
+      doc.modelRef = { ...ref };
+      doc.providerId = ref.providerId;
+    } else {
+      delete doc.modelRef;
+      delete doc.providerId;
+    }
+    await this.repo.put(doc);
+    this.refreshSessionInsight(doc);
+    await this.syncList();
+  }
+
+  async compactSessionImages(id: string, keepRecent = 1): Promise<number> {
+    if (!this.repo) return 0;
+    const doc = await this.repo.get(id);
+    if (!doc) return 0;
+    let kept = keepRecent;
+    let stripped = 0;
+    for (let i = doc.messages.length - 1; i >= 0; i--) {
+      const m = doc.messages[i];
+      if (m.role === 'user' && hasImages(m.content) && Array.isArray(m.content)) {
+        if (kept > 0) kept--;
+        else {
+          doc.messages[i] = {
+            ...m,
+            content: m.content.map((p) => (p.type === 'image' ? { type: 'text' as const, text: `[图片 ${p.name ?? ''} 已压缩释放]` } : p)),
+          };
+          stripped++;
+        }
+      }
+    }
+    if (stripped > 0) {
+      doc.updatedAt = Date.now();
+      await this.repo.put(doc);
+      if (this.state.sessionId === id) this.store.set({ messages: [...doc.messages] });
+      this.refreshSessionInsight(doc);
+      await this.syncList();
+    }
+    return stripped;
+  }
+
+  async togglePinSession(id: string): Promise<void> {
+    if (!this.repo) return;
+    const doc = await this.repo.get(id);
+    if (!doc) return;
+    doc.pinned = !doc.pinned;
+    await this.repo.put(doc);
+    await this.syncList();
+  }
+
+  async deleteSession(id: string): Promise<void> {
+    if (!this.repo) return;
+    if (this.state.turns[id]) this.stop(id);
+    this.stopNovel(id);
+    this.clearFollowup(id);
+    await this.repo.remove(id);
+    this.store.set((s) => {
+      const nextQ = { ...s.queuedBySession };
+      delete nextQ[id];
+      const nextCtx = { ...s.ctxBySession };
+      delete nextCtx[id];
+      return {
+        queuedBySession: nextQ,
+        ctxBySession: nextCtx,
+        ...(s.sessionId === id ? { queuedTexts: [] } : {}),
+      };
+    });
+    if (this.state.sessionId === id) await this.selectSession(null);
+    await this.syncList();
+  }
+
+  private async syncList(): Promise<void> {
+    if (!this.repo) return;
+    this.store.set({ sessions: await this.repo.list() });
+  }
+
+  // ------------------------------------------------------------ 对话（多会话并发流式）
+
+  async send(content: UserContent, opts: { resend?: boolean; sessionId?: string; maxStepsOverride?: number } = {}): Promise<void> {
+    if (!this.repo || !this.bridge) return;
+    const targetSessionId = opts.sessionId !== undefined ? opts.sessionId : this.state.sessionId;
+    if (targetSessionId && this.state.turns[targetSessionId]) return;
+
+    let doc: SessionDoc | null = targetSessionId ? await this.repo.get(targetSessionId) : null;
+    const resolved = resolveActiveModel(this.state.settings, doc?.modelRef, doc?.providerId);
+    const problem = resolved ? validateProvider(resolved.provider) : '还没有配置模型服务，先去「模型服务」添加一个';
+    if (!resolved || problem) {
+      this.toast(problem ?? '模型服务配置不完整', 'error');
+      this.openSettings('models');
+      return;
+    }
+
+    const now = Date.now();
+    const isCurrentView = opts.sessionId === undefined || opts.sessionId === this.state.sessionId;
+    if (!doc) {
+      doc = createSession(titleFrom(content));
+      if (isCurrentView && this.state.studyActive) {
+        doc.studyMode = true;
+      }
+    } else if (isCurrentView && this.state.studyActive && !doc.studyMode) {
+      doc.studyMode = true;
+    }
+    if (opts.resend) {
+      while (doc.messages.length && doc.messages[doc.messages.length - 1].role === 'assistant') doc.messages.pop();
+    } else {
+      const persistedContent = await this.persistContentToTemp(content, doc.id);
+      doc.messages.push({ id: newId('m'), role: 'user', at: now, content: persistedContent });
+    }
+    if (doc.messages.filter((m) => m.role === 'user').length === 1) doc.title = titleFrom(doc.messages[0].content);
+    doc.updatedAt = now;
+    this.clearFollowup(doc.id);
+    await this.repo.put(doc);
+    if (isCurrentView && doc.studyMode && (!this.state.studyState || this.state.studyState.sessionId !== doc.id)) {
+      const existingStudy = await loadStudyState(this.studyKv(), doc.id).catch(() => null);
+      const st = existingStudy ?? createStudyState(doc.id, doc.title, this.state.settings.study.style);
+      if (!existingStudy) await saveStudyState(this.studyKv(), st).catch(() => undefined);
+      this.store.set({ studyState: st, studyActive: true });
+    }
+    if (isCurrentView) {
+      this.kv.set(LAST_KEY, doc.id);
+      this.store.set({ sessionId: doc.id, messages: [...doc.messages], page: 'chat', drawerOpen: false });
+    }
+    await this.syncList();
+    await this.runTurn(doc, resolved.provider, resolved.model, resolved.effort, opts.maxStepsOverride);
+  }
+
+  async relay(req: RelayRequest): Promise<Response> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    return this.bridge.relay(req);
+  }
+
+  enqueueText(text: string, sessionId?: string | null): void {
+    const clean = text.trim();
+    const sid = sessionId ?? this.state.sessionId;
+    if (!clean || !sid) return;
+    this.store.set((s) => {
+      const nextList = [...(s.queuedBySession[sid] ?? []), clean];
+      const nextMap = { ...s.queuedBySession, [sid]: nextList };
+      return {
+        queuedBySession: nextMap,
+        ...(s.sessionId === sid ? { queuedTexts: nextList } : {}),
+      };
+    });
+    this.toast('已排入本会话待发队列，当前回复结束后自动发送', 'info');
+  }
+
+  clearQueue(sessionId?: string | null): void {
+    const sid = sessionId ?? this.state.sessionId;
+    if (!sid) return;
+    this.store.set((s) => {
+      const nextMap = { ...s.queuedBySession };
+      delete nextMap[sid];
+      return {
+        queuedBySession: nextMap,
+        ...(s.sessionId === sid ? { queuedTexts: [] } : {}),
+      };
+    });
+  }
+
+  stopNovel(sessionId?: string | null): void {
+    const sid = sessionId ?? this.state.sessionId;
+    if (sid) {
+      const t = this.novelTimers.get(sid);
+      if (t !== undefined) {
+        window.clearTimeout(t);
+        this.novelTimers.delete(sid);
+      }
+      this.store.set((s) => {
+        const nextMap = { ...s.novelBySession };
+        delete nextMap[sid];
+        return {
+          novelBySession: nextMap,
+          ...(s.sessionId === sid ? { novelState: IDLE_NOVEL } : {}),
+        };
+      });
+    } else {
+      for (const t of this.novelTimers.values()) window.clearTimeout(t);
+      this.novelTimers.clear();
+      this.store.set({ novelBySession: {}, novelState: IDLE_NOVEL });
+    }
+  }
+
+  private activeTools(vision: boolean, toolsAllowed: boolean): ToolDef[] {
+    const { caps, capStatus, settings } = this.state;
+    if (settings.promptMode === 'bare' || !toolsAllowed) return [];
+    return caps
+      .filter((c) => capEnabled(settings, c.id) && capStatus[c.id]?.available !== false)
+      .flatMap((c) => c.tools)
+      .filter((t) => vision || t.name !== 'computer_screenshot');
+  }
+
+  private setSessionTurn(sid: string, updater: (prev: TurnState | undefined) => TurnState | null): void {
+    this.store.set((s) => {
+      const nextTurn = updater(s.turns[sid]);
+      const nextTurns = { ...s.turns };
+      if (nextTurn) nextTurns[sid] = nextTurn;
+      else delete nextTurns[sid];
+      return {
+        turns: nextTurns,
+        ...(s.sessionId === sid ? { turn: nextTurn } : {}),
+      };
+    });
+  }
+
+  private async runTurn(
+    doc: SessionDoc,
+    provider: Provider,
+    model: ModelConfig,
+    effort: ThinkingEffort | null,
+    maxStepsOverride?: number,
+  ): Promise<void> {
+    if (!this.bridge || !this.repo) return;
+    const bridge = this.bridge;
+    const sid = doc.id;
+    const ac = new AbortController();
+    this.aborts.set(sid, ac);
+    this.pendingBuffers.set(sid, { text: '', reasoning: '' });
+
+    // 发送前检查是否触发自动摘要压缩
+    const policy = clampCtxPolicy(doc.ctxPolicy ?? this.state.settings.ctxPolicy);
+    const windowTokens = model.capabilities.maxInputTokens || 64_000;
+    const preInsight = this.computeSessionInsight(doc);
+    if (policy.autoCompact && !doc.compact?.exhausted && preInsight.usedTokens >= Math.floor(windowTokens * policy.threshold)) {
+      const cr = await this.compactSession(sid);
+      if (cr.ok) {
+        const refreshed = await this.repo.get(sid);
+        if (refreshed) doc = refreshed;
+      }
+    }
+
+    const initTurn: TurnState = {
+      sessionId: sid,
+      assistantId: newId('m'),
+      text: '',
+      reasoning: '',
+      tools: [],
+      blocks: [],
+      approval: null,
+      startedAt: Date.now(),
+      firstTokenAt: 0,
+    };
+    this.setSessionTurn(sid, () => initTurn);
+    this.keepAwake(true);
+
+    const flushMs = this.state.settings.runtime.streamFlushMs;
+    const draftPersistMs = this.state.settings.runtime.streamDraftPersistMs;
+
+    const flush = (): void => {
+      const timer = this.flushTimers.get(sid);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        this.flushTimers.delete(sid);
+      }
+      const buf = this.pendingBuffers.get(sid);
+      if (!buf || (!buf.text && !buf.reasoning)) return;
+      const t = buf.text;
+      const r = buf.reasoning;
+      buf.text = '';
+      buf.reasoning = '';
+      this.setSessionTurn(sid, (x) =>
+        x ? { ...x, text: x.text + t, reasoning: x.reasoning + r, firstTokenAt: x.firstTokenAt || Date.now() } : null,
+      );
+    };
+
+    const scheduleFlush = (): void => {
+      if (this.flushTimers.has(sid)) return;
+      this.flushTimers.set(sid, window.setTimeout(flush, flushMs));
+    };
+
+    let lastPersistAt = Date.now();
+    const persistStreamDraft = async (): Promise<void> => {
+      if (!this.repo) return;
+      const curTurn = this.state.turns[sid];
+      if (!curTurn || (!curTurn.text && !curTurn.tools.length)) return;
+      try {
+        const latest = (await this.repo.get(sid)) ?? doc;
+        const draftMsg: Msg = {
+          id: curTurn.assistantId,
+          role: 'assistant',
+          at: curTurn.startedAt,
+          content: curTurn.text,
+          reasoning: curTurn.reasoning || undefined,
+          tools: curTurn.tools.length ? curTurn.tools : undefined,
+          blocks: curTurn.blocks.length ? curTurn.blocks : undefined,
+          ...(curTurn.usage ? { usage: curTurn.usage } : {}),
+        };
+        const idx = latest.messages.findIndex((m) => m.id === draftMsg.id);
+        if (idx >= 0) latest.messages[idx] = draftMsg;
+        else latest.messages.push(draftMsg);
+        latest.updatedAt = Date.now();
+        await this.repo.put(latest);
+      } catch {
+        /* ignore */
+      }
+    };
+
+    const { settings, device, capStatus, memory } = this.state;
+    const vision = !!model.capabilities.vision;
+    const toolsAllowed = model.capabilities.tools !== false;
+    const toolsList = this.activeTools(vision, toolsAllowed);
+    const toolSpecs = toolsList.map(toToolSpec);
+    const novelSceneHint = settings.novel.enabled && settings.novel.sceneTag
+      ? '【场景配图】你在写小说流，每当切换到新场景时另起一行输出 [[场景图:简短画面描述]]，然后继续写故事不要停。'
+      : '';
+    let studyHint = '';
+    const studyActive = !!doc.studyMode || (sid === this.state.sessionId && this.state.studyActive);
+    if (studyActive && capEnabled(settings, 'study')) {
+      const [st, customTemplates] = await Promise.all([
+        sid === this.state.sessionId && this.state.studyState?.sessionId === sid
+          ? Promise.resolve(this.state.studyState)
+          : loadStudyState(this.studyKv(), sid).catch(() => null),
+        loadStudyTemplates(this.studyKv()).catch(() => [] as StudyTemplate[]),
+      ]);
+      studyHint = buildStudySystemPrompt(st, settings.study, settings.promptMode, customTemplates);
+    }
+    const petHint =
+      this.state.petBundle?.prefs.enabled && capEnabled(settings, 'pet')
+        ? buildPetSystemPrompt(this.state.petBundle, this.petRecentActions)
+        : '';
+    const inlineFollowup = shouldUseInlineFollowup({
+      settings,
+      studyActive,
+      novelEnabled: settings.novel.enabled,
+    });
+    const followupHint = inlineFollowup
+      ? buildInlineFollowupInstruction({
+          template: settings.followup.template,
+          recentSuggestions: this.recentFollowups,
+        })
+      : '';
+    const extraSystem = [novelSceneHint, studyHint, petHint, followupHint].filter(Boolean).join('\n\n') || undefined;
+    const system = buildSystemPrompt(settings, {
+      now: new Date(),
+      device,
+      caps: this.state.caps.filter((c) => capEnabled(settings, c.id) && capStatus[c.id]?.available !== false).map((c) => c.title),
+      computer: capStatus.computer?.info ?? null,
+      memory,
+      extraSystem,
+    });
+
+    // 以模型真实 maxInputTokens 为主预算（不再用 80000 字符硬卡大模型），仅 bare/compact 模式按小模型上限裁剪
+    const modelCharBudget = Math.max(16_000, Math.floor(windowTokens / (doc.tokPerChar ?? 0.45)));
+    const effectiveCtxChars = settings.promptMode === 'bare'
+      ? Math.min(modelCharBudget, settings.runtime.bareContextChars)
+      : settings.promptMode === 'compact'
+        ? Math.min(modelCharBudget, settings.runtime.compactContextChars)
+        : modelCharBudget;
+
+    const messages = buildContext(doc.messages, {
+      system,
+      maxChars: effectiveCtxChars,
+      images: vision,
+      imageTurns: settings.runtime.imageTurns,
+      fileTextLimit: settings.runtime.fileTextLimit,
+      steppedTrim: settings.promptMode !== 'full',
+      steppedTrimTriggerRatio: settings.runtime.steppedTrimTriggerRatio,
+      steppedTrimTargetRatio: settings.runtime.steppedTrimTargetRatio,
+      compactSummary: doc.compact?.summary,
+      coveredUntilMsgId: doc.compact?.coveredUntilMsgId,
+    });
+    const wireEst = estimateWirePayload(messages, toolSpecs, doc.tokPerChar ?? 0.45);
+    const cfg = toModelConfig(provider, model, effort);
+    const live = (): boolean => this.aborts.get(sid) === ac;
+
+    let result: LoopResult;
+    const approvalPolicy = makeApprovalPolicy(() => this.state.settings, () => this.approvalsSuppressed || settings.longRun);
+    const reqTimeoutMs = settings.requestTimeoutSec > 0 ? settings.requestTimeoutSec * 1000 : 0;
+    let lastRealPromptTokens = 0;
+    if (this.overlayChatSessionId === '__pending__') this.overlayChatSessionId = sid;
+    let overlayStreamText = '';
+    const lastUserMsg = [...doc.messages].reverse().find((m) => m.role === 'user');
+    const curUserText = lastUserMsg ? formatOverlayPlainText(contentToPlainText(lastUserMsg.content), 160) : '';
+    if (curUserText && this.isRecorderOrShowcaseActive()) {
+      void this.markScreenRecording('prompt', curUserText.slice(0, 60));
+    }
+    const turnStartedAt = Date.now();
+    let overlayStreamThinking = '';
+    let overlayStepSeq = 0;
+    const toolStartedAt = new Map<string, number>();
+    if (this.overlayDismissedSessionId === sid) this.overlayDismissedSessionId = null;
+
+    const shouldMirrorOverlay = (): boolean => {
+      if (this.overlayDismissedSessionId === sid) return false;
+      if (this.overlayChatSessionId === sid || this.activeCrossAppSessionId === sid) return true;
+      if (
+        this.state.phonePrefs.bgAutoOverlay &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden' &&
+        this.aborts.has(sid)
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    const pushOverlayLive = (patch: Partial<CrossAppTaskState>): void => {
+      const prev = this.state.crossAppTask && this.state.crossAppTask.sessionId === sid ? this.state.crossAppTask : null;
+      if (prev && (prev.mode === 'approval' || prev.mode === 'interactive' || prev.mode === 'handoff' || prev.mode === 'paused')) {
+        return;
+      }
+      this.syncCrossAppOverlay({
+        sessionId: sid,
+        mode: 'running',
+        phase: prev?.phase ?? 'requesting',
+        step: prev?.step ?? overlayStepSeq,
+        title: prev?.title ?? '思考回复中…',
+        detail: prev?.detail ?? '',
+        appName: prev?.appName ?? '',
+        logs: prev?.logs ?? [],
+        userText: curUserText || prev?.userText || '',
+        thinking: overlayStreamThinking ? formatOverlayPlainText(overlayStreamThinking, 650) : prev?.thinking ?? '',
+        replyText: overlayStreamText ? formatOverlayPlainText(overlayStreamText) : prev?.replyText ?? '',
+        startedAt: prev?.startedAt ?? turnStartedAt,
+        phaseStartedAt: prev?.phaseStartedAt ?? turnStartedAt,
+        canSwitchAway: this.activeCrossAppSessionId === sid || (prev?.step ?? 0) > 0,
+        approval: null,
+        interactive: null,
+        ...patch,
+      });
+    };
+
+    if (shouldMirrorOverlay()) {
+      pushOverlayLive({
+        phase: 'requesting',
+        title: '请求模型中…',
+        detail: '正在发送上下文并等待首字响应',
+        startedAt: turnStartedAt,
+        phaseStartedAt: turnStartedAt,
+      });
+    }
+
+    try {
+      const baseMaxSteps = settings.longRun ? Math.max(settings.runtime.longRunMinSteps, settings.maxSteps) : settings.maxSteps;
+      const effectiveMaxSteps =
+        typeof maxStepsOverride === 'number' && Number.isFinite(maxStepsOverride) && maxStepsOverride > 0
+          ? Math.max(baseMaxSteps, Math.min(60, Math.round(maxStepsOverride)))
+          : baseMaxSteps;
+      result = await runAgentLoop({
+        messages,
+        tools: toolsList,
+        signal: ac.signal,
+        config: {
+          maxSteps: effectiveMaxSteps,
+          maxResultChars: settings.runtime.maxResultChars,
+          toolTimeoutMs: reqTimeoutMs,
+          summarizeOnMaxSteps: true,
+          needsApproval: approvalPolicy,
+        },
+        hooks: {
+          onDelta: (t) => {
+            if (!live()) return;
+            overlayStreamText += t;
+            const b = this.pendingBuffers.get(sid);
+            if (b) b.text += t;
+            scheduleFlush();
+            if (Date.now() - lastPersistAt >= draftPersistMs) {
+              lastPersistAt = Date.now();
+              void persistStreamDraft();
+            }
+            if (shouldMirrorOverlay() && Date.now() - this.lastOverlayTextPushAt >= 180) {
+              this.lastOverlayTextPushAt = Date.now();
+              const prev = this.state.crossAppTask;
+              pushOverlayLive({
+                phase: 'replying',
+                title: prev?.sessionId === sid && prev.step > 0 ? prev.title : '回复中…',
+                detail: '',
+                replyText: formatOverlayPlainText(extractInlineFollowup(overlayStreamText).cleanText),
+                thinking: overlayStreamThinking ? formatOverlayPlainText(overlayStreamThinking, 650) : prev?.thinking ?? '',
+              });
+            }
+          },
+          onReasoning: (t) => {
+            if (!live()) return;
+            overlayStreamThinking += t;
+            const b = this.pendingBuffers.get(sid);
+            if (b) b.reasoning += t;
+            scheduleFlush();
+            if (shouldMirrorOverlay() && Date.now() - this.lastOverlayThinkingPushAt >= 180) {
+              this.lastOverlayThinkingPushAt = Date.now();
+              const snippet = lastThinkingLine(overlayStreamThinking);
+              pushOverlayLive({
+                phase: 'thinking',
+                title: snippet ? `思考：${snippet}` : '深度思考中…',
+                detail: snippet || '正在分析步骤与上下文…',
+                thinking: formatOverlayPlainText(overlayStreamThinking, 650),
+              });
+            }
+          },
+          onBlocks: (blocks) => live() && this.setSessionTurn(sid, (x) => (x ? { ...x, blocks, firstTokenAt: x.firstTokenAt || Date.now() } : null)),
+          onToolStart: (trace) => {
+            if (!live()) return;
+            toolStartedAt.set(trace.id, Date.now());
+            this.setSessionTurn(sid, (x) => (x ? { ...x, tools: [...x.tools.filter((t) => t.id !== trace.id), trace] } : null));
+          },
+          onToolArgsDelta: (trace) => {
+            if (!live()) return;
+            this.setSessionTurn(sid, (x) =>
+              x ? { ...x, tools: x.tools.map((t) => (t.id === trace.id ? { ...trace } : t)), firstTokenAt: x.firstTokenAt || Date.now() } : null,
+            );
+            if (shouldMirrorOverlay() && Date.now() - this.lastOverlayArgsPushAt >= 240) {
+              this.lastOverlayArgsPushAt = Date.now();
+              pushOverlayLive({
+                phase: 'tool_args',
+                title: `准备调用 ${trace.name}…`,
+                detail: '正在生成动作参数…',
+              });
+            }
+          },
+          onToolEnd: (trace) => {
+            if (!live()) return;
+            this.setSessionTurn(sid, (x) => (x ? { ...x, tools: x.tools.map((t) => (t.id === trace.id ? { ...trace } : t)) } : null));
+            const elapsedSec = toolStartedAt.has(trace.id)
+              ? `${Math.max(0.1, (Date.now() - (toolStartedAt.get(trace.id) ?? Date.now())) / 1000).toFixed(1)}s`
+              : '';
+            toolStartedAt.delete(trace.id);
+            if (shouldMirrorOverlay()) {
+              const m = /当前应用:([^\s·）)]+)/.exec(trace.result ?? '');
+              const appName = m?.[1];
+              if (appName) this.crossAppTargetPkg = appName;
+              const okMark = trace.status === 'done' ? '✓' : trace.status === 'denied' ? '✕已拒' : '!';
+              const prev = this.state.crossAppTask;
+              if (prev && prev.sessionId === sid && prev.mode === 'running') {
+                const suffix = elapsedSec ? ` ${okMark} ${elapsedSec}` : ` ${okMark}`;
+                const updatedLogs = prev.logs.length
+                  ? [...prev.logs.slice(0, -1), `${prev.logs[prev.logs.length - 1]}${suffix}`]
+                  : prev.logs;
+                this.syncCrossAppOverlay({
+                  ...prev,
+                  phase: 'waiting_ui',
+                  ...(appName ? { appName } : {}),
+                  detail: '动作完成，等待模型规划下一步…',
+                  phaseStartedAt: Date.now(),
+                  logs: updatedLogs,
+                });
+              }
+            }
+          },
+          beforeStep: async () => {
+            if (!live()) return;
+            await this.waitIfCrossAppPaused(sid, ac.signal);
+            overlayStepSeq += 1;
+            if (shouldMirrorOverlay()) {
+              pushOverlayLive({
+                phase: 'requesting',
+                title: overlayStepSeq > 1 ? `第 ${overlayStepSeq} 轮思考规划…` : '请求模型中…',
+                detail: overlayStepSeq > 1 ? '正在根据最新画面与结果决策下一步…' : '正在发送上下文…',
+                phaseStartedAt: Date.now(),
+              });
+            }
+            if (this.isRecorderOrShowcaseActive()) {
+              void this.markScreenRecording('thinking_start', 'AI 思考规划中…');
+            }
+            if (overlayStepSeq === 1 && curUserText) {
+              this.emitPetEvent({ kind: 'chat.keyword', at: Date.now(), detail: curUserText });
+            }
+            this.emitPetEvent({ kind: 'ai.thinking', at: Date.now() });
+          },
+          onMaxStepsSummary: ({ maxSteps, toolCalls }) => {
+            if (!live()) return;
+            if (shouldMirrorOverlay()) {
+              pushOverlayLive({
+                phase: 'replying',
+                title: `已达 ${maxSteps} 轮上限，正在快速总结…`,
+                detail: `已执行 ${toolCalls} 次工具调用，正在汇总进展与剩余步骤…`,
+                phaseStartedAt: Date.now(),
+              });
+            }
+          },
+          beforeTool: async (trace, tool) => {
+            if (!live()) return;
+            if (tool.capability !== 'pet') {
+              this.emitPetEvent({ kind: 'ai.tool_start', at: Date.now(), detail: tool.label || tool.name });
+            }
+            await this.waitIfCrossAppPaused(sid, ac.signal);
+            if (ac.signal.aborted) return;
+            toolStartedAt.set(trace.id, Date.now());
+            const title = tool.summary?.(trace.args) || tool.label || tool.name;
+            if (this.isRecorderOrShowcaseActive()) {
+              void this.markScreenRecording('thinking_end', '');
+              if (tool.name !== 'phone_automate') {
+                void this.markScreenRecording('note', `执行：${title.slice(0, 36)}`);
+              }
+            }
+            if (isCrossAppToolCall(tool.name, trace.args)) {
+              const targetApp =
+                tool.name === 'phone_share_launch' && typeof trace.args?.query === 'string'
+                  ? trace.args.query
+                  : undefined;
+              if (targetApp) this.crossAppTargetPkg = targetApp;
+              this.activateCrossApp(sid, title, targetApp, overlayStreamThinking, turnStartedAt);
+            } else if (shouldMirrorOverlay()) {
+              const prev = this.state.crossAppTask && this.state.crossAppTask.sessionId === sid ? this.state.crossAppTask : null;
+              const nextStep = (prev?.step ?? 0) + 1;
+              const logs = [...(prev?.logs ?? []), `#${nextStep} ${title}`].slice(-6);
+              pushOverlayLive({
+                phase: 'executing',
+                step: nextStep,
+                title,
+                detail: `正在执行：${title}`,
+                logs,
+                phaseStartedAt: Date.now(),
+              });
+            }
+          },
+          onUsage: (usage) => {
+            if (!live()) return;
+            this.setSessionTurn(sid, (x) => (x ? { ...x, usage } : null));
+          },
+          onStepUsage: (rec) => {
+            if (!live()) return;
+            if (rec.inputTokens > 0) lastRealPromptTokens = rec.inputTokens;
+            const withModel: UsageRecord = { ...rec, model: model.id };
+            this.store.set((s) => {
+              const prev = s.ctxBySession[sid] ?? this.computeSessionInsight(doc);
+              let cacheTotal = prev.cacheTotal;
+              let lastCacheHitRate = prev.lastCacheHitRate;
+              if (rec.inputTokens > 0) {
+                const cached = Math.min(rec.inputTokens, Math.max(0, rec.cachedTokens ?? 0));
+                const creation = Math.max(0, rec.cacheCreationTokens ?? 0);
+                const base = prev.cacheTotal ?? { cached: 0, creation: 0, totalInput: 0, inputWithCache: 0, rounds: 0 };
+                cacheTotal = {
+                  cached: base.cached + cached,
+                  creation: base.creation + creation,
+                  totalInput: (base.totalInput ?? base.cached + base.inputWithCache) + rec.inputTokens,
+                  inputWithCache: base.inputWithCache + Math.max(0, rec.inputTokens - cached),
+                  rounds: base.rounds + 1,
+                };
+                lastCacheHitRate = Math.min(1, cached / rec.inputTokens);
+              }
+              const used = rec.inputTokens > 0 ? rec.inputTokens + rec.outputTokens : prev.usedTokens;
+              return {
+                ctxBySession: {
+                  ...s.ctxBySession,
+                  [sid]: {
+                    ...prev,
+                    usedTokens: used,
+                    window: windowTokens,
+                    percent: windowTokens > 0 ? Math.min(1, used / windowTokens) : 0,
+                    lastUsage: withModel,
+                    history: [...prev.history, withModel].slice(-16),
+                    ...(cacheTotal ? { cacheTotal } : {}),
+                    ...(lastCacheHitRate !== undefined ? { lastCacheHitRate } : {}),
+                  },
+                },
+              };
+            });
+          },
+          approve: (trace, tool) =>
+            new Promise<boolean>((resolve) => {
+              flush();
+              this.approvalResolves.set(sid, resolve);
+              const summary = tool.summary?.(trace.args) ?? '';
+              this.setSessionTurn(sid, (x) =>
+                x
+                  ? {
+                      ...x,
+                      approval: {
+                        callId: trace.id,
+                        name: tool.name,
+                        label: tool.label,
+                        summary,
+                        args: trace.args,
+                        risk: tool.risk,
+                      },
+                    }
+                  : null,
+              );
+              const inBg = typeof document !== 'undefined' && document.hidden === true;
+              if (
+                this.activeCrossAppSessionId === sid ||
+                this.overlayChatSessionId === sid ||
+                tool.name === 'phone_automate' ||
+                inBg
+              ) {
+                const prev = this.state.crossAppTask;
+                this.activeCrossAppSessionId = sid;
+                this.syncCrossAppOverlay({
+                  sessionId: sid,
+                  mode: 'approval',
+                  step: prev?.step ?? 1,
+                  title: tool.label,
+                  detail: summary || `需要确认：${tool.label}`,
+                  appName: prev?.appName ?? '',
+                  logs: prev?.logs ?? [],
+                  userText: prev?.userText ?? curUserText,
+                  replyText: prev?.replyText ?? '',
+                  approval: { label: tool.label, summary: summary || tool.label },
+                  interactive: null,
+                });
+                void this.bridge?.native('vibrate', { pattern: [0, 80, 60, 100] }).catch(() => {});
+              }
+            }),
+        },
+        model: (m, o) => chatFor(provider, model)(cfg, (req) => bridge.relay(req), m, { ...o, signal: ac.signal, timeoutMs: reqTimeoutMs }),
+      });
+    } finally {
+      flush();
+      this.pendingBuffers.delete(sid);
+    }
+
+    const stripped = stripFollowupFromResult(result.text, result.blocks);
+    const finalText = stripped.cleanText;
+    const finalBlocks: MsgBlock[] = stripped.cleanBlocks.length ? stripped.cleanBlocks : [];
+    const inlineItems = stripped.items;
+    const msg: Msg = {
+      id: initTurn.assistantId,
+      role: 'assistant',
+      at: Date.now(),
+      content: finalText,
+      reasoning: result.reasoning || undefined,
+      tools: result.tools.length ? result.tools : undefined,
+      blocks: finalBlocks.length ? finalBlocks : undefined,
+      ...(result.usage ? { usage: result.usage } : {}),
+      durationMs: result.durationMs,
+      modelId: model.id,
+      stopped: result.stopped,
+      error: result.stopped === 'error' || result.stopped === 'max_steps' ? result.error : undefined,
+    };
+    this.emitPetEvent({
+      kind: result.stopped === 'done' || result.stopped === 'max_steps' ? 'ai.done' : 'ai.error',
+      at: Date.now(),
+      detail: result.stopped === 'done' || result.stopped === 'max_steps' ? (finalText || '').slice(0, 60) : (result.error || ''),
+    });
+    if (result.usage) {
+      // 台账记账必须使用全步累计输入（totalPromptTokens），与累计 cacheReadTokens 保持同一分母，防止命中率超过 100%
+      const inTok = result.usage.totalPromptTokens ?? result.usage.promptTokens ?? 0;
+      const outTok = result.usage.completionTokens ?? 0;
+      const cachedTok = inTok > 0 ? Math.min(inTok, Math.max(0, result.usage.cacheReadTokens ?? 0)) : 0;
+      if (inTok > 0 || outTok > 0) {
+        void recordTokenUsage(
+          {
+            get: (k) => this.pluginKvGet(TOKEN_LEDGER_NS, k),
+            set: (k, v) => this.pluginKvSet(TOKEN_LEDGER_NS, k, v),
+            keys: () => this.pluginKvKeys(TOKEN_LEDGER_NS),
+          },
+          {
+            at: Date.now(),
+            inputTokens: inTok,
+            outputTokens: outTok,
+            durationMs: result.durationMs || 0,
+            tps: result.durationMs > 0 ? Math.round((outTok / (result.durationMs / 1000)) * 10) / 10 : 0,
+            cachedTokens: cachedTok || undefined,
+            cacheCreationTokens: result.usage.cacheWriteTokens,
+            model: model.id,
+          },
+        ).catch(() => undefined);
+      }
+    }
+    let latestMessages: Msg[] = [...doc.messages.filter((m) => m.id !== msg.id), msg];
+    try {
+      const latest = (await this.repo.get(sid)) ?? doc;
+      const idx = latest.messages.findIndex((m) => m.id === msg.id);
+      if (idx >= 0) latest.messages[idx] = msg;
+      else latest.messages.push(msg);
+      latestMessages = [...latest.messages];
+      // EMA 校准 tokPerChar，并检查压缩后熔断条件
+      if (lastRealPromptTokens > 0) {
+        latest.tokPerChar = learnTokPerChar(latest.tokPerChar, wireEst.chars, lastRealPromptTokens);
+        if (latest.compact && latest.compact.roundsSinceCompact !== undefined) {
+          latest.compact.roundsSinceCompact += 1;
+          if (latest.compact.roundsSinceCompact >= 1 && lastRealPromptTokens >= Math.floor(windowTokens * policy.threshold)) {
+            latest.compact.exhausted = true;
+          }
+        }
+      }
+      latest.updatedAt = Date.now();
+      await this.repo.put(latest);
+      const sessions = await this.repo.list();
+      const finalInsight = this.computeSessionInsight(latest);
+      this.store.set((s) => {
+        const nextTurns = { ...s.turns };
+        delete nextTurns[sid];
+        return {
+          turns: nextTurns,
+          sessions,
+          ctxBySession: { ...s.ctxBySession, [sid]: finalInsight },
+          ...(s.sessionId === sid ? { turn: null, messages: [...latest.messages] } : {}),
+        };
+      });
+    } catch (e) {
+      this.store.set((s) => {
+        const nextTurns = { ...s.turns };
+        delete nextTurns[sid];
+        return {
+          turns: nextTurns,
+          ...(s.sessionId === sid ? { turn: null, messages: [...s.messages.filter((m) => m.id !== msg.id), msg] } : {}),
+        };
+      });
+      this.toast(`这条回复没能保存：${this.errorText(e)}`, 'error');
+    } finally {
+      if (this.aborts.get(sid) === ac) this.aborts.delete(sid);
+      this.approvalResolves.delete(sid);
+      if (this.activeCrossAppSessionId === sid || this.overlayChatSessionId === sid || this.state.crossAppTask?.sessionId === sid) {
+        const finalMode = result.stopped === 'done' || result.stopped === 'max_steps' ? 'done' : 'error';
+        const prev = this.state.crossAppTask;
+        const replySummary = formatOverlayPlainText(result.text || result.error || (result.stopped === 'cancelled' ? '已中断本轮回复' : ''));
+        const thinkingSummary = result.reasoning ? formatOverlayPlainText(result.reasoning, 650) : prev?.thinking ?? '';
+        const finalTitle =
+          result.stopped === 'done'
+            ? '回复完成'
+            : result.stopped === 'max_steps'
+              ? '已达轮数上限 · 已总结'
+              : result.stopped === 'cancelled'
+                ? '已中断'
+                : '执行中断';
+        this.finishCrossApp(
+          sid,
+          finalMode,
+          finalTitle,
+          (result.error || '').slice(0, 90),
+          prev,
+          curUserText || prev?.userText || '',
+          replySummary,
+          thinkingSummary,
+        );
+      }
+      if (this.aborts.size === 0) {
+        this.keepAwake(false);
+        if (this.isRecorderOrShowcaseActive()) {
+          void this.markScreenRecording('done', result.stopped === 'done' ? 'AI 任务已完成' : result.stopped === 'max_steps' ? '已达轮数上限并总结进度' : '任务已结束');
+          if (this.state.recorderPrefs.autoStopOnTaskDone && this.state.recorderState.status === 'recording') {
+            window.setTimeout(() => {
+              if (this.state.recorderState.status === 'recording') {
+                void this.stopScreenRecording();
+              }
+            }, 1500);
+          }
+        }
+        // 切后台完成时自动弹系统通知 + 轻震提醒（达到轮数上限也提醒用户回来决定是否继续）
+        if (
+          typeof document !== 'undefined' &&
+          document.hidden &&
+          this.state.phonePrefs.bgDoneNotify &&
+          (result.stopped === 'done' || result.stopped === 'max_steps')
+        ) {
+          const title = this.state.sessions.find((s) => s.id === sid)?.title || 'Polaris 对话';
+          const prefix = result.stopped === 'max_steps' ? '等待继续：' : '已完成：';
+          void this.bridge?.native('notify', { title: `${prefix}${title}`, text: (result.text || result.error || '回复已生成').slice(0, 80) }).catch(() => {});
+          void this.bridge?.native('vibrate', { pattern: [0, 90, 70, 120] }).catch(() => {});
+        }
+      }
+    }
+
+    // 1. 优先消化本会话的待发队列
+    const sessionQueue = this.state.queuedBySession[sid] ?? [];
+    if (result.stopped !== 'cancelled' && sessionQueue.length > 0) {
+      const [nextText, ...rest] = sessionQueue;
+      this.store.set((s) => {
+        const nextMap = { ...s.queuedBySession };
+        if (rest.length) nextMap[sid] = rest;
+        else delete nextMap[sid];
+        return {
+          queuedBySession: nextMap,
+          ...(s.sessionId === sid ? { queuedTexts: rest } : {}),
+        };
+      });
+      if (nextText) {
+        window.setTimeout(() => {
+          void this.send(nextText, { sessionId: sid });
+        }, 60);
+        return;
+      }
+    }
+
+    // 2. 无限小说流自动续写 + 本地画廊直连生图（纯本地，无外部后端依赖）
+    const nv = this.state.settings.novel;
+    if (nv.enabled && result.stopped === 'done' && result.text.trim()) {
+      for (const sc of extractNovelScenes(result.text, 3)) {
+        this.galleryEnqueueScene(sc);
+      }
+      const curNs = this.state.novelBySession[sid] ?? IDLE_NOVEL;
+      const started = curNs.running;
+      const done = started ? curNs.done + 1 : 1;
+      const initLeft = nv.maxRounds > 0 ? nv.maxRounds : Infinity;
+      const left = started ? (curNs.left === Infinity ? Infinity : curNs.left - 1) : initLeft === Infinity ? Infinity : initLeft - 1;
+      if (left > 0) {
+        const nextNs: NovelRunState = { running: true, done, left };
+        this.store.set((s) => ({
+          novelBySession: { ...s.novelBySession, [sid]: nextNs },
+          ...(s.sessionId === sid ? { novelState: nextNs } : {}),
+        }));
+        const pool = nv.cues.length ? nv.cues : ['继续'];
+        const cue = pool[Math.floor(Math.random() * pool.length)];
+        this.novelTimers.set(
+          sid,
+          window.setTimeout(() => {
+            this.novelTimers.delete(sid);
+            const activeNs = this.state.novelBySession[sid];
+            if (!activeNs?.running || this.state.turns[sid]) return;
+            void this.send(cue, { sessionId: sid });
+          }, nv.delayMs || 1200),
+        );
+      } else {
+        this.stopNovel(sid);
+      }
+    } else if (result.stopped === 'cancelled') {
+      this.stopNovel(sid);
+    }
+
+    // 3. 回复后继续对话建议（仅前台正常回复完成且无自动续写/排队/演播台/跨应用时异步生成）
+    const crossAppActive =
+      this.activeCrossAppSessionId === sid ||
+      this.overlayChatSessionId === sid ||
+      (this.state.crossAppTask?.sessionId === sid &&
+        this.state.crossAppTask.mode !== 'idle' &&
+        this.state.crossAppTask.mode !== 'done' &&
+        this.state.crossAppTask.mode !== 'error');
+    if (
+      shouldTriggerFollowup({
+        settings: this.state.settings,
+        stopped: result.stopped,
+        message: msg,
+        isForegroundSession: this.state.sessionId === sid,
+        queuedCount: (this.state.queuedBySession[sid] ?? []).length,
+        novelRunning: !!(nv.enabled && this.state.novelBySession[sid]?.running),
+        studyActive: this.state.studyActive,
+        crossAppActive,
+        documentHidden: typeof document !== 'undefined' && document.hidden === true,
+      })
+    ) {
+      if (inlineItems.length > 0) {
+        // 主回复已顺带产出建议：零等待直接展示，不发起第二次模型请求
+        for (const it of inlineItems) {
+          this.recentFollowups.push(it.text);
+          if (this.recentFollowups.length > FOLLOWUP_RECENT_MAX) this.recentFollowups.shift();
+        }
+        this.store.set((s) => ({
+          followups: {
+            ...s.followups,
+            [sid]: { sessionId: sid, messageId: msg.id, items: inlineItems, status: 'ready' },
+          },
+        }));
+      } else {
+        // 专用快模型模式，或主模型漏吐 <followup> 标签时，异步兜底单发
+        void this.generateFollowup(sid, msg.id, latestMessages);
+      }
+    }
+  }
+
+  /** 将建议文本填入输入框（覆盖当前草稿并聚焦光标到行尾，不自动发送） */
+  fillComposer(text: string): void {
+    const clean = String(text ?? '');
+    if (!clean || typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('polaris:compose-fill', { detail: clean }));
+  }
+
+  /** 清空指定会话（或全部会话）的继续对话建议，并中止在途生成请求 */
+  clearFollowup(sessionId?: string | null): void {
+    if (sessionId) {
+      this.followupAborts.get(sessionId)?.abort();
+      this.followupAborts.delete(sessionId);
+      if (this.state.followups[sessionId]) {
+        this.store.set((s) => {
+          if (!s.followups[sessionId]) return {};
+          const next = { ...s.followups };
+          delete next[sessionId];
+          return { followups: next };
+        });
+      }
+      return;
+    }
+    for (const ac of this.followupAborts.values()) ac.abort();
+    this.followupAborts.clear();
+    if (Object.keys(this.state.followups).length > 0) {
+      this.store.set({ followups: {} });
+    }
+  }
+
+  /** 异步单发生成继续对话建议：静默降级、不落会话历史、不弹报错与通知 */
+  private async generateFollowup(sid: string, messageId: string, messages: Msg[]): Promise<void> {
+    if (!this.bridge || !this.state.settings.followup.enabled) return;
+    const sessionMeta = this.state.sessions.find((s) => s.id === sid) ?? null;
+    const resolved = resolveFollowupModel(this.state.settings, sessionMeta);
+    if (!resolved) return;
+
+    this.followupAborts.get(sid)?.abort();
+    const ac = new AbortController();
+    this.followupAborts.set(sid, ac);
+
+    this.store.set((s) => ({
+      followups: {
+        ...s.followups,
+        [sid]: { sessionId: sid, messageId, items: [], status: 'generating' },
+      },
+    }));
+
+    const prompt = buildFollowupPrompt({
+      messages,
+      memory: this.state.memory,
+      template: this.state.settings.followup.template,
+      recentSuggestions: this.recentFollowups,
+    });
+    const baseCfg = toModelConfig(resolved.provider, resolved.model, 'off');
+
+    const dropIfCurrent = (): void => {
+      if (this.followupAborts.get(sid) !== ac) return;
+      this.store.set((s) => {
+        const cur = s.followups[sid];
+        if (!cur || cur.messageId !== messageId) return {};
+        const next = { ...s.followups };
+        delete next[sid];
+        return { followups: next };
+      });
+    };
+
+    try {
+      const r = await chatFor(resolved.provider, resolved.model)(
+        { ...baseCfg, maxTokens: FOLLOWUP_MAX_TOKENS },
+        (req) => this.bridge!.relay(req),
+        [{ role: 'user', content: prompt }],
+        { signal: ac.signal, timeoutMs: FOLLOWUP_TIMEOUT_MS },
+      );
+      if (this.followupAborts.get(sid) !== ac || ac.signal.aborted) return;
+      if (!this.state.settings.followup.enabled || this.state.turns[sid]) {
+        dropIfCurrent();
+        return;
+      }
+      if (this.state.sessionId === sid) {
+        const tail = this.state.messages[this.state.messages.length - 1];
+        if (!tail || tail.id !== messageId) {
+          dropIfCurrent();
+          return;
+        }
+      }
+      const items = parseFollowupItems(r.text);
+      if (items.length === 0) {
+        console.warn('[polaris-phone] followup parsed 0 items', {
+          model: resolved.model.id,
+          finishReason: r.finishReason,
+          textLen: r.text.length,
+          reasoningLen: r.reasoning.length,
+          sample: r.text.slice(0, 160),
+        });
+        dropIfCurrent();
+        return;
+      }
+      for (const it of items) {
+        this.recentFollowups.push(it.text);
+        if (this.recentFollowups.length > FOLLOWUP_RECENT_MAX) this.recentFollowups.shift();
+      }
+      this.store.set((s) => ({
+        followups: {
+          ...s.followups,
+          [sid]: { sessionId: sid, messageId, items, status: 'ready' },
+        },
+      }));
+    } catch (err) {
+      if (!ac.signal.aborted) {
+        console.warn('[polaris-phone] followup generation failed:', err instanceof Error ? err.message : String(err));
+      }
+      dropIfCurrent();
+    } finally {
+      if (this.followupAborts.get(sid) === ac) this.followupAborts.delete(sid);
+    }
+  }
+
+  stop(sessionId?: string | null): void {
+    const sid = sessionId ?? this.state.sessionId;
+    if (sid) {
+      this.approvalResolves.get(sid)?.(false);
+      this.approvalResolves.delete(sid);
+      if (this.activeCrossAppSessionId === sid) this.releaseCrossAppWaiters(false);
+      this.aborts.get(sid)?.abort();
+    } else {
+      for (const resolve of this.approvalResolves.values()) resolve(false);
+      this.approvalResolves.clear();
+      this.releaseCrossAppWaiters(false);
+      for (const ac of this.aborts.values()) ac.abort();
+    }
+  }
+
+  respondApproval(allow: boolean, skipRest = false, sessionId?: string | null): void {
+    const sid = sessionId ?? this.state.sessionId;
+    if (!sid) return;
+    const resolve = this.approvalResolves.get(sid);
+    this.approvalResolves.delete(sid);
+    if (allow && skipRest) this.approvalsSuppressed = true;
+    this.setSessionTurn(sid, (x) => (x ? { ...x, approval: null } : null));
+    if (this.activeCrossAppSessionId === sid && this.state.crossAppTask?.mode === 'approval') {
+      const prev = this.state.crossAppTask;
+      this.syncCrossAppOverlay({
+        ...prev,
+        mode: this.crossAppPaused ? 'paused' : 'running',
+        detail: allow ? '已确认，继续执行…' : '已拒绝该操作',
+        approval: null,
+      });
+    }
+    resolve?.(allow);
+  }
+
+  regenerate(): void {
+    const sid = this.state.sessionId;
+    const doc = this.state.messages;
+    if (!doc.length || (sid && this.state.turns[sid])) return;
+    const lastUser = [...doc].reverse().find((m) => m.role === 'user');
+    if (lastUser) void this.send(lastUser.content, { resend: true, sessionId: sid ?? undefined });
+  }
+
+  /** 达到工具轮数上限后一键继续执行；boostSteps=true 时临时放宽本轮上限（不改永久配置） */
+  continueAfterMaxSteps(opts: { boostSteps?: boolean; sessionId?: string | null } = {}): void {
+    const sid = opts.sessionId !== undefined ? opts.sessionId : this.state.sessionId;
+    if (!sid || this.state.turns[sid]) return;
+    const s = this.state.settings;
+    const base = s.longRun ? Math.max(s.runtime.longRunMinSteps, s.maxSteps) : s.maxSteps;
+    let maxStepsOverride: number | undefined;
+    if (opts.boostSteps) {
+      maxStepsOverride = Math.min(60, Math.max(base + 12, 24));
+      if (maxStepsOverride > base) {
+        this.toast(`本轮工具上限已临时放宽至 ${maxStepsOverride} 轮`, 'info');
+      }
+    }
+    void this.send('继续执行未完成的步骤，无需重复已完成部分。', {
+      sessionId: sid,
+      maxStepsOverride,
+    });
+  }
+
+  // ------------------------------------------------------------ 设置与快照
+
+  loadSnapshots(): ConfigSnapshot[] {
+    try {
+      const raw = JSON.parse(this.kv.get(SNAPSHOTS_KEY) ?? '[]') as unknown;
+      return Array.isArray(raw) ? (raw as ConfigSnapshot[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private pushSnapshot(reason: string): void {
+    const snap: ConfigSnapshot = {
+      id: newId('snap'),
+      at: Date.now(),
+      reason,
+      settings: this.state.settings,
+      plugins: this.state.plugins,
+    };
+    const maxN = this.state.settings.ui.maxSnapshots;
+    const next = [snap, ...this.state.snapshots].slice(0, maxN);
+    this.kv.set(SNAPSHOTS_KEY, JSON.stringify(next));
+    this.store.set({ snapshots: next });
+  }
+
+  rollbackSnapshot(id?: string): { ok: boolean; reason?: string; error?: string } {
+    const list = this.state.snapshots;
+    const target = id ? list.find((s) => s.id === id) : list[0];
+    if (!target) return { ok: false, error: '没有可回滚的历史快照' };
+    const normalized = normalizeSettings(target.settings);
+    saveSettings(this.kv, normalized);
+    this.savePlugins(target.plugins ?? []);
+    this.store.set({ settings: normalized, plugins: target.plugins ?? [] });
+    this.rebuildCaps();
+    this.syncGalleryTimer();
+    this.toast(`已回滚至快照：${target.reason}`, 'info');
+    return { ok: true, reason: target.reason };
+  }
+
+  updateSettings(patch: Partial<Settings> | ((s: Settings) => Settings), snapshotReason?: string): void {
+    const prev = this.state.settings;
+    if (snapshotReason) this.pushSnapshot(snapshotReason);
+    const next = normalizeSettings(typeof patch === 'function' ? patch(this.state.settings) : { ...this.state.settings, ...patch });
+    saveSettings(this.kv, next);
+    const changed = computerConnectionChanged(this.state.settings.computer, next.computer);
+    const galleryTimerChanged = prev.galleryDock.run !== next.galleryDock.run || prev.galleryDock.gap !== next.galleryDock.gap;
+    this.store.set({ settings: next });
+    if (prev.computer.askFirst === false && next.computer.askFirst === true) this.approvalsSuppressed = false;
+    if (prev.novel.enabled && !next.novel.enabled) {
+      for (const sid of Object.keys(this.state.novelBySession)) this.stopNovel(sid);
+    }
+    if (prev.followup.enabled && !next.followup.enabled) {
+      this.clearFollowup();
+    }
+    if (changed) void this.refreshCaps();
+    if (galleryTimerChanged) this.syncGalleryTimer();
+  }
+
+  async refreshCaps(): Promise<void> {
+    const seq = ++this.capsSeq;
+    const caps = this.state.caps;
+    this.capsBusy++;
+    this.capsRefreshedAt = Date.now();
+    this.store.set({ capsRefreshing: true });
+    try {
+      const entries = await Promise.all(
+        caps.map(async (c) => [c.id, await c.status().catch(() => ({ available: false, detail: '不可用' }))] as const),
+      );
+      if (seq !== this.capsSeq) return;
+      const capStatus: Record<string, CapStatus> = {};
+      for (const [id, st] of entries) capStatus[id] = st;
+      const info = capStatus.computer?.info ?? null;
+      this.store.set({ capStatus, computerInfo: info });
+      if (info && info.name !== this.state.settings.computer.name) {
+        this.updateSettings({ computer: { ...this.state.settings.computer, name: info.name } });
+      }
+      if (this.state.settings.computer.baseUrl && !info) this.watchComputerReconnect();
+    } finally {
+      this.capsBusy--;
+      this.store.set({ capsRefreshing: this.capsBusy > 0 });
+    }
+  }
+
+  private async refreshCapsOnStart(): Promise<void> {
+    await this.refreshCaps();
+    for (const delay of [2000, 5000]) {
+      if (!this.state.settings.computer.baseUrl || this.state.capStatus.computer?.available !== false) return;
+      await new Promise((r) => window.setTimeout(r, delay));
+      await this.refreshCaps();
+    }
+    this.watchComputerReconnect();
+  }
+
+  private watchComputerReconnect(): void {
+    if (this.reconnectTimer !== undefined) return;
+    const tick = (): void => {
+      this.reconnectTimer = undefined;
+      const s = this.state;
+      if (!s.settings.computer.baseUrl || s.capStatus.computer?.available !== false) {
+        this.reconnectAttempts = 0;
+        return;
+      }
+      this.reconnectAttempts += 1;
+      void this.refreshCaps();
+      const base = s.settings.timeouts.reconnectBaseMs;
+      const max = s.settings.timeouts.reconnectMaxMs;
+      const delay = Math.min(max, base * 2 ** (this.reconnectAttempts - 1));
+      this.reconnectTimer = window.setTimeout(tick, delay);
+    };
+    this.reconnectTimer = window.setTimeout(tick, this.state.settings.timeouts.reconnectBaseMs);
+  }
+
+  async fetchModels(providerId: string): Promise<string[]> {
+    const p = this.state.settings.providers.find((x) => x.id === providerId);
+    if (!p || !this.bridge) return [];
+    const models = await listModels(toModelConfig(p), (req) => this.bridge!.relay(req));
+    this.updateSettings({
+      providers: this.state.settings.providers.map((x) => (x.id === providerId ? { ...x, models } : x)),
+    });
+    return models;
+  }
+
+  async fetchModelsByUrl(p: Provider): Promise<string[]> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    return listModels(toModelConfig(p), (req) => this.bridge!.relay(req));
+  }
+
+  async testProvider(p: Provider, model?: ModelConfig): Promise<string> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    const problem = validateProvider(p);
+    if (problem) throw new Error(problem);
+    const t0 = Date.now();
+    const r = await chatFor(p, model)(
+      { ...toModelConfig(p, model), maxTokens: 16 },
+      (req) => this.bridge!.relay(req),
+      [{ role: 'user', content: '只回复两个字母：OK' }],
+    );
+    const reply = (r.text || r.reasoning || '').trim().slice(0, 40);
+    return `连接正常（${Date.now() - t0} ms）${reply ? `，回复：${reply}` : ''}`;
+  }
+
+  async probeModelCapabilities(p: Provider, model: ModelConfig): Promise<Partial<ModelCapabilities>> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    const runner = chatFor(p, model);
+    const baseCfg = { ...toModelConfig(p, model), maxTokens: 32 };
+    const relay = (req: RelayRequest) => this.bridge!.relay(req);
+    const patch: Partial<ModelCapabilities> = { detected: 'probe' };
+
+    try {
+      const r = await runner(
+        baseCfg,
+        relay,
+        [{ role: 'user', content: '请回复 OK' }],
+        {
+          tools: [{ type: 'function', function: { name: 'noop_probe', description: '探针工具', parameters: { type: 'object', properties: {} } } }],
+          timeoutMs: 15_000,
+        },
+      );
+      patch.tools = true;
+      if (r.reasoning && r.reasoning.trim().length > 0) patch.thinking = true;
+    } catch {
+      patch.tools = false;
+    }
+
+    const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwyBNAMDAwMABksD/3yXd3EAAAAASUVORK5CYII=';
+    try {
+      await runner(
+        baseCfg,
+        relay,
+        [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: '看见图片回复 OK' },
+              { type: 'image_url', image_url: { url: `data:image/png;base64,${TINY_PNG}` } },
+            ],
+          },
+        ],
+        { timeoutMs: 15_000 },
+      );
+      patch.vision = true;
+    } catch {
+      patch.vision = false;
+    }
+
+    return patch;
+  }
+
+  async testComputer(): Promise<ComputerInfo> {
+    if (!this.computer) throw new Error('未就绪');
+    const info = await this.computer.ping();
+    this.updateSettings({ computer: { ...this.state.settings.computer, name: info.name } });
+    void this.refreshCaps();
+    return info;
+  }
+
+  async pairComputer(baseUrl: string, code: string): Promise<ComputerInfo> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    const problem = validateComputerAddress(baseUrl);
+    if (problem) throw new Error(problem);
+    if (!/^\d{6}$/.test(code.trim())) throw new Error('配对码是 6 位数字');
+    const res = await this.bridge.relay({
+      url: `${baseUrl.trim().replace(/\/+$/, '')}/api/pair`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code.trim() }),
+      timeoutMs: 10_000,
+    });
+    if (!res.ok) {
+      const j = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
+      throw new Error(j?.message || j?.error || `配对失败（${res.status}）`);
+    }
+    const j = (await res.json()) as { ok: boolean; token: string; info: ComputerInfo };
+    if (!j.ok || !j.token) throw new Error('电脑没有返回令牌');
+    this.updateSettings({ computer: { ...this.state.settings.computer, baseUrl: baseUrl.trim(), token: j.token, name: j.info?.name ?? '' } });
+    void this.refreshCaps();
+    return j.info;
+  }
+
+  async disconnectComputer(): Promise<void> {
+    this.updateSettings({ computer: { ...this.state.settings.computer, baseUrl: '', token: '', name: '' } });
+  }
+
+  // ------------------------------------------------------------ 插件、热部署与沙箱代理
+
+  loadPlugins(): PluginManifest[] {
+    try {
+      const v = JSON.parse(this.kv.get(PLUGINS_KEY) ?? '[]') as unknown;
+      if (!Array.isArray(v)) return [];
+      const errs: string[] = [];
+      const trustedLocalHosts = this.state.settings.trustedLocalHosts;
+      const ok = v.filter((m): m is PluginManifest => {
+        const e = validateManifest(m, { trustedLocalHosts });
+        if (e.length) errs.push(e.join('；'));
+        return e.length === 0;
+      });
+      if (errs.length) this.toast(`忽略了 ${errs.length} 个无效插件`, 'info');
+      return ok;
+    } catch {
+      return [];
+    }
+  }
+
+  private savePlugins(list: PluginManifest[]): void {
+    this.kv.set(PLUGINS_KEY, JSON.stringify(list));
+  }
+
+  installPlugin(raw: string | unknown): { ok: boolean; error?: string; manifest?: PluginManifest } {
+    let m: unknown;
+    try {
+      m = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
+    } catch {
+      return { ok: false, error: '不是合法的 JSON' };
+    }
+    const errs = validateManifest(m, { trustedLocalHosts: this.state.settings.trustedLocalHosts });
+    if (errs.length) return { ok: false, error: errs.join('；') };
+    const man = m as PluginManifest;
+    const list = this.loadPlugins().filter((p) => p.id !== man.id);
+    list.push(man);
+    this.savePlugins(list);
+    this.store.set({ plugins: list });
+    this.rebuildCaps();
+    return { ok: true, manifest: man };
+  }
+
+  async deployPlugin(
+    rawManifest: unknown,
+    files?: Record<string, string>,
+  ): Promise<{ ok: boolean; manifest?: PluginManifest; uiUrl?: string; error?: string }> {
+    let parsed: Record<string, unknown>;
+    try {
+      const obj = typeof rawManifest === 'string' ? JSON.parse(rawManifest) : rawManifest;
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, error: 'manifest 必须是对象' };
+      parsed = { ...(obj as Record<string, unknown>) };
+    } catch {
+      return { ok: false, error: 'manifest 不是合法 JSON' };
+    }
+    const id = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+    const hasFiles = !!files && Object.keys(files).length > 0;
+    if (hasFiles && !parsed.uiPath && id) {
+      const entry = 'index.html' in files! ? 'index.html' : Object.keys(files!).find((f) => f.endsWith('.html')) ?? '';
+      if (entry) parsed.uiPath = `/~plugins/${id}/${entry}`;
+    }
+    if (!Array.isArray(parsed.tools)) parsed.tools = [];
+
+    const errs = validateManifest(parsed, { trustedLocalHosts: this.state.settings.trustedLocalHosts });
+    if (errs.length) return { ok: false, error: errs.join('；') };
+    const man = parsed as unknown as PluginManifest;
+
+    this.pushSnapshot(`热部署插件 ${man.name} (${man.id})`);
+
+    if (hasFiles && files) {
+      if (this.bridge && this.bridge.kind === 'shell') {
+        try {
+          await this.bridge.native('plugin.save', { id: man.id, files });
+        } catch {
+          /* ignore */
+        }
+      }
+      if (this.repo?.savePluginFiles) {
+        await this.repo.savePluginFiles(man.id, files).catch(() => {});
+      }
+    }
+
+    const list = this.loadPlugins().filter((p) => p.id !== man.id);
+    list.push(man);
+    this.savePlugins(list);
+    this.store.set({ plugins: list });
+    this.rebuildCaps();
+    return { ok: true, manifest: man, uiUrl: man.uiPath };
+  }
+
+  async removePlugin(id: string): Promise<void> {
+    this.pushSnapshot(`卸载插件 ${id}`);
+    const list = this.loadPlugins().filter((p) => p.id !== id);
+    this.savePlugins(list);
+    this.store.set({ plugins: list });
+    if (this.bridge && this.bridge.kind === 'shell') {
+      await this.bridge.native('plugin.remove', { id }).catch(() => {});
+    }
+    if (this.repo?.removePluginFiles) {
+      await this.repo.removePluginFiles(id).catch(() => {});
+    }
+    this.rebuildCaps();
+  }
+
+  async getPluginFiles(pluginId: string): Promise<Record<string, string>> {
+    if (!this.repo?.getPluginFiles) return {};
+    return this.repo.getPluginFiles(pluginId);
+  }
+
+  async pluginKvGet(pluginId: string, key: string): Promise<unknown> {
+    return this.repo?.pluginKvGet ? this.repo.pluginKvGet(pluginId, key) : undefined;
+  }
+
+  async pluginKvSet(pluginId: string, key: string, value: unknown): Promise<void> {
+    if (this.repo?.pluginKvSet) await this.repo.pluginKvSet(pluginId, key, value);
+  }
+
+  async pluginKvDel(pluginId: string, key: string): Promise<void> {
+    if (this.repo?.pluginKvDel) await this.repo.pluginKvDel(pluginId, key);
+  }
+
+  async pluginKvKeys(pluginId: string): Promise<string[]> {
+    return this.repo?.pluginKvKeys ? this.repo.pluginKvKeys(pluginId) : [];
+  }
+
+  /** 受控沙箱 HTTP 中继（解决 connect-src 'none' 下插件/HTML 应用无法联网问题，保持 SSRF 双保险与密钥插值） */
+  async pluginHttp(
+    req: { url: string; method?: string; headers?: Record<string, string>; body?: string },
+  ): Promise<{ ok: boolean; status: number; text: string; json?: unknown }> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    const secrets = this.state.settings.pluginSecrets;
+    const sub = (tpl: string): string =>
+      tpl.replace(/\{secret\.([A-Za-z0-9_.-]+)\}/g, (_, k: string) => secrets[k] ?? '');
+    const url = sub(String(req.url ?? '').trim());
+    if (!/^https?:\/\//i.test(url)) throw new Error('仅支持 http(s) 地址');
+    if (isPrivateUrl(url) && !isTrustedLocalHost(url, this.state.settings.trustedLocalHosts)) {
+      throw new Error(`地址被拒绝（内网地址未在受信任白名单中）：${url}`);
+    }
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.headers ?? {})) headers[k] = sub(String(v));
+    const method = (req.method || 'GET').toUpperCase();
+    const body = req.body !== undefined ? sub(String(req.body)) : undefined;
+    const res = await this.bridge.relay({ url, method, headers, body, timeoutMs: 25_000 });
+    const text = (await res.text()).slice(0, 200_000);
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* 非 JSON 正常 */
+    }
+    return { ok: res.ok, status: res.status, text, ...(json !== undefined ? { json } : {}) };
+  }
+
+  /** 执行沙箱插件/应用调用的工具（支持本插件声明的工具 + 安全白名单宿主能力） */
+  async invokePluginTool(pluginId: string | undefined, toolName: string, args: Record<string, unknown>): Promise<string> {
+    if (pluginId) {
+      const cap = this.state.caps.find((c) => c.id === pluginId);
+      if (cap) {
+        const fullName = toolName.startsWith(`${pluginId}__`) ? toolName : `${pluginId}__${toolName}`;
+        const tool = cap.tools.find((t) => t.name === fullName || t.name === toolName);
+        if (tool) {
+          const out = await tool.run(args);
+          return typeof out === 'string' ? out : out.text;
+        }
+      }
+    }
+    if (SAFE_SANDBOX_HOST_TOOLS.has(toolName)) {
+      const tool = this.state.caps.flatMap((c) => c.tools).find((t) => t.name === toolName);
+      if (tool) {
+        const out = await tool.run(args);
+        return typeof out === 'string' ? out : out.text;
+      }
+    }
+    throw new Error(`工具「${toolName}」不存在或未授权给沙箱应用`);
+  }
+
+  async installPluginFromUrl(url: string): Promise<{ ok: boolean; count?: number; error?: string; names?: string[] }> {
+    if (!this.bridge) return { ok: false, error: '桥尚未就绪' };
+    const clean = url.trim();
+    if (!/^https?:\/\//i.test(clean)) return { ok: false, error: '请输入 http(s) 插件地址' };
+    try {
+      const res = await this.bridge.relay({ url: clean, method: 'GET', headers: { Accept: 'application/json' }, timeoutMs: 15_000 });
+      if (!res.ok) return { ok: false, error: `下载失败 HTTP ${res.status}` };
+      const parsed = (await res.json()) as unknown;
+      const items: unknown[] = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { plugins?: unknown[] }).plugins)
+          ? (parsed as { plugins: unknown[] }).plugins
+          : [parsed];
+      const names: string[] = [];
+      const errors: string[] = [];
+      for (const it of items) {
+        const r = this.installPlugin(it);
+        if (r.ok && r.manifest) names.push(r.manifest.name);
+        else if (r.error) errors.push(r.error);
+      }
+      if (!names.length) return { ok: false, error: errors[0] || '清单里没有合法插件' };
+      return { ok: true, count: names.length, names };
+    } catch (e) {
+      return { ok: false, error: this.errorText(e) };
+    }
+  }
+
+  uninstallPlugin(id: string): void {
+    void this.removePlugin(id);
+  }
+
+  private rebuildCaps(): void {
+    if (!this.bridge) return;
+    const plugins = this.loadPlugins();
+    const caps = this.assembleCapabilities(plugins);
+    this.store.set({ plugins, caps });
+    void this.refreshCaps();
+  }
+
+  private pluginCap(m: PluginManifest): Capability {
+    return pluginToCapability(
+      m,
+      (req) => {
+        if (!this.bridge) return Promise.reject(new Error('桥尚未就绪'));
+        return this.bridge.relay(req);
+      },
+      () => ({
+        trustedLocalHosts: this.state.settings.trustedLocalHosts,
+        secrets: this.state.settings.pluginSecrets,
+        requestTimeoutMs: this.state.settings.requestTimeoutSec > 0 ? this.state.settings.requestTimeoutSec * 1000 : 0,
+        defaultCardHeight: this.state.settings.ui.defaultCardHeight,
+        maxResultChars: this.state.settings.runtime.maxResultChars,
+      }),
+    );
+  }
+
+  // ------------------------------------------------------------ HTML 应用架（Artifacts）
+
+  async listArtifacts(): Promise<ArtifactDoc[]> {
+    if (!this.repo?.listArtifacts) return this.state.artifacts;
+    const list = await this.repo.listArtifacts();
+    this.store.set({ artifacts: list });
+    return list;
+  }
+
+  async saveArtifact(input: { id?: string; title: string; html: string; pinned?: boolean; sessionId?: string }): Promise<ArtifactDoc> {
+    const now = Date.now();
+    const existing = input.id && this.repo?.getArtifact ? await this.repo.getArtifact(input.id) : null;
+    const doc: ArtifactDoc = {
+      id: existing?.id ?? input.id ?? newId('app'),
+      title: input.title.trim() || existing?.title || '未命名应用',
+      html: input.html,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      version: (existing?.version ?? 0) + 1,
+      pinned: input.pinned ?? existing?.pinned ?? false,
+      sessionId: input.sessionId ?? existing?.sessionId,
+    };
+    if (this.repo?.putArtifact) {
+      await this.repo.putArtifact(doc);
+      const all = await this.repo.listArtifacts!();
+      const maxN = this.state.settings.ui.maxArtifacts;
+      if (all.length > maxN) {
+        const victims = all.filter((x) => !x.pinned).slice(maxN);
+        for (const v of victims) await this.repo.removeArtifact?.(v.id);
+      }
+      this.store.set({ artifacts: await this.repo.listArtifacts!() });
+    } else {
+      const next = [doc, ...this.state.artifacts.filter((a) => a.id !== doc.id)];
+      this.store.set({ artifacts: next });
+    }
+    return doc;
+  }
+
+  async deleteArtifact(id: string): Promise<void> {
+    if (this.repo?.removeArtifact) {
+      await this.repo.removeArtifact(id);
+      this.store.set({ artifacts: await this.repo.listArtifacts!() });
+    } else {
+      this.store.set({ artifacts: this.state.artifacts.filter((a) => a.id !== id) });
+    }
+  }
+
+  async togglePinArtifact(id: string): Promise<void> {
+    const target = this.state.artifacts.find((a) => a.id === id);
+    if (!target) return;
+    await this.saveArtifact({ id: target.id, title: target.title, html: target.html, pinned: !target.pinned, sessionId: target.sessionId });
+  }
+
+  // ------------------------------------------------------------ 工作台面板中心
+
+  openPanelHub(panelId?: string, props?: Record<string, unknown>): void {
+    this.store.set((s) => ({
+      panelHubOpen: true,
+      activePanelId: panelId || s.activePanelId || 'map',
+      panelProps: props ?? null,
+      drawerOpen: false,
+    }));
+  }
+
+  closePanelHub(): void {
+    this.store.set({ panelHubOpen: false });
+  }
+
+  setActivePanel(panelId: string, props?: Record<string, unknown>): void {
+    this.store.set({ activePanelId: panelId, panelProps: props ?? null });
+  }
+
+  // ------------------------------------------------------------ 记住的事
+
+  loadMemory(): string[] {
+    try {
+      const v = JSON.parse(this.kv.get(MEMORY_KEY) ?? '[]') as unknown;
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  saveMemory(items: string[]): void {
+    this.kv.set(MEMORY_KEY, JSON.stringify(items));
+    this.store.set({ memory: items });
+  }
+
+  // ------------------------------------------------------------ 原生事件
+
+  private startEventPolling(): void {
+    const loop = (): void => {
+      void this.pollEvents();
+      this.pollTimer = window.setTimeout(loop, this.state.settings.timeouts.eventPollMs);
+    };
+    loop();
+    const onVisible = (): void => {
+      if (document.visibilityState === 'hidden') {
+        const pending = this.findPendingInteractive(this.activeCrossAppSessionId ?? this.overlayChatSessionId ?? this.state.sessionId);
+        if (pending && this.state.crossAppTask?.mode !== 'interactive') {
+          this.pushInteractiveToOverlay(pending.sessionId, pending.payload, false);
+          return;
+        }
+        // 默认仅在跨 App 操机、手动悬浮球对话、或用户显式开启 bgAutoOverlay 时，切后台才自动弹出悬浮球
+        const runningSid =
+          this.activeCrossAppSessionId ??
+          this.overlayChatSessionId ??
+          (this.state.phonePrefs.bgAutoOverlay
+            ? (this.state.sessionId && this.aborts.has(this.state.sessionId) ? this.state.sessionId : this.aborts.keys().next().value ?? null)
+            : null);
+        if (runningSid && this.aborts.has(runningSid) && this.overlayDismissedSessionId !== runningSid) {
+          this.pushRunningTurnToOverlay(runningSid);
+        }
+        return;
+      }
+      if (document.visibilityState !== 'visible') return;
+      void this.pollEvents(true);
+      void this.checkProactiveCatchUp();
+      if (Date.now() - this.capsRefreshedAt > 10_000) void this.refreshCaps();
+    };
+    const onHostWake = (): void => {
+      // 切后台运行跨应用任务时，原生浮窗/通知栏按钮通过 polaris:host 即时唤醒拉取事件，绝不能受 visibilityState 拦截
+      void this.pollEvents(true);
+    };
+    const onWebNavigate = (ev: Event): void => {
+      const route = (ev as CustomEvent<{ route?: string }>).detail?.route;
+      if (route) this.handleNavigateRoute(route);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    window.addEventListener('polaris:host', onHostWake);
+    window.addEventListener('polaris:navigate', onWebNavigate);
+  }
+
+  private eventCursor(): EventCursor {
+    try {
+      const v = JSON.parse(this.kv.get(EVENT_KEY) ?? 'null') as Partial<EventCursor> | null;
+      if (v && typeof v.epoch === 'string' && typeof v.id === 'number' && Number.isFinite(v.id)) return { epoch: v.epoch, id: v.id };
+    } catch {
+      /* ignore */
+    }
+    return { epoch: '', id: 0 };
+  }
+
+  async pollEvents(force = false): Promise<void> {
+    if (!this.bridge) return;
+    const activeBg =
+      this.aborts.size > 0 ||
+      Boolean(this.activeCrossAppSessionId) ||
+      Boolean(this.overlayChatSessionId) ||
+      this.state.chatroomProactiveRunning;
+    if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible' && !activeBg) return;
+    const last = this.eventCursor();
+    const evs = await this.bridge.events(last).catch(() => [] as HostEvent[]);
+    let newest = last;
+    for (const e of evs) {
+      const epoch = e.epoch ?? last.epoch;
+      if (epoch === last.epoch && e.id <= last.id) continue;
+      this.handleEvent(e);
+      newest = { epoch, id: e.id };
+    }
+    if (newest !== last) this.kv.set(EVENT_KEY, JSON.stringify(newest));
+  }
+
+  stopPolling(): void {
+    if (typeof window !== 'undefined') {
+      window.clearTimeout(this.pollTimer);
+      window.clearTimeout(this.toastTimer);
+      window.clearTimeout(this.reconnectTimer);
+      window.clearTimeout(this.proactiveTimer);
+      if (this.galleryTimer !== undefined) window.clearInterval(this.galleryTimer);
+    } else {
+      clearTimeout(this.proactiveTimer);
+    }
+    for (const t of this.flushTimers.values()) window.clearTimeout(t);
+    this.flushTimers.clear();
+    for (const t of this.novelTimers.values()) window.clearTimeout(t);
+    this.novelTimers.clear();
+  }
+
+  private handleEvent(e: HostEvent): void {
+    if (e.type === 'share') {
+      const d = (e.data ?? {}) as SharePayload;
+      if (d.text?.trim() || d.files?.length) {
+        this.kv.set(INBOX_KEY, JSON.stringify({ epoch: e.epoch ?? this.state.device?.epoch ?? '', payload: d }));
+        this.store.set({ inbox: d, page: 'chat', drawerOpen: false });
+      }
+    } else if (e.type === 'computer-pair') {
+      const d = (e.data ?? {}) as { host?: string; token?: string };
+      if (d.host && d.token) {
+        this.updateSettings({
+          computer: { ...this.state.settings.computer, baseUrl: /^https?:\/\//i.test(d.host) ? d.host : `http://${d.host}`, token: d.token },
+        });
+        this.toast('已从链接填入电脑地址和令牌，点「测试连接」确认', 'info');
+        void this.refreshCaps();
+      }
+    } else if (e.type === 'notice') {
+      const d = (e.data ?? {}) as { text?: string };
+      if (d.text?.trim()) this.store.set({ warning: d.text.trim() });
+    } else if (e.type === 'notification') {
+      const item = (e.data ?? {}) as RawNotificationItem;
+      if (item && (item.title || item.text)) {
+        this.store.set((s) => ({
+          recentNotifications: [item, ...s.recentNotifications.filter((x) => x.id !== item.id)].slice(0, 60),
+        }));
+        const intel = parseNotificationIntel(item);
+        this.emitPetEvent({ kind: 'phone.notification', at: Date.now(), detail: `${item.title || ''} ${item.text || ''}`.trim() });
+        if (intel.payment && this.state.phonePrefs.autoLedgerFromNotif) {
+          void this.recordNotifPaymentToLedger(item).catch(() => {});
+        }
+      }
+    } else if (e.type === 'nfc') {
+      const tag = (e.data ?? {}) as { uid?: string; text?: string; at?: number };
+      if (tag?.uid) {
+        const cleanTag = { uid: String(tag.uid), text: String(tag.text ?? ''), at: Number(tag.at) || Date.now() };
+        this.store.set({ lastNfcTag: cleanTag });
+        void this.handleNfcTagTrigger(cleanTag);
+      }
+    } else if (e.type === 'overlay-tap') {
+      this.toast('Polaris 已从悬浮球唤醒', 'info');
+    } else if (e.type === 'overlay-action') {
+      const d = (e.data ?? {}) as {
+        action?: string;
+        text?: string;
+        callId?: string;
+        answer?: Record<string, unknown>;
+      };
+      const act = String(d.action ?? '');
+      const targetSid =
+        this.activeCrossAppSessionId ??
+        this.overlayChatSessionId ??
+        this.approvalResolves.keys().next().value ??
+        this.aborts.keys().next().value ??
+        this.state.sessionId;
+      if (act === 'pause') {
+        this.pauseCrossApp();
+      } else if (act === 'switch_away') {
+        this.pauseCrossApp('已暂离去干别的，看完点「交回 AI 继续」自动切回续跑。');
+      } else if (act === 'resume') {
+        this.resumeCrossApp();
+      } else if (act === 'new_chat') {
+        this.startOverlayParallelChat();
+      } else if (act === 'stop') {
+        this.stop(targetSid ?? null);
+      } else if (act === 'send') {
+        void this.handleOverlaySend(String(d.text ?? ''));
+      } else if (act === 'sync') {
+        this.pushOverlaySnapshot();
+      } else if (act === 'approve') {
+        this.respondApproval(true, false, targetSid);
+      } else if (act === 'approve_all') {
+        this.respondApproval(true, true, targetSid);
+      } else if (act === 'deny') {
+        this.respondApproval(false, false, targetSid);
+      } else if (act === 'interactive_submit') {
+        const callId = String(d.callId ?? '').trim() || this.findPendingInteractive(targetSid)?.payload.callId || '';
+        const ans = d.answer && typeof d.answer === 'object' ? d.answer : { __skipped: true };
+        if (callId) this.respondInteractive(callId, ans);
+      } else if (act === 'return_app') {
+        const cur = this.state.crossAppTask;
+        if (cur && (cur.mode === 'done' || cur.mode === 'error')) {
+          this.syncCrossAppOverlay(null);
+        }
+      } else if (act === 'dismiss') {
+        if (targetSid) this.overlayDismissedSessionId = targetSid;
+        this.syncCrossAppOverlay(null);
+      }
+    } else if (e.type === 'a11y-user-away') {
+      const d = (e.data ?? {}) as { currentPkg?: string; expectedPkg?: string };
+      if (this.activeCrossAppSessionId && !this.crossAppPaused && this.aborts.has(this.activeCrossAppSessionId)) {
+        if (d.expectedPkg) this.crossAppTargetPkg = d.expectedPkg;
+        const curPkg = d.currentPkg ? `（当前在 ${d.currentPkg}）` : '';
+        this.pauseCrossApp(`检测到你切到其他应用${curPkg}，已自动暂停让路；看完点「交回 AI 继续」切回续跑。`);
+      }
+    } else if (e.type === 'speech-partial') {
+      const d = (e.data ?? {}) as { text?: string };
+      if (typeof d.text === 'string') {
+        this.store.set({ speechPartial: d.text });
+      }
+    } else if (e.type === 'browser-layout') {
+      const d = (e.data ?? {}) as { mode?: string; reserveTopDp?: number };
+      const reserve = Number.isFinite(Number(d.reserveTopDp)) ? Math.max(0, Math.round(Number(d.reserveTopDp))) : 0;
+      this.store.set((s) => ({
+        webBrowser: { ...s.webBrowser, nativeReserveTopDp: reserve },
+      }));
+    } else if (e.type === 'screen-record') {
+      const d = (e.data ?? {}) as Partial<RecorderLiveState> & { event?: string; item?: RecordingItem };
+      this.store.set((s) => ({
+        recorderState: {
+          ...s.recorderState,
+          status: d.status ?? s.recorderState.status,
+          recordingId: d.recordingId,
+          startedAt: d.startedAt,
+          elapsedMs: typeof d.elapsedMs === 'number' ? d.elapsedMs : s.recorderState.elapsedMs,
+          countdownLeft: d.countdownLeft,
+          width: d.width ?? s.recorderState.width,
+          height: d.height ?? s.recorderState.height,
+          fps: d.fps ?? s.recorderState.fps,
+          audioMode: d.audioMode ?? s.recorderState.audioMode,
+          stepCount: d.stepCount ?? s.recorderState.stepCount,
+          showcaseActive: typeof d.showcaseActive === 'boolean' ? d.showcaseActive : s.recorderState.showcaseActive,
+          lastError: d.lastError ?? (d.event === 'error' ? s.recorderState.lastError : ''),
+        },
+        ...(d.item
+          ? {
+              recordings: [d.item, ...s.recordings.filter((x) => x.id !== d.item!.id)],
+            }
+          : {}),
+      }));
+      if (d.event === 'finished' && d.item) {
+        this.toast(`录屏已保存（${d.item.savedToGallery ? '已同步相册 Movies/Polaris' : '已存演播作品库'}）`, 'info');
+      } else if (d.event === 'error' && d.lastError) {
+        this.toast(d.lastError, 'error');
+      }
+    } else if (e.type === 'proactive-tick') {
+      const d = (e.data ?? {}) as { startedKeepAlive?: boolean };
+      void this.triggerProactivePulse({ force: false, trigger: 'alarm' }).finally(() => {
+        if (d.startedKeepAlive && !this.state.phonePrefs.bgKeepAlive && this.aborts.size === 0 && this.supports('bg.keepalive')) {
+          void this.bridge?.native('bg.keepalive', { on: false }).catch(() => {});
+        }
+      });
+    } else if (e.type === 'chatroom-quick-reply') {
+      const d = (e.data ?? {}) as { roomId?: string; text?: string };
+      if (d.roomId && d.text?.trim()) {
+        void this.sendChatRoomMessage(d.text.trim(), d.roomId);
+      }
+    } else if (e.type === 'navigate') {
+      const d = (e.data ?? {}) as { route?: string };
+      if (d.route) this.handleNavigateRoute(d.route);
+    }
+  }
+
+  dismissInbox(): void {
+    this.kv.remove(INBOX_KEY);
+    this.store.set({ inbox: null });
+  }
+
+  private pendingInbox(): SharePayload | null {
+    try {
+      const saved = JSON.parse(this.kv.get(INBOX_KEY) ?? 'null') as { epoch?: string; payload?: SharePayload } | null;
+      const payload = saved?.payload;
+      if (!payload || typeof payload !== 'object') return null;
+      const text = typeof payload.text === 'string' ? payload.text : '';
+      const files = Array.isArray(payload.files) ? payload.files : [];
+      if (saved.epoch && saved.epoch === this.state.device?.epoch) return { ...(text ? { text } : {}), ...(files.length ? { files } : {}) };
+      return text.trim() ? { text } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  clearWarning(): void {
+    this.store.set({ warning: null });
+  }
+
+  async acceptInbox(): Promise<void> {
+    const inbox = this.state.inbox;
+    if (!inbox) return;
+    this.kv.remove(INBOX_KEY);
+    const attaches: Attach[] = [];
+    const errors: string[] = [];
+    for (const f of inbox.files ?? []) {
+      try {
+        const res = await fetch(f.url);
+        const blob = await res.blob();
+        const { attaches: got, errors: errs } = await filesToAttach([new File([blob], f.name, { type: f.mime })], this.state.settings.attachments);
+        attaches.push(...got);
+        errors.push(...errs);
+      } catch {
+        errors.push(`「${f.name}」读取失败`);
+      }
+    }
+    if (errors.length) this.toast(errors.join('；'), 'error');
+    this.store.set({ inbox: null, incoming: { id: ++this.incomingSeq, text: inbox.text ?? '', attaches } });
+  }
+
+  async askInbox(): Promise<void> {
+    const inbox = this.state.inbox;
+    if (!inbox) return;
+    this.kv.remove(INBOX_KEY);
+    const attaches: Attach[] = [];
+    for (const f of inbox.files ?? []) {
+      try {
+        const res = await fetch(f.url);
+        const blob = await res.blob();
+        const { attaches: got } = await filesToAttach([new File([blob], f.name, { type: f.mime })], this.state.settings.attachments);
+        attaches.push(...got);
+      } catch {
+        this.toast(`「${f.name}」读取失败`, 'error');
+      }
+    }
+    this.store.set({ inbox: null });
+    const content = attachmentsToContent(inbox.text?.trim() || '这是什么？帮我看看', attaches);
+    await this.send(content);
+  }
+
+  ackIncoming(): void {
+    this.store.set({ incoming: null });
+  }
+
+  // ------------------------------------------------------------ 数据导入导出
+
+  async exportData(includeKeys: boolean): Promise<string> {
+    if (!this.repo) throw new Error('未就绪');
+    const docs: SessionDoc[] = [];
+    for (const s of await this.repo.list()) {
+      const d = await this.repo.get(s.id);
+      if (d) docs.push(d);
+    }
+    const providers = this.state.settings.providers.map((p) => ({
+      ...p,
+      apiKey: includeKeys ? p.apiKey : '',
+      models: [...p.models],
+      modelConfigs: getProviderModels(p),
+    }));
+    const computer = includeKeys ? this.state.settings.computer : { ...this.state.settings.computer, token: '' };
+    const pluginSecrets = includeKeys ? { ...this.state.settings.pluginSecrets } : {};
+    const galleryDock = includeKeys
+      ? { ...this.state.settings.galleryDock }
+      : { ...this.state.settings.galleryDock, imageApiKey: '', token: '' };
+    const map = includeKeys ? { ...this.state.settings.map } : { ...this.state.settings.map, amapWebKey: '' };
+    const stt = includeKeys ? { ...this.state.settings.stt } : { ...this.state.settings.stt, apiKey: '' };
+    const vision = includeKeys ? { ...this.state.settings.vision } : { ...this.state.settings.vision, apiKey: '' };
+    const webSearch = includeKeys ? { ...this.state.settings.webSearch } : { ...this.state.settings.webSearch, apiKey: '' };
+    const plugins = this.loadPlugins();
+    const artifacts = await this.listArtifacts();
+    // 导出内置插件 KV 数据（记账账单/台账/翻译历史/开场建议/个人空间/互动带学/手机中枢/桌宠/聊天室，敏感密钥脱敏）
+    const builtinKvNamespaces = ['pocket-ledger', 'token-ledger', 'translate', 'starter-suggestions', 'personal-hub', STUDY_NS, PHONE_CTRL_NS, PET_NS, CHATROOM_NS];
+    const pluginKv: Record<string, Record<string, unknown>> = {};
+    for (const ns of builtinKvNamespaces) {
+      const keys = await this.pluginKvKeys(ns).catch(() => [] as string[]);
+      if (!keys.length) continue;
+      const bucket: Record<string, unknown> = {};
+      for (const k of keys) {
+        const val = await this.pluginKvGet(ns, k).catch(() => undefined);
+        if (val === undefined) continue;
+        if (!includeKeys && (k === 'baiduConfig' || k === 'supabaseConfig') && val && typeof val === 'object') {
+          const obj = { ...(val as Record<string, unknown>) };
+          if ('secretKey' in obj) obj.secretKey = '';
+          if ('anonKey' in obj) obj.anonKey = '';
+          if ('encPassword' in obj) obj.encPassword = '';
+          bucket[k] = obj;
+        } else {
+          bucket[k] = val;
+        }
+      }
+      if (Object.keys(bucket).length) pluginKv[ns] = bucket;
+    }
+    return JSON.stringify(
+      {
+        app: 'polaris-phone',
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        settings: { ...this.state.settings, providers, computer, pluginSecrets, galleryDock, map, stt, vision, webSearch },
+        memory: this.state.memory,
+        plugins,
+        artifacts,
+        pluginKv,
+        sessions: docs,
+      },
+      null,
+      1,
+    );
+  }
+
+  async exportSessionMarkdown(id: string): Promise<string> {
+    if (!this.repo) throw new Error('未就绪');
+    const doc = await this.repo.get(id);
+    if (!doc) throw new Error('会话不存在');
+    return sessionToMarkdown(doc);
+  }
+
+  async importData(json: string): Promise<number> {
+    if (!this.repo) throw new Error('未就绪');
+    const data = JSON.parse(json) as {
+      sessions?: SessionDoc[];
+      settings?: Partial<Settings>;
+      memory?: string[];
+      plugins?: unknown[];
+      artifacts?: ArtifactDoc[];
+      pluginKv?: Record<string, Record<string, unknown>>;
+    };
+    if (!Array.isArray(data.sessions)) throw new Error('这不是 Polaris Phone 的备份文件');
+    let n = 0;
+    for (const s of data.sessions) {
+      if (!s || typeof s.id !== 'string' || !Array.isArray(s.messages)) continue;
+      const doc: SessionDoc = {
+        id: s.id,
+        title: String(s.title || '导入的会话'),
+        createdAt: Number(s.createdAt) || Date.now(),
+        updatedAt: Number(s.updatedAt) || Date.now(),
+        messages: s.messages,
+        ...(s.providerId ? { providerId: s.providerId } : {}),
+        ...(s.modelRef ? { modelRef: s.modelRef } : {}),
+        ...(s.pinned ? { pinned: true } : {}),
+        ...(s.compact ? { compact: s.compact } : {}),
+        ...(s.ctxPolicy ? { ctxPolicy: s.ctxPolicy } : {}),
+      };
+      await this.repo.put(doc);
+      n += 1;
+    }
+    if (data.settings) {
+      const cur = this.state.settings;
+      this.updateSettings(normalizeSettings({ ...cur, ...data.settings, computer: cur.computer }), '导入备份');
+    }
+    if (Array.isArray(data.plugins)) {
+      for (const p of data.plugins) this.installPlugin(p);
+    }
+    if (Array.isArray(data.artifacts)) {
+      for (const a of data.artifacts) {
+        if (a && typeof a.title === 'string' && typeof a.html === 'string') {
+          await this.saveArtifact({ id: a.id, title: a.title, html: a.html, pinned: a.pinned });
+        }
+      }
+    }
+    if (data.pluginKv && typeof data.pluginKv === 'object') {
+      for (const [ns, entries] of Object.entries(data.pluginKv)) {
+        if (!entries || typeof entries !== 'object') continue;
+        for (const [k, v] of Object.entries(entries)) {
+          await this.pluginKvSet(ns, k, v).catch(() => undefined);
+        }
+      }
+    }
+    if (Array.isArray(data.memory)) this.saveMemory(data.memory.filter((x): x is string => typeof x === 'string'));
+    await this.syncList();
+    return n;
+  }
+
+  async clearAllSessions(): Promise<void> {
+    if (!this.repo) return;
+    this.stop(null);
+    this.stopNovel(null);
+    await this.repo.clear();
+    this.store.set({ queuedBySession: {}, queuedTexts: [], ctxBySession: {} });
+    await this.selectSession(null);
+    await this.syncList();
+  }
+
+  // ------------------------------------------------------------ 界面状态与原生动作
+
+  setDrawer(open: boolean): void {
+    this.store.set({ drawerOpen: open });
+  }
+
+  openSettings(section: Section): void {
+    this.store.set({ page: 'settings', section, drawerOpen: false, panelHubOpen: false });
+  }
+
+  closeSettings(): void {
+    this.store.set({ page: 'chat' });
+  }
+
+  setSection(section: Section): void {
+    this.store.set({ section });
+  }
+
+  openSessionSettings(tab?: 'model' | 'prompt' | 'exec' | 'queue'): void {
+    this.store.set({
+      sessionSettingsOpen: true,
+      ...(tab ? { sessionSettingsTab: tab } : {}),
+    });
+  }
+
+  closeSessionSettings(): void {
+    this.store.set({ sessionSettingsOpen: false });
+  }
+
+  setContextMeterOpen(open: boolean): void {
+    this.store.set({ contextMeterOpen: open });
+  }
+
+  /** 同步 Android 壳粘性沉浸全屏（网页版静默忽略） */
+  async syncWindowFullscreen(enabled: boolean): Promise<void> {
+    if (!this.bridge || this.bridge.kind !== 'shell') return;
+    if (!this.state.device?.actions?.includes('window.fullscreen')) return;
+    try {
+      await this.bridge.native('window.fullscreen', { enabled });
+    } catch {
+      /* 忽略桌面开发桥/旧壳不支持 */
+    }
+  }
+
+  /** 返回给 AI 的 App 运行时全景状态快照（不含任何明文密钥） */
+  getAppStateSnapshot(): Record<string, unknown> {
+    const s = this.state;
+    const sid = s.sessionId;
+    return {
+      page: s.page,
+      section: s.section,
+      drawerOpen: s.drawerOpen,
+      panelHubOpen: s.panelHubOpen,
+      activePanelId: s.activePanelId,
+      sessionSettingsOpen: s.sessionSettingsOpen,
+      sessionSettingsTab: s.sessionSettingsTab,
+      contextMeterOpen: s.contextMeterOpen,
+      sessionId: sid,
+      sessionsCount: s.sessions.length,
+      recentSessions: s.sessions.slice(0, 12).map((x) => ({
+        id: x.id,
+        title: x.title,
+        pinned: !!x.pinned,
+        count: x.count,
+        streaming: !!s.turns[x.id],
+      })),
+      currentCtx: sid ? s.ctxBySession[sid] ?? null : null,
+      appearance: s.settings.appearance,
+      uiChrome: s.settings.ui.chrome,
+      orbsEnabled: s.settings.ui.orbs.enabled,
+      visiblePanels: s.settings.ui.visiblePanels,
+      hasCustomCss: !!s.settings.ui.customCss.trim(),
+      customSlashCommands: s.settings.ui.customSlashCommands.map((c) => c.cmd),
+      autonomyMode: s.settings.autonomyMode,
+      longRun: s.settings.longRun,
+      studyActive: s.studyActive,
+      studyTopic: s.studyState?.topic ?? '',
+      pluginsCount: s.plugins.length,
+      artifactsCount: s.artifacts.length,
+      capStatus: Object.fromEntries(Object.entries(s.capStatus).map(([k, v]) => [k, { available: v.available, detail: v.detail }])),
+    };
+  }
+
+  /** 全量 App 热控动作路由器（供 AI `app_act` 工具与自定义斜杠命令统一调用） */
+  async runAppAction(action: string, params: Record<string, unknown> = {}): Promise<unknown> {
+    const s = this.state.settings;
+    const strP = (k: string, d = ''): string => (typeof params[k] === 'string' ? (params[k] as string).trim() : d);
+
+    // 1. 界面风格与视觉热调
+    if (action === 'ui.preset') {
+      const p = strP('preset', 'minimal') as UiChromePreset;
+      if (!['minimal', 'standard', 'full'].includes(p)) throw new Error(`无效预设：${p}（可选 minimal / standard / full）`);
+      const cfg = chromeForPreset(p);
+      this.updateSettings(
+        {
+          ui: {
+            ...s.ui,
+            chrome: cfg.chrome,
+            orbs: { ...s.ui.orbs, enabled: cfg.orbsEnabled },
+            visiblePanels: cfg.visiblePanels,
+          },
+        },
+        `AI 切换界面风格预设：${p}`,
+      );
+      return { ok: true, preset: p, orbsEnabled: cfg.orbsEnabled, visiblePanels: cfg.visiblePanels };
+    }
+    if (action === 'ui.set_chrome') {
+      const nextChrome = { ...s.ui.chrome };
+      const boolKeys = ['showEmptyCards', 'showResumePill', 'showTopbarModel', 'showTopbarBadge', 'compactMessages', 'reduceMotion', 'showContextRing', 'fullscreen'] as const;
+      for (const k of boolKeys) {
+        if (typeof params[k] === 'boolean') nextChrome[k] = params[k] as boolean;
+      }
+      if (params.density === 'compact' || params.density === 'comfortable') nextChrome.density = params.density;
+      const nextOrbs = typeof params.showOrbs === 'boolean' ? { ...s.ui.orbs, enabled: params.showOrbs } : s.ui.orbs;
+      this.updateSettings({ ui: { ...s.ui, chrome: nextChrome, orbs: nextOrbs } }, 'AI 调整界面元素显隐');
+      if (typeof params.fullscreen === 'boolean') void this.syncWindowFullscreen(params.fullscreen);
+      return { ok: true, chrome: nextChrome, orbsEnabled: nextOrbs.enabled };
+    }
+    if (action === 'ui.set_theme') {
+      const ap = { ...s.appearance };
+      if (['aurora', 'obsidian', 'sand', 'forest'].includes(strP('theme'))) ap.theme = strP('theme') as Settings['appearance']['theme'];
+      if (['system', 'light', 'dark'].includes(strP('scheme'))) ap.scheme = strP('scheme') as Settings['appearance']['scheme'];
+      if (['sm', 'md', 'lg'].includes(strP('fontSize'))) ap.fontSize = strP('fontSize') as Settings['appearance']['fontSize'];
+      if (typeof params.bubbleGlass === 'boolean') ap.bubbleGlass = params.bubbleGlass;
+      this.updateSettings({ appearance: ap }, 'AI 调整主题与外观');
+      return { ok: true, appearance: ap };
+    }
+    if (action === 'ui.set_css') {
+      const rawCss = typeof params.css === 'string' ? params.css : '';
+      const nextCss = params.append === true && s.ui.customCss ? `${s.ui.customCss}\n${rawCss}` : rawCss;
+      this.updateSettings({ ui: { ...s.ui, customCss: nextCss.slice(0, 16_384) } }, rawCss ? 'AI 热注入自定义样式 CSS' : 'AI 清空自定义样式 CSS');
+      return { ok: true, length: nextCss.length };
+    }
+    if (action === 'ui.set_panels') {
+      let list = [...s.ui.visiblePanels];
+      if (params.reset === true) list = [...DEFAULT_VISIBLE_PANELS];
+      else if (Array.isArray(params.panels)) list = params.panels.map(String).filter(Boolean);
+      if (typeof params.add === 'string' && params.add.trim() && !list.includes(params.add.trim())) list.push(params.add.trim());
+      if (typeof params.remove === 'string' && params.remove.trim()) list = list.filter((x) => x !== params.remove);
+      this.updateSettings({ ui: { ...s.ui, visiblePanels: list } }, 'AI 调整工作台可见面板');
+      return { ok: true, visiblePanels: list };
+    }
+    if (action === 'ui.toast') {
+      const text = strP('text');
+      if (text) this.toast(text, params.kind === 'error' ? 'error' : 'info');
+      return { ok: true };
+    }
+
+    // 2. 页面与弹层导航
+    if (action === 'nav.page') {
+      if (strP('page') === 'settings') {
+        const sec = (['models', 'capabilities', 'plugins', 'computer', 'general', 'data', 'about'].includes(strP('section')) ? strP('section') : this.state.section) as Section;
+        this.openSettings(sec);
+      } else {
+        this.closeSettings();
+      }
+      return { ok: true, page: this.state.page, section: this.state.section };
+    }
+    if (action === 'nav.settings') {
+      const sec = (['models', 'capabilities', 'plugins', 'computer', 'general', 'data', 'about'].includes(strP('section')) ? strP('section') : 'general') as Section;
+      this.openSettings(sec);
+      return { ok: true, section: sec };
+    }
+    if (action === 'nav.drawer') {
+      this.setDrawer(params.open !== false);
+      return { ok: true, drawerOpen: this.state.drawerOpen };
+    }
+    if (action === 'nav.panel_open') {
+      const panelId = strP('panelId', 'map');
+      const props = params.props && typeof params.props === 'object' ? (params.props as Record<string, unknown>) : undefined;
+      if (strP('mode') === 'dock') {
+        this.updateSettings({
+          ui: { ...s.ui, dockPanelId: panelId },
+          galleryDock: { ...s.galleryDock, position: s.galleryDock.position === 'hidden' ? 'top' : s.galleryDock.position, collapsed: false },
+        });
+      } else {
+        this.openPanelHub(panelId, props);
+      }
+      return { ok: true, panelId };
+    }
+    if (action === 'nav.panel_close') {
+      this.closePanelHub();
+      return { ok: true };
+    }
+    if (action === 'nav.session_settings') {
+      if (params.open === false) this.closeSessionSettings();
+      else {
+        const tab = ['model', 'prompt', 'exec', 'queue'].includes(strP('tab')) ? (strP('tab') as AppState['sessionSettingsTab']) : undefined;
+        this.openSessionSettings(tab);
+      }
+      return { ok: true, open: this.state.sessionSettingsOpen, tab: this.state.sessionSettingsTab };
+    }
+    if (action === 'nav.context_meter') {
+      this.setContextMeterOpen(params.open !== false);
+      return { ok: true, open: this.state.contextMeterOpen };
+    }
+
+    // 3. 会话与上下文全生命周期
+    const targetSid = strP('sessionId') || this.state.sessionId || '';
+    if (action === 'session.list') {
+      return this.state.sessions.map((x) => ({ id: x.id, title: x.title, pinned: !!x.pinned, count: x.count, updatedAt: x.updatedAt }));
+    }
+    if (action === 'session.new') {
+      this.newSession();
+      return { ok: true };
+    }
+    if (action === 'session.select') {
+      if (!targetSid) throw new Error('session.select 需要 sessionId');
+      await this.selectSession(targetSid);
+      return { ok: true, sessionId: this.state.sessionId };
+    }
+    if (action === 'session.rename') {
+      const title = strP('title');
+      if (!targetSid || !title) throw new Error('session.rename 需要 sessionId 与 title');
+      await this.renameSession(targetSid, title);
+      return { ok: true, title };
+    }
+    if (action === 'session.pin') {
+      if (!targetSid) throw new Error('当前没有活动会话');
+      const cur = this.state.sessions.find((x) => x.id === targetSid);
+      if (params.pinned === undefined || cur?.pinned !== params.pinned) await this.togglePinSession(targetSid);
+      return { ok: true, sessionId: targetSid };
+    }
+    if (action === 'session.fork') {
+      if (!targetSid) throw new Error('当前没有活动会话');
+      const upTo = strP('upToMsgId') || this.state.messages[this.state.messages.length - 1]?.id || '';
+      if (!upTo) throw new Error('当前会话尚无消息可分叉');
+      const forked = await this.forkSession(targetSid, upTo);
+      return { ok: true, sessionId: forked };
+    }
+    if (action === 'session.delete') {
+      if (!targetSid) throw new Error('session.delete 需要 sessionId');
+      await this.deleteSession(targetSid);
+      return { ok: true, deleted: targetSid };
+    }
+    if (action === 'session.unlock_model') {
+      if (!targetSid) throw new Error('当前没有活动会话');
+      await this.lockSessionModel(targetSid, null);
+      return { ok: true };
+    }
+    if (action === 'session.compact') {
+      if (!targetSid) throw new Error('当前没有活动会话');
+      return await this.compactSession(targetSid);
+    }
+    if (action === 'session.compact_images') {
+      if (!targetSid) throw new Error('当前没有活动会话');
+      const keepRecent = typeof params.keepRecent === 'number' ? params.keepRecent : 1;
+      const n = await this.compactSessionImages(targetSid, keepRecent);
+      return { ok: true, stripped: n };
+    }
+    if (action === 'session.set_ctx_policy') {
+      if (!targetSid) throw new Error('当前没有活动会话');
+      await this.setSessionCtxPolicy(targetSid, params as Partial<Settings['ctxPolicy']>);
+      return { ok: true };
+    }
+    if (action === 'session.export_markdown') {
+      if (!targetSid) throw new Error('当前没有活动会话');
+      const ok = await this.exportSessionMarkdown(targetSid);
+      return { ok };
+    }
+    if (action === 'session.clear_queue') {
+      if (targetSid) this.clearQueue(targetSid);
+      return { ok: true };
+    }
+    if (action === 'session.stop') {
+      if (targetSid) this.stop(targetSid);
+      return { ok: true };
+    }
+
+    // 4. 自定义 `/` 斜杠命令热增删
+    if (action === 'slash.list') return s.ui.customSlashCommands;
+    if (action === 'slash.upsert') {
+      const rawCmd = strP('cmd');
+      const value = strP('value');
+      if (!rawCmd || !value) throw new Error('slash.upsert 需要 cmd 与 value');
+      const cmd = rawCmd.startsWith('/') ? rawCmd : `/${rawCmd}`;
+      const item: CustomSlashCommand = {
+        cmd,
+        title: strP('title', cmd),
+        desc: strP('desc'),
+        kind: params.kind === 'panel' || params.kind === 'app_act' ? params.kind : 'prompt',
+        value,
+        ...(params.params && typeof params.params === 'object' ? { params: params.params as Record<string, unknown> } : {}),
+      };
+      const next = [...s.ui.customSlashCommands.filter((x) => x.cmd !== cmd), item];
+      this.updateSettings({ ui: { ...s.ui, customSlashCommands: next } }, `AI 更新自定义斜杠命令 ${cmd}`);
+      return { ok: true, command: item };
+    }
+    if (action === 'slash.remove') {
+      const rawCmd = strP('cmd');
+      const cmd = rawCmd.startsWith('/') ? rawCmd : `/${rawCmd}`;
+      const next = s.ui.customSlashCommands.filter((x) => x.cmd !== cmd);
+      this.updateSettings({ ui: { ...s.ui, customSlashCommands: next } }, `AI 移除自定义斜杠命令 ${cmd}`);
+      return { ok: true, removed: s.ui.customSlashCommands.length - next.length };
+    }
+
+    // 5. 插件单文件热改 / KV 读写 / 应用管理
+    if (action === 'plugin.read_file') {
+      const pid = strP('pluginId');
+      const file = strP('file', 'index.html');
+      if (!pid) throw new Error('plugin.read_file 需要 pluginId');
+      const files = await this.getPluginFiles(pid);
+      return { ok: true, pluginId: pid, file, content: files[file] ?? null, files: Object.keys(files) };
+    }
+    if (action === 'plugin.patch_file') {
+      const pid = strP('pluginId');
+      const file = strP('file', 'index.html');
+      const content = typeof params.content === 'string' ? params.content : '';
+      if (!pid || !content) throw new Error('plugin.patch_file 需要 pluginId 与 content');
+      await this.updatePluginFile(pid, file, content);
+      return { ok: true, pluginId: pid, file, bytes: content.length };
+    }
+    if (action === 'plugin.kv_get') {
+      return { value: await this.pluginKvGet(strP('pluginId'), strP('key')) };
+    }
+    if (action === 'plugin.kv_set') {
+      await this.pluginKvSet(strP('pluginId'), strP('key'), params.value);
+      return { ok: true };
+    }
+    if (action === 'plugin.kv_keys') {
+      return { keys: await this.pluginKvKeys(strP('pluginId')) };
+    }
+    if (action === 'plugin.kv_clear') {
+      await this.pluginKvClear(strP('pluginId'));
+      return { ok: true };
+    }
+    if (action === 'plugin.export_bundle') {
+      return { ok: true, bundle: await this.exportPluginBundle(strP('pluginId')) };
+    }
+    if (action === 'artifact.pin') {
+      await this.togglePinArtifact(strP('appId'));
+      return { ok: true };
+    }
+    if (action === 'artifact.delete') {
+      await this.deleteArtifact(strP('appId'));
+      return { ok: true };
+    }
+    if (action === 'artifact.upgrade_to_plugin') {
+      return await this.upgradeArtifactToPlugin(strP('appId'));
+    }
+
+    // 6. 学习 / 小说 / 画廊 / 模型 / 能力 / 备份
+    if (action === 'study.toggle_mode') {
+      this.toggleStudyMode(typeof params.on === 'boolean' ? params.on : undefined);
+      return { ok: true, active: this.state.studyActive };
+    }
+    if (action === 'study.start') {
+      await this.startStudySession(strP('topic') || undefined, (strP('style') || undefined) as StudyStyle | undefined);
+      return { ok: true };
+    }
+    if (action === 'novel.stop') {
+      for (const id of targetSid ? [targetSid] : Object.keys(this.state.novelBySession)) this.stopNovel(id);
+      return { ok: true };
+    }
+    if (action === 'gallery.remove_item') {
+      await this.galleryRemoveItem(strP('id'));
+      return { ok: true };
+    }
+    if (action === 'gallery.remove_persona') {
+      await this.galleryRemovePersona(strP('id'));
+      return { ok: true };
+    }
+    if (action === 'model.test') {
+      const p = s.providers.find((x) => x.id === (strP('providerId') || s.activeProvider));
+      if (!p) throw new Error('找不到目标供应商');
+      const mid = strP('modelId') || p.activeModel || p.model;
+      return await this.testProvider({ ...p, activeModel: mid, model: mid });
+    }
+    if (action === 'model.probe') {
+      const p = s.providers.find((x) => x.id === (strP('providerId') || s.activeProvider));
+      if (!p) throw new Error('找不到目标供应商');
+      const mid = strP('modelId') || p.activeModel || p.model;
+      const mCfg = getProviderModels(p).find((m) => m.id === mid) ?? getProviderModels(p)[0];
+      if (!mCfg) throw new Error('找不到目标模型配置');
+      return await this.probeModelCapabilities(p, mCfg);
+    }
+    if (action === 'model.remove') {
+      const pid = strP('providerId');
+      const mid = strP('modelId');
+      const p = s.providers.find((x) => x.id === pid);
+      if (!p || !mid) throw new Error('model.remove 需要 providerId 与 modelId');
+      const nextList = getProviderModels(p).filter((m) => m.id !== mid);
+      if (!nextList.length) throw new Error('不能删空供应商下的最后一个模型');
+      const nextActive = p.activeModel === mid ? nextList[0].id : p.activeModel;
+      this.updateSettings(
+        {
+          providers: s.providers.map((x) =>
+            x.id === pid ? { ...x, modelConfigs: nextList, models: nextList.map((m) => m.id), activeModel: nextActive, model: nextActive } : x,
+          ),
+        },
+        `AI 删除模型 ${mid}`,
+      );
+      return { ok: true, remaining: nextList.length };
+    }
+    if (action === 'caps.refresh') {
+      await this.refreshCaps();
+      return { ok: true, count: Object.keys(this.state.capStatus).length };
+    }
+    if (action === 'caps.status') {
+      return this.state.capStatus;
+    }
+    if (action === 'backup.export') {
+      const json = await this.exportData(false);
+      return { ok: true, bytes: json.length, preview: json.slice(0, 300) };
+    }
+
+    throw new Error(`未知 App 动作：${action}`);
+  }
+
+  toast(text: string, kind: 'info' | 'error' = 'info'): void {
+    window.clearTimeout(this.toastTimer);
+    const id = Date.now();
+    this.store.set({ toast: { id, kind, text } });
+    this.toastTimer = window.setTimeout(() => {
+      if (this.state.toast?.id === id) this.store.set({ toast: null });
+    }, kind === 'error' ? 4200 : 2400);
+  }
+
+  clearToast(): void {
+    window.clearTimeout(this.toastTimer);
+    if (this.state.toast) this.store.set({ toast: null });
+  }
+
+  errorText(e: unknown): string {
+    if (e instanceof ModelError) return e.message;
+    return describeError(e);
+  }
+
+  private webRecorder: { rec: MediaRecorder; chunks: Blob[]; stream: MediaStream } | null = null;
+
+  /** 是否应走「录音 + OpenAI 兼容 STT 转写」主链路（显式选 api 或 auto 且配了 STT 接口） */
+  usesApiStt(): boolean {
+    const stt = this.state.settings.stt;
+    if (stt.mode === 'system') return false;
+    if (stt.mode === 'api') return true;
+    return !!stt.baseUrl.trim();
+  }
+
+  /** 开始录音（优先 Android 原生 MediaRecorder，其次浏览器 MediaRecorder，零系统语音引擎依赖）。 */
+  async startVoiceRecord(): Promise<void> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    if (this.state.settings.stt.mode === 'api' && !this.state.settings.stt.baseUrl.trim()) {
+      throw new Error('已选择「仅 STT 接口」但尚未填写 STT 接口地址，请先在「设置 → 通用 → 语音输入(STT)」选择预设并填 Key');
+    }
+    if (this.supports('audio.record.start')) {
+      try {
+        await this.bridge.native('audio.record.start');
+        return;
+      } catch (e) {
+        if (e instanceof BridgeError && e.code === 'permission') {
+          const p = await this.bridge.native<{ granted?: boolean }>('permission.request', { permission: 'microphone' });
+          if (!p?.granted) throw new Error('没有授予麦克风权限');
+          await this.bridge.native('audio.record.start');
+          return;
+        }
+        throw e;
+      }
+    }
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: Blob[] = [];
+      const rec = new MediaRecorder(stream);
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      rec.start();
+      this.webRecorder = { rec, chunks, stream };
+      return;
+    }
+    throw new Error('当前浏览器环境不允许录音（局域网 HTTP 需在 Android App 内或 HTTPS 下使用麦克风）');
+  }
+
+  /** 结束录音并调用配置的 STT 接口转成中文文字。 */
+  async stopVoiceRecordAndTranscribe(): Promise<string> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    const stt = this.state.settings.stt;
+    let audio: { bytes: Uint8Array; filename: string; mime: string };
+
+    if (this.webRecorder) {
+      const { rec, chunks, stream } = this.webRecorder;
+      this.webRecorder = null;
+      await new Promise<void>((resolve) => {
+        rec.onstop = () => resolve();
+        try { rec.stop(); } catch { resolve(); }
+      });
+      stream.getTracks().forEach((t) => t.stop());
+      const mime = rec.mimeType || 'audio/webm';
+      const blob = new Blob(chunks, { type: mime });
+      const buf = new Uint8Array(await blob.arrayBuffer());
+      const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+      audio = { bytes: buf, filename: `voice.${ext}`, mime };
+    } else if (this.supports('audio.record.stop')) {
+      const r = await this.bridge.native<{ base64?: string; mime?: string; filename?: string }>('audio.record.stop');
+      if (!r?.base64) throw new Error('没有获取到录音数据');
+      audio = {
+        bytes: base64ToBytes(r.base64),
+        filename: r.filename || 'voice.m4a',
+        mime: r.mime || 'audio/mp4',
+      };
+    } else {
+      throw new Error('没有进行中的录音');
+    }
+
+    const reqTimeoutMs = this.state.settings.requestTimeoutSec > 0 ? this.state.settings.requestTimeoutSec * 1000 : 0;
+    return transcribeAudio(stt, (req) => this.bridge!.relay(req), audio, { timeoutMs: reqTimeoutMs });
+  }
+
+  /** 取消当前录音并清理临时文件。 */
+  async cancelVoiceRecord(): Promise<void> {
+    if (this.webRecorder) {
+      const { rec, stream } = this.webRecorder;
+      this.webRecorder = null;
+      try { rec.stop(); } catch { /* ignore */ }
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    if (this.bridge && this.supports('audio.record.cancel')) {
+      await this.bridge.native('audio.record.cancel').catch(() => undefined);
+    }
+  }
+
+  async listen(): Promise<string> {
+    if (!this.bridge) return '';
+    this.store.set({ speechPartial: '' });
+    try {
+      return (await this.bridge.native<{ text?: string }>('listen'))?.text ?? '';
+    } catch (e) {
+      if (e instanceof BridgeError && e.code === 'permission' && this.bridge.kind === 'shell') {
+        const p = await this.bridge.native<{ granted?: boolean }>('permission.request', { permission: 'microphone' });
+        if (!p?.granted) throw new Error('没有授予麦克风权限');
+        return (await this.bridge.native<{ text?: string }>('listen'))?.text ?? '';
+      }
+      const raw = this.errorText(e);
+      if (/小米系统语音引擎|mibrain/i.test(raw)) {
+        throw new Error(raw);
+      }
+      if (/没有.*语音识别服务|不支持|unsupported|引擎报错/i.test(raw)) {
+        throw new Error(`${raw}。建议在「设置 → 通用 → 语音输入(STT)」一键配置免费 SenseVoice（走本应用自带录音，不依赖系统引擎），或直接使用输入法自带语音键`);
+      }
+      throw e;
+    } finally {
+      this.store.set({ speechPartial: '' });
+    }
+  }
+
+  async stopSystemListen(): Promise<void> {
+    if (this.bridge && this.supports('speech.stop')) {
+      await this.bridge.native('speech.stop').catch(() => undefined);
+    }
+  }
+
+  async cancelSystemListen(): Promise<void> {
+    this.store.set({ speechPartial: '' });
+    if (this.bridge && this.supports('speech.cancel')) {
+      await this.bridge.native('speech.cancel').catch(() => undefined);
+    }
+  }
+
+  async getSpeechInfo(): Promise<SpeechEngineInfo | null> {
+    if (!this.bridge || !this.supports('speech.info')) return null;
+    try {
+      return await this.bridge.native<SpeechEngineInfo>('speech.info');
+    } catch {
+      return null;
+    }
+  }
+
+  async openSpeechEngineSettings(target: 'engine_app' | 'voice_input' | 'app_settings' = 'engine_app'): Promise<void> {
+    if (!this.bridge || !this.supports('speech.open_engine_settings')) return;
+    await this.bridge.native('speech.open_engine_settings', { target }).catch(() => undefined);
+  }
+
+  async speak(text: string): Promise<void> {
+    if (!this.bridge) return;
+    await this.bridge.native('speak', { text });
+  }
+
+  supports(action: string): boolean {
+    return !!this.state.device?.actions?.includes(action);
+  }
+
+  async takePhoto(): Promise<Attach> {
+    if (!this.bridge) throw new Error('未就绪');
+    const shot = await this.bridge.native<{ url: string; name: string; mime: string }>('photo.take');
+    const res = await fetch(shot.url);
+    if (!res.ok) throw new Error('照片读取失败');
+    const { attaches, errors } = await filesToAttach([new File([await res.blob()], shot.name, { type: shot.mime })], this.state.settings.attachments);
+    if (!attaches.length) throw new Error(errors[0] ?? '照片处理失败');
+    if (errors.length) this.toast(errors.join('；'), 'error');
+    return attaches[0];
+  }
+
+  async saveTextFile(name: string, mime: string, text: string): Promise<boolean> {
+    if (!this.bridge || !this.supports('data.save')) return false;
+    await this.bridge.native('data.save', { name, mime, text });
+    return true;
+  }
+
+  /** 保存任意二进制文件（Excel .xlsx / 视频 / 音频 / 图片 / PDF / ZIP 等）：Android 走 SAF data.save(base64)，网页走 Blob 下载 */
+  async saveBinaryFile(name: string, mime: string, base64OrText: { base64?: string; text?: string }): Promise<boolean> {
+    const safeName = (name || 'file.bin').replace(/[\\/:*?"<>|]+/g, '_');
+    const safeMime = mime || 'application/octet-stream';
+    if (this.bridge && this.supports('data.save')) {
+      try {
+        await this.bridge.native('data.save', {
+          name: safeName,
+          mime: safeMime,
+          ...(base64OrText.base64 ? { base64: base64OrText.base64 } : { text: base64OrText.text ?? '' }),
+        });
+        return true;
+      } catch (e) {
+        if (e instanceof BridgeError && e.code === 'cancelled') return false;
+        throw e;
+      }
+    }
+    if (typeof document !== 'undefined') {
+      const blob = base64OrText.base64
+        ? new Blob([mediaBase64ToBytes(base64OrText.base64).buffer as ArrayBuffer], { type: safeMime })
+        : new Blob([base64OrText.text ?? ''], { type: safeMime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = safeName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      return true;
+    }
+    return false;
+  }
+
+  /** 在内置悬浮轻浏览器窗口打开视频或文档链接（支持边聊边看） */
+  openMediaInFloatingBrowser(url: string, title?: string): void {
+    const clean = url.trim();
+    if (!clean) return;
+    if (this.bridge && this.supports('browser.open')) {
+      void this.bridge.native('browser.open', { url: clean, title: title || '', mode: 'floating', forceMode: true }).catch(() => {});
+      return;
+    }
+    const target = normalizeBrowserTarget({ url: clean, ...(title ? { title } : {}) });
+    this.openWebBrowserTarget(target, 'floating', true);
+  }
+
+  // ------------------------------------------------------------ v2.0 宿主能力总线（供插件面板与微应用调用）
+
+  async pluginKvClear(pluginId: string): Promise<void> {
+    const keys = await this.pluginKvKeys(pluginId);
+    for (const k of keys) await this.pluginKvDel(pluginId, k);
+  }
+
+  /** 插件轻量结构化集合存储（支持 list / get / insert / update / remove / query，按插件 ID 严格隔离） */
+  async pluginCollectionOp(
+    pluginId: string,
+    col: string,
+    op: string,
+    payload: { id?: string; doc?: Record<string, unknown>; patch?: Record<string, unknown>; filter?: Record<string, unknown> } = {},
+  ): Promise<unknown> {
+    const safeCol = String(col || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'default';
+    const kvKey = `__col:${safeCol}`;
+    const raw = await this.pluginKvGet(pluginId, kvKey);
+    const list: Array<Record<string, unknown>> = Array.isArray(raw) ? (raw as Array<Record<string, unknown>>) : [];
+
+    if (op === 'list') return list;
+    if (op === 'get') return list.find((x) => String(x.id) === String(payload.id ?? '')) ?? null;
+    if (op === 'query') {
+      const f = payload.filter ?? {};
+      const entries = Object.entries(f);
+      if (!entries.length) return list;
+      return list.filter((row) =>
+        entries.every(([k, v]) => {
+          const cur = row[k];
+          if (typeof v === 'string' && typeof cur === 'string') return cur.toLowerCase().includes(v.toLowerCase());
+          return cur === v;
+        }),
+      );
+    }
+    if (op === 'insert') {
+      const doc = { ...(payload.doc ?? {}), id: String(payload.doc?.id || newId('row')), _at: Date.now() };
+      const next = [...list, doc].slice(-500);
+      await this.pluginKvSet(pluginId, kvKey, next);
+      return doc;
+    }
+    if (op === 'update') {
+      const targetId = String(payload.id ?? '');
+      let updated: Record<string, unknown> | null = null;
+      const next = list.map((row) => {
+        if (String(row.id) !== targetId) return row;
+        updated = { ...row, ...(payload.patch ?? {}), id: row.id, _updatedAt: Date.now() };
+        return updated;
+      });
+      if (!updated) return null;
+      await this.pluginKvSet(pluginId, kvKey, next);
+      return updated;
+    }
+    if (op === 'remove') {
+      const targetId = String(payload.id ?? '');
+      const next = list.filter((row) => String(row.id) !== targetId);
+      await this.pluginKvSet(pluginId, kvKey, next);
+      return { removed: list.length - next.length };
+    }
+    throw new Error(`未知集合操作：${op}`);
+  }
+
+  /** 插件内部借用宿主已配置的大模型做推理（Key 永不离开宿主） */
+  async pluginAiComplete(req: {
+    prompt?: string;
+    messages?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+    system?: string;
+    maxTokens?: number;
+  }): Promise<{ text: string; model: string }> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    const resolved = resolveActiveModel(this.state.settings);
+    if (!resolved) throw new Error('尚未配置对话模型');
+    const wire: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+    if (req.system?.trim()) wire.push({ role: 'system', content: req.system.trim() });
+    if (Array.isArray(req.messages) && req.messages.length) {
+      for (const m of req.messages) {
+        if ((m.role === 'system' || m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
+          wire.push({ role: m.role, content: m.content });
+        }
+      }
+    } else if (req.prompt?.trim()) {
+      wire.push({ role: 'user', content: req.prompt.trim() });
+    }
+    if (!wire.length) throw new Error('缺少 prompt 或 messages');
+    const cfg = toModelConfig(resolved.provider, resolved.model, 'off');
+    const r = await chatFor(resolved.provider, resolved.model)(
+      { ...cfg, ...(req.maxTokens ? { maxTokens: Math.min(8192, Math.max(64, req.maxTokens)) } : {}) },
+      (rq) => this.bridge!.relay(rq),
+      wire,
+      { timeoutMs: 60_000 },
+    );
+    return { text: r.text, model: resolved.model.id };
+  }
+
+  /** 插件调用手机原生能力（统一受控出口） */
+  async pluginDeviceOp(op: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    if (op === 'info') return await this.bridge.device();
+    if (op === 'location') {
+      const cap = this.state.caps.find((c) => c.id === 'location');
+      const tool = cap?.tools.find((t) => t.name === 'location_get');
+      if (!tool) throw new Error('定位能力不可用');
+      return await tool.run({});
+    }
+    if (op === 'clipboard.read') return await this.bridge.native<{ text?: string }>('clipboard.read');
+    if (op === 'clipboard.write') {
+      const text = String(args.text ?? '');
+      if (!text) throw new Error('缺少文本');
+      await this.bridge.native('clipboard.write', { text });
+      return { ok: true };
+    }
+    if (op === 'notify') {
+      const cap = this.state.caps.find((c) => c.id === 'notify');
+      const tool = cap?.tools.find((t) => t.name === 'notify');
+      if (!tool) throw new Error('通知能力不可用');
+      return await tool.run({ title: String(args.title || 'Polaris'), text: String(args.text || '') });
+    }
+    if (op === 'vibrate') {
+      await this.bridge.native('vibrate', { ms: Math.min(2000, Math.max(50, Number(args.ms) || 200)) });
+      return { ok: true };
+    }
+    if (op === 'speak') {
+      const text = String(args.text ?? '').trim();
+      if (!text) throw new Error('缺少朗读文本');
+      await this.bridge.native('speak', { text });
+      return { ok: true };
+    }
+    if (op === 'openUrl') {
+      const url = String(args.url ?? '').trim();
+      if (!/^(https?|mailto|tel):/i.test(url)) throw new Error('仅支持 http/https/mailto/tel 链接');
+      await this.bridge.native('open.url', { url });
+      return { ok: true };
+    }
+    if (op === 'saveFile') {
+      const name = String(args.name || 'export.txt').replace(/[\\/:*?"<>|]/g, '_');
+      const mime = String(args.mime || 'text/plain');
+      const text = String(args.text ?? '');
+      const saved = await this.saveTextFile(name, mime, text);
+      if (!saved && typeof document !== 'undefined') {
+        const blob = new Blob([text], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      }
+      return { ok: true, name };
+    }
+    throw new Error(`不支持的设备动作：${op}`);
+  }
+
+  /** 将应用架中的 HTML 小应用一键升级为持久化热部署插件（自动进入工作台独立标签） */
+  async upgradeArtifactToPlugin(appId: string): Promise<{ ok: boolean; pluginId?: string; error?: string }> {
+    const art = this.state.artifacts.find((a) => a.id === appId);
+    if (!art) return { ok: false, error: '找不到该应用' };
+    const slug = `app_${art.id.replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 18) || 'custom'}`;
+    const res = await this.deployPlugin(
+      {
+        id: slug,
+        name: art.title.slice(0, 20),
+        version: `${art.version}.0.0`,
+        description: `由 HTML 应用「${art.title}」升级为独立插件`,
+        permissions: ['ai', 'media', 'net', 'host'],
+        tools: [],
+      },
+      { 'index.html': art.html },
+    );
+    if (!res.ok || !res.manifest) return { ok: false, error: res.error || '升级失败' };
+    this.toast(`已升级为独立插件「${res.manifest.name}」`, 'info');
+    return { ok: true, pluginId: res.manifest.id };
+  }
+
+  /** 导出单个完整插件包（manifest + 静态文件 JSON，可直接分享/导入） */
+  async exportPluginBundle(pluginId: string): Promise<string> {
+    const manifest = this.state.plugins.find((p) => p.id === pluginId);
+    if (!manifest) throw new Error(`找不到插件 ${pluginId}`);
+    const files = await this.getPluginFiles(pluginId);
+    return JSON.stringify(
+      {
+        format: 'polaris-phone-plugin-bundle',
+        version: 2,
+        manifest,
+        ...(Object.keys(files).length ? { files } : {}),
+      },
+      null,
+      2,
+    );
+  }
+
+  /** 导入单个完整插件包（自动兼容纯 manifest JSON 与 v2 bundle 包） */
+  async importPluginBundle(raw: string): Promise<{ ok: boolean; manifest?: PluginManifest; error?: string }> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { ok: false, error: '不是合法 JSON' };
+    }
+    if (parsed && typeof parsed === 'object' && (parsed as { format?: string }).format === 'polaris-phone-plugin-bundle') {
+      const b = parsed as { manifest?: unknown; files?: Record<string, string> };
+      return await this.deployPlugin(b.manifest, b.files);
+    }
+    return this.installPlugin(parsed);
+  }
+
+  // ------------------------------------------------------------ 共视可玩带学模式
+
+  private studyKv() {
+    return {
+      get: (k: string) => this.pluginKvGet(STUDY_NS, k),
+      set: (k: string, v: unknown) => this.pluginKvSet(STUDY_NS, k, v),
+      del: (k: string) => this.pluginKvDel(STUDY_NS, k),
+      keys: () => this.pluginKvKeys(STUDY_NS),
+    };
+  }
+
+  private async ensureStudySession(topic?: string): Promise<string> {
+    let sid = this.state.sessionId;
+    if (!sid && this.repo) {
+      const doc = createSession(topic ? `带学 · ${topic.slice(0, 18)}` : '互动带学');
+      doc.studyMode = true;
+      await this.repo.put(doc);
+      sid = doc.id;
+      this.kv.set(LAST_KEY, sid);
+      this.store.set({ sessionId: sid, messages: [], sessions: await this.repo.list(), studyActive: true });
+      return sid;
+    }
+    if (sid && this.repo) {
+      const doc = await this.repo.get(sid);
+      if (doc && !doc.studyMode) {
+        doc.studyMode = true;
+        await this.repo.put(doc);
+        this.store.set({ sessions: await this.repo.list(), studyActive: true });
+      }
+    }
+    return sid || 'ephemeral';
+  }
+
+  toggleStudyMode(on?: boolean): void {
+    const next = typeof on === 'boolean' ? on : !this.state.studyActive;
+    const sid = this.state.sessionId;
+    this.store.set({ studyActive: next });
+    if (sid && this.repo) {
+      void this.repo.get(sid).then(async (doc) => {
+        if (!doc) return;
+        doc.studyMode = next || undefined;
+        await this.repo!.put(doc);
+        this.store.set({ sessions: await this.repo!.list() });
+      });
+    }
+    if (!next) this.toast('已回到普通对话', 'info');
+  }
+
+  async startStudySession(topic?: string, style?: StudyStyle): Promise<void> {
+    if (style && style !== this.state.settings.study.style) {
+      this.updateSettings({ study: { ...this.state.settings.study, style } });
+    }
+    this.closePanelHub();
+    const clean = (topic ?? '').trim();
+    if (clean) {
+      // 先校验模型配置，避免没配模型时留下空垃圾会话
+      const resolved = resolveActiveModel(this.state.settings);
+      const problem = resolved ? validateProvider(resolved.provider) : '还没有配置模型服务，先去「模型服务」添加一个';
+      if (!resolved || problem) {
+        this.toast(problem ?? '模型服务配置不完整', 'error');
+        this.openSettings('models');
+        return;
+      }
+    }
+    if (!this.repo) {
+      this.store.set({ studyActive: true });
+      return;
+    }
+    const doc = createSession(clean ? `带学 · ${clean.slice(0, 18)}` : '互动带学');
+    doc.studyMode = true;
+    await this.repo.put(doc);
+    this.kv.set(LAST_KEY, doc.id);
+    const initState = createStudyState(doc.id, clean || '自由探索', style ?? this.state.settings.study.style);
+    await saveStudyState(this.studyKv(), initState);
+    this.store.set((s) => ({
+      sessionId: doc.id,
+      messages: [],
+      turn: null,
+      queuedTexts: [],
+      novelState: IDLE_NOVEL,
+      studyActive: true,
+      studyState: initState,
+      drawerOpen: false,
+      page: 'chat',
+      sessions: [
+        { id: doc.id, title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt, count: 0, preview: '', studyMode: true },
+        ...s.sessions.filter((x) => x.id !== doc.id),
+      ],
+    }));
+    if (clean) {
+      // 自然人话，绝不暴露任何内部工具名或工程 ID
+      await this.send(`我想直观搞懂「${clean}」`);
+    }
+  }
+
+  async selectStudyStageIndex(index: number): Promise<void> {
+    const cur = this.state.studyState;
+    if (!cur || !cur.stages.length) return;
+    const clamped = Math.max(0, Math.min(cur.stages.length - 1, index));
+    if (clamped === cur.activeIndex) return;
+    const next: StudySessionState = { ...cur, activeIndex: clamped, updatedAt: Date.now() };
+    this.store.set({ studyState: next });
+    await saveStudyState(this.studyKv(), next);
+  }
+
+  /** 静默记录用户在演播台画布里的操作快照与轨迹（供下一轮 AI 私教精准感知） */
+  async reportStudyTelemetry(snapshot?: Record<string, unknown>, actionText?: string): Promise<void> {
+    const cur = this.state.studyState;
+    if (!cur) return;
+    const next: StudySessionState = {
+      ...cur,
+      telemetry: mergeStudyTelemetry(cur.telemetry, snapshot, actionText),
+      updatedAt: Date.now(),
+    };
+    this.store.set({ studyState: next });
+    await saveStudyState(this.studyKv(), next).catch(() => undefined);
+  }
+
+  async listStudyTemplates(): Promise<StudyTemplate[]> {
+    return loadStudyTemplates(this.studyKv());
+  }
+
+  async registerStudyTemplate(input: {
+    id: string;
+    name: string;
+    desc?: string;
+    dataHint?: string;
+    html: string;
+    sampleData?: Record<string, unknown>;
+  }): Promise<StudyTemplate> {
+    const saved = await upsertStudyTemplate(this.studyKv(), input);
+    this.toast(`已注册教学模板「${saved.name}」`, 'info');
+    return saved;
+  }
+
+  async deleteStudyTemplate(id: string): Promise<void> {
+    await removeStudyTemplate(this.studyKv(), id);
+    this.toast('已删除自定义模板', 'info');
+  }
+
+  /** 零延迟直接用模板 + 纯数据在演播台渲染一幕（无需等 AI 生成 HTML） */
+  async previewStudyTemplate(templateId: string, title: string, challenge: string | undefined, data: Record<string, unknown>): Promise<void> {
+    const kv = this.studyKv();
+    const resolved = await resolveTemplateStage(kv, templateId, title, challenge, data);
+    const sid = await this.ensureStudySession(title);
+    const existing = (await loadStudyState(kv, sid)) ?? createStudyState(sid, title, this.state.settings.study.style);
+    const doc = {
+      id: newId('stg'),
+      title,
+      challenge,
+      presetKind: resolved.presetKind,
+      templateId,
+      stageData: resolved.stageData,
+      html: resolved.html,
+      createdAt: Date.now(),
+    };
+    const stages = [...existing.stages, doc].slice(-12);
+    const next: StudySessionState = {
+      ...existing,
+      topic: existing.topic === '自由探索' ? title : existing.topic,
+      stages,
+      activeIndex: stages.length - 1,
+      totalSteps: Math.max(existing.totalSteps, stages.length),
+      telemetry: emptyTelemetry(),
+      updatedAt: Date.now(),
+    };
+    await saveStudyState(kv, next);
+    this.store.set({ studyActive: true, studyState: next });
+  }
+
+  // ------------------------------------------------------------ 手机控制中枢（v3.0）
+
+  private phoneKv() {
+    return {
+      get: (k: string) => this.pluginKvGet(PHONE_CTRL_NS, k),
+      set: (k: string, v: unknown) => this.pluginKvSet(PHONE_CTRL_NS, k, v),
+    };
+  }
+
+  async loadPhoneControlState(): Promise<void> {
+    if (!this.repo) return;
+    try {
+      const prefs = await loadPhonePrefs(this.phoneKv());
+      this.store.set({ phonePrefs: prefs });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async updatePhonePrefs(patch: Partial<PhoneControlPrefs>): Promise<void> {
+    const next: PhoneControlPrefs = { ...this.state.phonePrefs, ...patch };
+    this.store.set({ phonePrefs: next });
+    await savePhonePrefs(this.phoneKv(), next).catch(() => undefined);
+    if (typeof patch.bgKeepAlive === 'boolean' && this.supports('bg.keepalive')) {
+      void this.bridge?.native('bg.keepalive', {
+        on: patch.bgKeepAlive,
+        title: 'Polaris 后台保活已开启',
+        text: '切到其他应用时 AI 任务与通知雷达继续运行',
+      }).catch(() => {});
+    }
+  }
+
+  async phoneNative<T = Record<string, unknown>>(action: string, args?: Record<string, unknown>): Promise<T> {
+    if (!this.bridge) throw new Error('设备桥尚未就绪');
+    return await this.bridge.native<T>(action, args);
+  }
+
+  async getNfcRules(): Promise<NfcRule[]> {
+    return loadNfcRules(this.phoneKv());
+  }
+
+  async saveNfcRulesList(rules: NfcRule[]): Promise<void> {
+    await saveNfcRules(this.phoneKv(), rules);
+  }
+
+  private async handleNfcTagTrigger(tag: { uid: string; text: string; at: number }): Promise<void> {
+    const rules = await loadNfcRules(this.phoneKv()).catch(() => [] as NfcRule[]);
+    const hit = matchNfcRule(rules, tag.uid);
+    if (!hit) {
+      this.toast(`感应到 NFC 标签 ${tag.uid}${tag.text ? `（${tag.text.slice(0, 20)}）` : ''}`, 'info');
+      return;
+    }
+    this.toast(`NFC 触发：${hit.label}`, 'info');
+    if (hit.action === 'torch') {
+      await this.phoneNative('torch', {}).catch(() => {});
+    } else if (hit.action === 'open_panel') {
+      this.openPanelHub(hit.payload || 'phone');
+    } else if (hit.action === 'ask' && hit.payload.trim()) {
+      await this.send(hit.payload.trim());
+    }
+  }
+
+  async recordNotifPaymentToLedger(item: RawNotificationItem): Promise<{ ok: boolean; text: string }> {
+    const intel = parseNotificationIntel(item);
+    if (!intel.payment) return { ok: false, text: '该通知未识别到有效金额' };
+    const tool = this.state.caps.flatMap((c) => c.tools).find((t) => t.name === 'ledger');
+    if (!tool) return { ok: false, text: '记账工具未启用' };
+    const out = await tool.run({
+      action: 'add',
+      type: intel.payment.type,
+      amount: intel.payment.amount,
+      category: intel.payment.type === 'income' ? '其他收入' : '购物',
+      note: intel.payment.note,
+    });
+    const text = typeof out === 'string' ? out : out.text;
+    this.toast(`已自动入账 ¥${intel.payment.amount}`, 'info');
+    return { ok: true, text };
+  }
+
+  // ------------------------------------------------------------ 内置轻量浏览器引擎（v3.1）
+
+  async openBrowser(input: { url?: string; bvid?: string; title?: string; mode?: BrowserViewMode; ua?: 'mobile' | 'desktop'; forceMode?: boolean }): Promise<void> {
+    const target = normalizeBrowserTarget(input);
+    const ua = input.ua ?? target.recommendedUa;
+    this.recordBrowserHistory(target);
+    if (this.supports('browser.open') && this.bridge) {
+      await this.bridge.native('browser.open', {
+        url: target.url,
+        title: target.title,
+        ...(input.mode ? { mode: input.mode } : {}),
+        forceMode: input.forceMode === true,
+        ua,
+      });
+      return;
+    }
+    this.openWebBrowserTarget(target, input.mode, input.forceMode === true);
+  }
+
+  private recordBrowserHistory(target: ParsedBrowserTarget): void {
+    this.store.set((s) => {
+      const entry = { url: target.url, title: target.title || target.url, kind: target.kind, bvid: target.bvid, at: Date.now() };
+      const hist = [entry, ...s.webBrowser.history.filter((x) => x.url !== target.url)].slice(0, 20);
+      return { webBrowser: { ...s.webBrowser, history: hist } };
+    });
+  }
+
+  openWebBrowserTarget(target: ParsedBrowserTarget, mode?: BrowserViewMode, forceMode = false): void {
+    this.store.set((s) => {
+      const entry = { url: target.url, title: target.title || target.url, kind: target.kind, bvid: target.bvid, at: Date.now() };
+      const hist = [entry, ...s.webBrowser.history.filter((x) => x.url !== target.url)].slice(0, 20);
+      // 状态锁定：如果浏览器已处于打开或用户手动折叠态，非 forceMode 时保持用户当前形态不乱跳！
+      const nextMode: BrowserViewMode =
+        s.webBrowser.visible && !forceMode
+          ? s.webBrowser.mode
+          : (mode ?? s.webBrowser.preferredMode ?? 'floating');
+      const preferredMode = nextMode === 'floating' || nextMode === 'top' ? nextMode : s.webBrowser.preferredMode;
+      return {
+        webBrowser: {
+          ...s.webBrowser,
+          visible: nextMode !== 'hide',
+          mode: nextMode,
+          preferredMode,
+          kind: target.kind,
+          url: target.url,
+          embedUrl: target.embedUrl,
+          bvid: target.bvid,
+          title: target.title || target.url,
+          history: hist,
+        },
+      };
+    });
+  }
+
+  setWebBrowserMode(mode: BrowserViewMode): void {
+    if (this.supports('browser.mode') && this.bridge) {
+      void this.bridge.native('browser.mode', { mode }).catch(() => {});
+    }
+    this.store.set((s) => ({
+      webBrowser: {
+        ...s.webBrowser,
+        mode,
+        preferredMode: mode === 'floating' || mode === 'top' ? mode : s.webBrowser.preferredMode,
+        visible: mode !== 'hide',
+      },
+    }));
+  }
+
+  closeWebBrowser(): void {
+    this.setWebBrowserMode('hide');
+  }
+
+  private controlWebBrowserVideo(cmd: string, params: Record<string, unknown>): { ok: boolean; text: string } {
+    if (typeof document === 'undefined') return { ok: false, text: '当前无浏览器视图' };
+    const vid = document.querySelector('[data-testid="web-browser-dock"] video') as HTMLVideoElement | null;
+    if (!vid) {
+      return { ok: true, text: `当前为第三方内嵌播放器（${this.state.webBrowser.title}），请在上方播放画面直接操作或换用 Android App 原生浏览器引擎获得完整遥控能力。` };
+    }
+    if (cmd === 'play') void vid.play().catch(() => {});
+    else if (cmd === 'pause') vid.pause();
+    else if (cmd === 'seek') {
+      const val = String(params.value ?? '0').trim();
+      if (val.startsWith('+') || val.startsWith('-')) vid.currentTime = Math.max(0, vid.currentTime + Number(val));
+      else vid.currentTime = Math.max(0, Number(val) || 0);
+    } else if (cmd === 'rate') {
+      vid.playbackRate = Math.max(0.25, Math.min(4, Number(params.rate) || 1));
+    } else if (cmd === 'mute') {
+      vid.muted = params.muted !== false;
+    }
+    return { ok: true, text: `已执行「${cmd}」（${Math.round(vid.currentTime)}s / ${Math.round(vid.duration || 0)}s · ${vid.playbackRate}x）` };
+  }
+
+  // ------------------------------------------------------------ 跨应用任务浮窗、极简对话与接手状态机
+
+  private latestOverlayMessages(sid?: string | null): {
+    userText: string;
+    thinking: string;
+    replyText: string;
+    logs: string[];
+    startedAt: number;
+  } {
+    const targetSid = sid ?? this.state.sessionId;
+    const turn = targetSid ? this.state.turns[targetSid] : null;
+    const msgs = targetSid === this.state.sessionId ? this.state.messages : [];
+    const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+    const lastAsst = [...msgs].reverse().find((m) => m.role === 'assistant');
+    const userText = lastUser ? formatOverlayPlainText(contentToPlainText(lastUser.content), 160) : '';
+    const rawThinking = turn?.reasoning || lastAsst?.reasoning || '';
+    const thinking = rawThinking ? formatOverlayPlainText(rawThinking, 650) : '';
+    const rawReply = turn?.text || contentToPlainText(lastAsst?.content);
+    const replyText = rawReply ? formatOverlayPlainText(rawReply) : '';
+    const toolList = turn?.tools?.length ? turn.tools : lastAsst?.tools ?? [];
+    const logs = toolList
+      .slice(-6)
+      .map((t, idx) => {
+        const mark = t.status === 'done' ? '✓' : t.status === 'running' ? '⏳' : t.status === 'denied' ? '✕已拒' : '!';
+        const label = t.name;
+        return `#${idx + 1} ${label} ${mark}`;
+      });
+    return { userText, thinking, replyText, logs, startedAt: turn?.startedAt ?? Date.now() };
+  }
+
+  /** 将正在执行的会话实时状态同步到悬浮窗（如用户刚切到后台看别的应用） */
+  private pushRunningTurnToOverlay(sid: string): void {
+    const cur = this.state.crossAppTask;
+    if (cur && cur.sessionId === sid && (cur.mode === 'approval' || cur.mode === 'interactive' || cur.mode === 'handoff' || cur.mode === 'paused')) {
+      return;
+    }
+    const latest = this.latestOverlayMessages(sid);
+    const turn = this.state.turns[sid];
+    const runningTool = turn?.tools.find((t) => t.status === 'running');
+    const phase: OverlayTaskPhase = runningTool
+      ? 'executing'
+      : latest.replyText
+        ? 'replying'
+        : latest.thinking
+          ? 'thinking'
+          : 'requesting';
+    const title = runningTool
+      ? runningTool.name
+      : phase === 'thinking'
+        ? `思考：${lastThinkingLine(latest.thinking) || '深度思考中…'}`
+        : phase === 'replying'
+          ? '回复中…'
+          : '请求模型中…';
+    this.syncCrossAppOverlay({
+      sessionId: sid,
+      mode: 'running',
+      phase,
+      step: Math.max(cur?.sessionId === sid ? cur.step : 0, turn?.tools.length ?? 0),
+      title,
+      detail: cur?.sessionId === sid ? cur.detail : '',
+      appName: cur?.sessionId === sid ? cur.appName : '',
+      logs: cur?.sessionId === sid && cur.logs.length ? cur.logs : latest.logs,
+      userText: (cur?.sessionId === sid ? cur.userText : '') || latest.userText,
+      thinking: latest.thinking || (cur?.sessionId === sid ? cur.thinking : '') || '',
+      replyText: latest.replyText || (cur?.sessionId === sid ? cur.replyText : '') || '',
+      startedAt: (cur?.sessionId === sid ? cur.startedAt : undefined) ?? latest.startedAt,
+      phaseStartedAt: Date.now(),
+      canSwitchAway: this.activeCrossAppSessionId === sid,
+      approval: null,
+      interactive: null,
+    });
+  }
+
+  private syncCrossAppOverlay(st: CrossAppTaskState | null): void {
+    this.store.set({ crossAppTask: st });
+    if (!this.bridge) return;
+    if (this.supports('overlay.update')) {
+      if (!st) {
+        void this.bridge.native('overlay.update', { visible: false, mode: 'idle' }).catch(() => {});
+      } else {
+        void this.bridge
+          .native<{ shown?: boolean; permission?: boolean }>('overlay.update', {
+            visible: true,
+            mode: st.mode,
+            phase: st.phase ?? (st.mode === 'running' ? 'requesting' : st.mode),
+            step: st.step,
+            title: st.title,
+            detail: st.detail,
+            appName: st.appName,
+            logs: st.logs,
+            userText: st.userText ?? '',
+            thinking: st.thinking ?? '',
+            replyText: st.replyText ?? '',
+            startedAt: st.startedAt ?? 0,
+            phaseStartedAt: st.phaseStartedAt ?? 0,
+            canSwitchAway: Boolean(st.canSwitchAway),
+            ...(st.approval ? { approval: st.approval } : {}),
+            ...(st.interactive ? { interactive: st.interactive } : {}),
+          })
+          .then((res) => {
+            if (res && res.permission === false && !this.overlayPermissionWarned) {
+              this.overlayPermissionWarned = true;
+              this.toast('未开启悬浮窗权限，切走后无法显示 AI 思考与进度（可在「工作台 → 手机控制」开启）', 'error');
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    // 跨应用任务或浮窗对话运行期间同步前台保活通知（即使未手动开启 bgKeepAlive 也保活不断流）
+    if (st && st.mode !== 'idle' && st.mode !== 'done' && st.mode !== 'error' && this.supports('bg.keepalive')) {
+      const title =
+        st.mode === 'approval'
+          ? 'Polaris · 等待确认敏感操作'
+          : st.mode === 'interactive'
+            ? 'Polaris · 等待你的作答'
+            : st.mode === 'handoff'
+              ? 'Polaris · 请人工接手'
+              : st.mode === 'paused'
+                ? 'Polaris · 已暂停（可看别的应用）'
+                : st.phase === 'thinking'
+                  ? 'Polaris · AI 深度思考中'
+                  : st.step > 0
+                    ? `Polaris · 第 ${st.step} 步执行中`
+                    : 'Polaris · 后台回复中';
+      const text = st.detail || st.title || (st.appName ? `正在操作 ${st.appName}` : '切到其他应用时任务会继续执行');
+      void this.bridge.native('bg.keepalive', { on: true, title, text, state: st.mode }).catch(() => {});
+    }
+  }
+
+  /** 用户展开悬浮窗时立刻回传最新消息、思考流与运行状态 */
+  pushOverlaySnapshot(): void {
+    const cur = this.state.crossAppTask;
+    const runningSid = this.aborts.keys().next().value ?? '';
+    const sid =
+      (this.overlayChatSessionId && this.overlayChatSessionId !== '__new__' ? this.overlayChatSessionId : null) ??
+      cur?.sessionId ??
+      this.activeCrossAppSessionId ??
+      (runningSid || this.state.sessionId || '');
+    const pendingIa = this.findPendingInteractive(sid);
+    if (pendingIa) {
+      this.pushInteractiveToOverlay(pendingIa.sessionId, pendingIa.payload, false);
+      return;
+    }
+    if (this.overlayChatSessionId === '__new__') {
+      this.syncCrossAppOverlay({
+        sessionId: '',
+        mode: 'idle',
+        phase: 'idle',
+        step: 0,
+        title: '新闲聊（原任务继续后台运行）',
+        detail: this.aborts.size > 0 ? '原任务仍在后台运行中，你可以直接在这里发新消息聊别的。' : '',
+        appName: '',
+        logs: [],
+        userText: '',
+        thinking: '',
+        replyText: '',
+        approval: null,
+        interactive: null,
+      });
+      return;
+    }
+    const latest = this.latestOverlayMessages(sid);
+    const isRunning = Boolean(sid && this.aborts.has(sid));
+    if (cur && cur.mode !== 'idle' && cur.sessionId === sid) {
+      this.syncCrossAppOverlay({
+        ...cur,
+        userText: cur.userText || latest.userText,
+        thinking: cur.thinking || latest.thinking,
+        replyText: cur.replyText || latest.replyText,
+        logs: cur.logs.length ? cur.logs : latest.logs,
+        startedAt: cur.startedAt ?? latest.startedAt,
+      });
+      return;
+    }
+    if (isRunning) {
+      this.pushRunningTurnToOverlay(sid);
+      return;
+    }
+    this.syncCrossAppOverlay({
+      sessionId: sid,
+      mode: 'idle',
+      phase: 'idle',
+      step: 0,
+      title: '快捷浮窗',
+      detail: '',
+      appName: '',
+      logs: latest.logs,
+      userText: latest.userText,
+      thinking: latest.thinking,
+      replyText: latest.replyText,
+      approval: null,
+      interactive: null,
+    });
+  }
+
+  /** 浮窗内一键另开新闲聊会话（不打断后台正在执行的原任务） */
+  startOverlayParallelChat(): void {
+    this.overlayChatSessionId = '__new__';
+    this.syncCrossAppOverlay({
+      sessionId: '',
+      mode: 'idle',
+      phase: 'idle',
+      step: 0,
+      title: '另开闲聊（不打断原任务）',
+      detail: this.aborts.size > 0 ? '原任务继续在后台跑，直接在下方发消息开启独立新对话。' : '在下方输入消息开启新对话。',
+      appName: '',
+      logs: [],
+      userText: '',
+      thinking: '',
+      replyText: '',
+      approval: null,
+      interactive: null,
+    });
+  }
+
+  /** 用户在展开的悬浮窗底部输入框直接发消息 */
+  async handleOverlaySend(rawText: string): Promise<void> {
+    const text = rawText.trim();
+    if (!text) return;
+    // 0. 另开并行闲聊模式：创建独立新会话，不排队堵在原会话后
+    if (this.overlayChatSessionId === '__new__') {
+      this.overlayChatSessionId = '__pending__';
+      const now = Date.now();
+      this.syncCrossAppOverlay({
+        sessionId: '',
+        mode: 'running',
+        phase: 'requesting',
+        step: 0,
+        title: '请求模型中…',
+        detail: '正在独立新会话中回复…',
+        appName: '',
+        logs: [],
+        userText: formatOverlayPlainText(text, 160),
+        thinking: '',
+        replyText: '',
+        startedAt: now,
+        phaseStartedAt: now,
+        approval: null,
+      });
+      await this.send(text, { sessionId: undefined });
+      return;
+    }
+    const sid = this.activeCrossAppSessionId ?? this.overlayChatSessionId ?? this.state.sessionId;
+    // 1. 正在等待人工 handoff 时发消息：把消息作为用户补充说明直接交回 AI 继续
+    if (this.handoffNoteResolver) {
+      const resolve = this.handoffNoteResolver;
+      this.handoffNoteResolver = null;
+      this.crossAppPaused = false;
+      this.releaseCrossAppWaiters(true);
+      const prev = this.state.crossAppTask;
+      if (prev) {
+        this.syncCrossAppOverlay({
+          ...prev,
+          mode: 'running',
+          phase: 'requesting',
+          userText: formatOverlayPlainText(text, 160),
+          detail: '已附带你的说明交回 AI…',
+          phaseStartedAt: Date.now(),
+          approval: null,
+        });
+      }
+      resolve({ resumed: true, note: text });
+      return;
+    }
+    // 2. 当前会话正在执行中：排入待发队列并立即在浮窗回显
+    if (sid && this.aborts.has(sid)) {
+      this.overlayChatSessionId = sid;
+      this.enqueueText(text, sid);
+      const prev = this.state.crossAppTask;
+      this.syncCrossAppOverlay({
+        sessionId: sid,
+        mode: prev?.mode ?? 'running',
+        phase: prev?.phase ?? 'requesting',
+        step: prev?.step ?? 0,
+        title: prev?.title ?? '回复中…',
+        detail: `已加入待发：${text.slice(0, 36)}（如需立刻聊别的，点「另开闲聊」）`,
+        appName: prev?.appName ?? '',
+        logs: prev?.logs ?? [],
+        userText: formatOverlayPlainText(text, 160),
+        thinking: prev?.thinking ?? '',
+        replyText: prev?.replyText ?? '',
+        startedAt: prev?.startedAt ?? Date.now(),
+        phaseStartedAt: prev?.phaseStartedAt ?? Date.now(),
+        canSwitchAway: prev?.canSwitchAway,
+        approval: prev?.approval ?? null,
+      });
+      return;
+    }
+    // 3. 空闲状态：直接发起新一轮对话，并把流式文本与思考实时镜像回浮窗
+    const now = Date.now();
+    this.overlayChatSessionId = sid ?? '__pending__';
+    this.syncCrossAppOverlay({
+      sessionId: sid ?? '',
+      mode: 'running',
+      phase: 'requesting',
+      step: 0,
+      title: '请求模型中…',
+      detail: '正在等待模型思考与响应…',
+      appName: '',
+      logs: [],
+      userText: formatOverlayPlainText(text, 160),
+      thinking: '',
+      replyText: '',
+      startedAt: now,
+      phaseStartedAt: now,
+      approval: null,
+    });
+    await this.send(text, sid ? { sessionId: sid } : {});
+  }
+
+  private activateCrossApp(sid: string, title: string, appName?: string, thinking?: string, startedAt?: number): void {
+    const prev = this.state.crossAppTask && this.state.crossAppTask.sessionId === sid ? this.state.crossAppTask : null;
+    const step = (prev?.step ?? 0) + 1;
+    const logs = [...(prev?.logs ?? []), `#${step} ${title}`].slice(-6);
+    this.activeCrossAppSessionId = sid;
+    if (appName) this.crossAppTargetPkg = appName;
+    const latest = this.latestOverlayMessages(sid);
+    this.syncCrossAppOverlay({
+      sessionId: sid,
+      mode: this.crossAppPaused ? 'paused' : 'running',
+      phase: this.crossAppPaused ? 'paused' : 'executing',
+      step,
+      title,
+      detail: `正在执行：${title}`,
+      appName: appName || prev?.appName || '',
+      logs,
+      userText: prev?.userText || latest.userText,
+      thinking: thinking ? formatOverlayPlainText(thinking, 650) : prev?.thinking || latest.thinking,
+      replyText: prev?.replyText || latest.replyText,
+      startedAt: prev?.startedAt ?? startedAt ?? latest.startedAt,
+      phaseStartedAt: Date.now(),
+      canSwitchAway: true,
+      approval: null,
+    });
+  }
+
+  pauseCrossApp(reason?: string): void {
+    const sid = this.activeCrossAppSessionId ?? this.aborts.keys().next().value ?? this.state.sessionId;
+    if (!sid) return;
+    this.activeCrossAppSessionId = sid;
+    this.crossAppPaused = true;
+    if (this.supports('a11y.watch_target')) {
+      void this.bridge?.native('a11y.watch_target', { enabled: false }).catch(() => {});
+    }
+    const prev = this.state.crossAppTask;
+    this.syncCrossAppOverlay({
+      sessionId: sid,
+      mode: 'paused',
+      phase: 'paused',
+      step: prev?.step ?? 0,
+      title: prev?.title ?? '跨应用任务',
+      detail: reason || '已暂停 AI 操作，你可以自由操作屏幕或看别的应用，完成后点「交回 AI 继续」。',
+      appName: prev?.appName ?? '',
+      logs: prev?.logs ?? [],
+      userText: prev?.userText ?? '',
+      thinking: prev?.thinking ?? '',
+      replyText: prev?.replyText ?? '',
+      startedAt: prev?.startedAt,
+      phaseStartedAt: Date.now(),
+      canSwitchAway: false,
+      approval: null,
+    });
+  }
+
+  resumeCrossApp(): void {
+    this.crossAppPaused = false;
+    const targetPkg = this.crossAppTargetPkg || this.state.crossAppTask?.appName || '';
+    const resumeNow = (): void => {
+      if (this.handoffNoteResolver) {
+        const resolve = this.handoffNoteResolver;
+        this.handoffNoteResolver = null;
+        resolve({ resumed: true });
+      }
+      this.releaseCrossAppWaiters(true);
+      const prev = this.state.crossAppTask;
+      if (prev && (prev.mode === 'paused' || prev.mode === 'handoff')) {
+        this.syncCrossAppOverlay({
+          ...prev,
+          mode: 'running',
+          phase: 'executing',
+          detail: '已交回 AI，继续执行中…',
+          phaseStartedAt: Date.now(),
+          canSwitchAway: true,
+          approval: null,
+        });
+      }
+    };
+    // 如果用户暂离去了其他应用且记住原目标包名，恢复前自动切回原应用
+    if (targetPkg && this.activeCrossAppSessionId && this.supports('app.launch')) {
+      void this.bridge
+        ?.native('app.launch', { query: targetPkg })
+        .catch(() => {})
+        .finally(resumeNow);
+      return;
+    }
+    resumeNow();
+  }
+
+  private releaseCrossAppWaiters(resumed: boolean): void {
+    if (this.handoffNoteResolver) {
+      const resolve = this.handoffNoteResolver;
+      this.handoffNoteResolver = null;
+      resolve({ resumed });
+    }
+    const list = [...this.crossAppWaiters];
+    this.crossAppWaiters.clear();
+    for (const fn of list) fn(resumed);
+  }
+
+  private waitIfCrossAppPaused(sid: string, signal: AbortSignal): Promise<boolean> {
+    if (!this.crossAppPaused || this.activeCrossAppSessionId !== sid) return Promise.resolve(true);
+    if (signal.aborted) return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const done = (resumed: boolean): void => {
+        this.crossAppWaiters.delete(done);
+        signal.removeEventListener('abort', onAbort);
+        resolve(resumed);
+      };
+      const onAbort = (): void => done(false);
+      this.crossAppWaiters.add(done);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  async requestCrossAppHandoff(reason: string, signal?: AbortSignal): Promise<{ resumed: boolean; note?: string }> {
+    const sid = this.activeCrossAppSessionId ?? this.aborts.keys().next().value ?? this.state.sessionId;
+    if (!sid) return { resumed: false };
+    this.activeCrossAppSessionId = sid;
+    this.crossAppPaused = true;
+    const prev = this.state.crossAppTask;
+    this.syncCrossAppOverlay({
+      sessionId: sid,
+      mode: 'handoff',
+      phase: 'handoff',
+      step: prev?.step ?? 1,
+      title: '请人工接手',
+      detail: reason,
+      appName: prev?.appName ?? '',
+      logs: [...(prev?.logs ?? []), `✋ 等待接手：${reason.slice(0, 28)}`].slice(-6),
+      userText: prev?.userText ?? '',
+      thinking: prev?.thinking ?? '',
+      replyText: prev?.replyText ?? '',
+      startedAt: prev?.startedAt,
+      phaseStartedAt: Date.now(),
+      approval: null,
+    });
+    void this.bridge?.native('vibrate', { pattern: [0, 90, 70, 120] }).catch(() => {});
+    const ac = signal ?? this.aborts.get(sid)?.signal;
+    if (ac?.aborted) return { resumed: false };
+    return await new Promise<{ resumed: boolean; note?: string }>((resolve) => {
+      const done = (res: { resumed: boolean; note?: string }): void => {
+        if (this.handoffNoteResolver === done) this.handoffNoteResolver = null;
+        ac?.removeEventListener('abort', onAbort);
+        resolve(res);
+      };
+      const onAbort = (): void => done({ resumed: false });
+      this.handoffNoteResolver = done;
+      ac?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  private finishCrossApp(
+    sid: string,
+    mode: 'done' | 'error',
+    title: string,
+    detail: string,
+    prev: CrossAppTaskState | null,
+    userText?: string,
+    replyText?: string,
+    thinking?: string,
+  ): void {
+    if (this.activeCrossAppSessionId === sid) {
+      this.activeCrossAppSessionId = null;
+      this.crossAppTargetPkg = null;
+      if (this.supports('a11y.watch_target')) {
+        void this.bridge?.native('a11y.watch_target', { enabled: false }).catch(() => {});
+      }
+    }
+    if (this.overlayChatSessionId === sid) this.overlayChatSessionId = null;
+    this.crossAppPaused = false;
+    this.releaseCrossAppWaiters(false);
+    this.syncCrossAppOverlay({
+      sessionId: sid,
+      mode,
+      phase: mode,
+      step: prev?.step ?? 0,
+      title,
+      detail,
+      appName: prev?.appName ?? '',
+      logs: prev?.logs ?? [],
+      userText: userText ?? prev?.userText ?? '',
+      thinking: thinking ?? prev?.thinking ?? '',
+      replyText: replyText ?? prev?.replyText ?? '',
+      startedAt: prev?.startedAt,
+      phaseStartedAt: Date.now(),
+      canSwitchAway: false,
+      approval: null,
+    });
+    // 如果用户没开启常驻 bgKeepAlive，任务结束后同步停掉自动拉起的前台保活
+    if (!this.state.phonePrefs.bgKeepAlive && this.aborts.size === 0 && this.supports('bg.keepalive')) {
+      void this.bridge?.native('bg.keepalive', { on: false }).catch(() => {});
+    }
+  }
+
+  // ------------------------------------------------------------ 高频技能宏录制与一键回放（v3.8）
+
+  private macroKv() {
+    return {
+      get: (k: string) => this.pluginKvGet(MACROS_NS, k),
+      set: (k: string, v: unknown) => this.pluginKvSet(MACROS_NS, k, v),
+    };
+  }
+
+  private collectRecentSessionTraces(): ToolTrace[] {
+    const out: ToolTrace[] = [];
+    for (const m of this.state.messages.slice(-10)) {
+      if (m.role === 'assistant' && m.tools?.length) out.push(...m.tools);
+    }
+    const sid = this.state.sessionId;
+    const turn = sid ? this.state.turns[sid] : null;
+    if (turn?.tools?.length) out.push(...turn.tools);
+    return out;
+  }
+
+  private async executeRegisteredTool(toolName: string, args: Record<string, unknown>) {
+    for (const cap of this.state.caps) {
+      const tool = cap.tools.find((t) => t.name === toolName);
+      if (tool) return await tool.run(args);
+    }
+    throw new Error(`未找到已注册的工具：${toolName}`);
+  }
+
+  async listActionMacros(): Promise<ActionMacro[]> {
+    return loadMacros(this.macroKv());
+  }
+
+  async recordMacroFromRecent(name: string, description?: string): Promise<ActionMacro> {
+    const steps = extractMacroStepsFromTraces(this.collectRecentSessionTraces());
+    if (!steps.length) throw new Error('当前会话最近没有可录制的浏览器或手机成功操作步骤');
+    const saved = await upsertMacro(this.macroKv(), { name, description, steps });
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:macros-changed'));
+    return saved;
+  }
+
+  async deleteActionMacro(id: string): Promise<boolean> {
+    const ok = await deleteMacro(this.macroKv(), id);
+    if (ok && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:macros-changed'));
+    return ok;
+  }
+
+  async runActionMacroById(id: string): Promise<MacroReplayResult> {
+    const list = await loadMacros(this.macroKv());
+    const macro = list.find((m) => m.id === id);
+    if (!macro) throw new Error('未找到对应技能宏');
+    const res = await replayMacro(macro, (name, a) => this.executeRegisteredTool(name, a));
+    const updated = list.map((m) =>
+      m.id === macro.id ? { ...m, runCount: m.runCount + 1, lastRunAt: Date.now(), lastOk: res.ok } : m,
+    );
+    await saveMacros(this.macroKv(), updated);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:macros-changed'));
+    return res;
+  }
+
+  // ------------------------------------------------------------ 临时文件与独立图片识别（v3.4）
+
+  private tempKv() {
+    return {
+      get: (k: string) => this.pluginKvGet(TEMP_FILES_NS, k),
+      set: (k: string, v: unknown) => this.pluginKvSet(TEMP_FILES_NS, k, v),
+      del: (k: string) => this.pluginKvDel(TEMP_FILES_NS, k),
+      keys: () => this.pluginKvKeys(TEMP_FILES_NS),
+    };
+  }
+
+  /** 把用户消息里的图片/文件附件落盘到 temp: 空间并写回 tempPath，让非视觉模型与 temp_files 工具都能操作 */
+  private async persistContentToTemp(content: UserContent, sessionId: string): Promise<UserContent> {
+    if (typeof content === 'string' || !Array.isArray(content)) return content;
+    const out = [];
+    let savedAny = false;
+    for (const part of content) {
+      if (part.type === 'image' && !part.tempPath) {
+        try {
+          const meta = await saveTempFile(this.tempKv(), {
+            name: part.name || 'image.jpg',
+            mime: part.mime || 'image/jpeg',
+            data: part.data,
+            source: 'upload',
+            sessionId,
+          });
+          savedAny = true;
+          out.push({ ...part, tempPath: meta.path });
+          continue;
+        } catch {
+          /* 落盘失败不阻塞发送 */
+        }
+      } else if (part.type === 'file' && !part.tempPath) {
+        try {
+          const meta = await saveTempFile(this.tempKv(), {
+            name: part.name || 'file.txt',
+            mime: part.mime || 'application/octet-stream',
+            text: part.text,
+            data: part.data,
+            source: 'upload',
+            sessionId,
+          });
+          savedAny = true;
+          out.push({ ...part, tempPath: meta.path });
+          continue;
+        } catch {
+          /* ignore */
+        }
+      }
+      out.push(part);
+    }
+    if (savedAny && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+    }
+    return out;
+  }
+
+  async listTempFiles(filter?: { q?: string; kind?: 'image' | 'text' | 'other' | '' }): Promise<TempFileMeta[]> {
+    return listTempFiles(this.tempKv(), filter);
+  }
+
+  async readTempFileItem(path: string): Promise<{ meta: TempFileMeta; content: TempFileContent } | null> {
+    return readTempFile(this.tempKv(), path);
+  }
+
+  async writeTempFileItem(input: { path?: string; name: string; mime?: string; text?: string; data?: string; source?: TempFileSource }): Promise<TempFileMeta> {
+    const saved = await saveTempFile(this.tempKv(), { ...input, sessionId: this.state.sessionId ?? undefined });
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+    return saved;
+  }
+
+  async removeTempFileItem(path: string): Promise<boolean> {
+    const ok = await deleteTempFile(this.tempKv(), path);
+    if (ok && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+    return ok;
+  }
+
+  async purgeTempFiles(olderThanDays = 0): Promise<number> {
+    const n = await clearTempFiles(this.tempKv(), olderThanDays);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+    return n;
+  }
+
+  async lookImage(path: string, prompt?: string): Promise<{ text: string; model: string; label: string }> {
+    return runVisionLook(
+      {
+        getSettings: () => this.state.settings,
+        relay: (req) => this.relay(req),
+        tempKv: this.tempKv(),
+        getGalleryItems: () => this.state.galleryItems,
+      },
+      { path, prompt },
+    );
+  }
+
+  private keepAwake(on: boolean): void {
+    if (!this.bridge) return;
+    if (this.supports('keep_awake')) {
+      void this.bridge.native('keep_awake', { on }).catch(() => {});
+    }
+    if (this.state.phonePrefs.bgKeepAlive && this.supports('bg.keepalive')) {
+      void this.bridge.native('bg.keepalive', {
+        on,
+        title: 'Polaris 正在后台执行任务',
+        text: '切到其他应用或锁屏也会继续完成',
+        state: this.crossAppPaused ? 'paused' : 'running',
+      }).catch(() => {});
+    }
+  }
+
+  // ------------------------------------------------------------ 跨应用宣传录屏演播（v3.4）
+
+  private isRecorderOrShowcaseActive(): boolean {
+    const st = this.state.recorderState;
+    return st.status === 'recording' || Boolean(st.showcaseActive) || this.state.recorderPrefs.showcaseOnlyMode;
+  }
+
+  updateRecorderPrefs(patch: Partial<ScreenRecorderPrefs>): ScreenRecorderPrefs {
+    const next = saveRecorderPrefs(this.kv, normalizeRecorderPrefs({ ...this.state.recorderPrefs, ...patch }));
+    this.store.set({ recorderPrefs: next });
+    if (this.supports('showcase.config')) {
+      void this.bridge
+        ?.native('showcase.config', {
+          touchFx: next.showcaseTouchFx,
+          capsule: next.showcaseCapsule,
+          stepBadge: next.showStepBadge,
+        })
+        .catch(() => {});
+    }
+    return next;
+  }
+
+  async refreshScreenRecorder(): Promise<void> {
+    await Promise.all([this.pollScreenRecorderStatus(), this.refreshRecordings()]);
+  }
+
+  async pollScreenRecorderStatus(): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.status')) return;
+    try {
+      const r = await this.bridge.native<Partial<RecorderLiveState>>('screen.record.status');
+      if (r && typeof r === 'object') {
+        this.store.set((s) => ({
+          recorderState: {
+            ...s.recorderState,
+            status: r.status ?? 'idle',
+            recordingId: r.recordingId,
+            startedAt: r.startedAt,
+            elapsedMs: typeof r.elapsedMs === 'number' ? r.elapsedMs : 0,
+            countdownLeft: r.countdownLeft,
+            width: r.width,
+            height: r.height,
+            fps: r.fps,
+            audioMode: r.audioMode,
+            stepCount: r.stepCount,
+            showcaseActive: typeof r.showcaseActive === 'boolean' ? r.showcaseActive : s.recorderState.showcaseActive,
+            lastError: r.lastError ?? '',
+          },
+        }));
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async refreshRecordings(): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.list')) return;
+    try {
+      const r = await this.bridge.native<{ items?: RecordingItem[] }>('screen.record.list');
+      if (Array.isArray(r?.items)) {
+        this.store.set({ recordings: r.items });
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async startScreenRecording(title?: string): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.start')) {
+      this.toast('跨应用屏幕录制需要在 Android App 内运行', 'info');
+      return;
+    }
+    const p = this.state.recorderPrefs;
+    if (p.privacyHint) {
+      this.toast('提示：弹窗选「整个屏幕」即可连续录制外部应用；建议开启勿扰防弹通知', 'info');
+    }
+    try {
+      const r = await this.bridge.native<{ status?: RecorderLiveState['status'] }>('screen.record.start', {
+        title: title ?? '',
+        resolution: p.resolution,
+        fps: p.fps,
+        bitrateMbps: p.bitrateMbps,
+        audioMode: p.audioMode,
+        countdownSec: p.countdownSec,
+        shakeToStop: p.shakeToStop,
+        autoTrimTailMs: p.autoTrimTailMs,
+        showcaseTouchFx: p.showcaseTouchFx,
+        showcaseCapsule: p.showcaseCapsule,
+        showStepBadge: p.showStepBadge,
+      });
+      this.store.set((s) => ({
+        recorderState: {
+          ...s.recorderState,
+          status: r?.status ?? (p.countdownSec > 0 ? 'countdown' : 'recording'),
+          elapsedMs: 0,
+          countdownLeft: p.countdownSec,
+          lastError: '',
+        },
+      }));
+    } catch (e) {
+      const msg = this.errorText(e);
+      if (e instanceof BridgeError && e.code === 'cancelled') {
+        this.toast('已取消录屏授权', 'info');
+      } else {
+        this.toast(msg, 'error');
+      }
+    }
+  }
+
+  async pauseScreenRecording(): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.pause')) return;
+    try {
+      await this.bridge.native('screen.record.pause');
+      this.store.set((s) => ({ recorderState: { ...s.recorderState, status: 'paused' } }));
+      this.toast('已暂停录制（跳过隐私操作后点继续）', 'info');
+    } catch (e) {
+      this.toast(this.errorText(e), 'error');
+    }
+  }
+
+  async resumeScreenRecording(): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.resume')) return;
+    try {
+      await this.bridge.native('screen.record.resume');
+      this.store.set((s) => ({ recorderState: { ...s.recorderState, status: 'recording' } }));
+    } catch (e) {
+      this.toast(this.errorText(e), 'error');
+    }
+  }
+
+  async stopScreenRecording(): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.stop')) return;
+    try {
+      await this.bridge.native('screen.record.stop');
+      this.toast('正在封装成片并写入相册…', 'info');
+    } catch (e) {
+      this.toast(this.errorText(e), 'error');
+    }
+  }
+
+  async markScreenRecording(kind: TimelineEventKind, label: string, detail?: string): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.mark')) return;
+    try {
+      await this.bridge.native('screen.record.mark', { kind, label, ...(detail ? { detail } : {}) });
+    } catch {
+      /* 静默降级，不打断主对话 */
+    }
+  }
+
+  async toggleShowcaseOnly(on: boolean): Promise<void> {
+    const next = this.updateRecorderPrefs({ showcaseOnlyMode: on });
+    if (!this.bridge || !this.supports('showcase.config')) {
+      this.toast(on ? '已记录开启独立演出特效（Android App 内可见）' : '已关闭独立演出特效', 'info');
+      return;
+    }
+    try {
+      await this.bridge.native('showcase.config', {
+        active: on,
+        touchFx: next.showcaseTouchFx,
+        capsule: next.showcaseCapsule,
+        stepBadge: next.showStepBadge,
+      });
+      this.store.set((s) => ({ recorderState: { ...s.recorderState, showcaseActive: on, showcaseOnly: on } }));
+      this.toast(on ? '已开启独立宣传特效层（可配合系统录屏 / scrcpy 使用）' : '已关闭独立宣传特效层', 'info');
+    } catch (e) {
+      this.updateRecorderPrefs({ showcaseOnlyMode: false });
+      this.toast(this.errorText(e), 'error');
+      if (e instanceof BridgeError && e.code === 'permission' && this.supports('overlay.open_settings')) {
+        void this.bridge.native('overlay.open_settings').catch(() => {});
+      }
+    }
+  }
+
+  async demoShowcaseFx(kind: 'tap' | 'swipe'): Promise<void> {
+    if (!this.bridge || !this.supports('showcase.demo')) {
+      this.toast('真机悬浮波纹/轨迹演示需要在 Android App 内查看', 'info');
+      return;
+    }
+    try {
+      await this.bridge.native('showcase.demo', { kind });
+    } catch (e) {
+      this.toast(this.errorText(e), 'error');
+      if (e instanceof BridgeError && e.code === 'permission' && this.supports('overlay.open_settings')) {
+        void this.bridge.native('overlay.open_settings').catch(() => {});
+      }
+    }
+  }
+
+  async shareScreenRecording(id: string, title?: string): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.share')) {
+      this.toast('分享视频需要在 Android App 内执行', 'info');
+      return;
+    }
+    try {
+      await this.bridge.native('screen.record.share', { id, title: title ?? 'Polaris 演示视频' });
+    } catch (e) {
+      this.toast(this.errorText(e), 'error');
+    }
+  }
+
+  async saveScreenRecordingToGallery(id: string): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.save_gallery')) return;
+    try {
+      await this.bridge.native('screen.record.save_gallery', { id });
+      this.toast('已保存到系统相册 Movies/Polaris', 'info');
+      await this.refreshRecordings();
+    } catch (e) {
+      this.toast(this.errorText(e), 'error');
+    }
+  }
+
+  async deleteScreenRecording(id: string): Promise<void> {
+    if (!this.bridge || !this.supports('screen.record.delete')) return;
+    try {
+      await this.bridge.native('screen.record.delete', { id });
+      this.store.set((s) => ({ recordings: s.recordings.filter((x) => x.id !== id) }));
+      this.toast('已删除录屏作品', 'info');
+    } catch (e) {
+      this.toast(this.errorText(e), 'error');
+    }
+  }
+
+  async trimScreenRecording(id: string, startMs: number, endMs: number): Promise<RecordingItem | null> {
+    if (!this.bridge || !this.supports('screen.record.trim')) {
+      this.toast('无损裁剪需要在 Android App 内执行', 'info');
+      return null;
+    }
+    try {
+      const r = await this.bridge.native<{ item?: RecordingItem }>('screen.record.trim', { id, startMs, endMs });
+      if (r?.item) {
+        this.store.set((s) => ({ recordings: [r.item!, ...s.recordings.filter((x) => x.id !== r.item!.id)] }));
+        this.toast('无损精剪完成，已生成新作品并存入相册', 'info');
+        return r.item;
+      }
+      return null;
+    } catch (e) {
+      this.toast(this.errorText(e), 'error');
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------ 桌宠系统（v4.0 白模/组装/物理/行为/跨应用同步）
+
+  private petKv() {
+    return {
+      get: (k: string) => this.pluginKvGet(PET_NS, k),
+      set: (k: string, v: unknown) => this.pluginKvSet(PET_NS, k, v),
+      keys: () => this.pluginKvKeys(PET_NS),
+    };
+  }
+
+  async loadPetState(): Promise<PetStoreBundle> {
+    const bundle = await loadPetBundle(this.petKv());
+    this.store.set({ petBundle: bundle });
+    this.syncNativeOverlayPet(bundle);
+    return bundle;
+  }
+
+  async savePetBundle(next: PetStoreBundle, silent = false): Promise<void> {
+    this.store.set({ petBundle: next });
+    const kv = this.petKv();
+    await Promise.all([
+      savePetPrefs(kv, next.prefs),
+      savePetCharacters(kv, next.characters),
+      savePetCustomRigs(kv, next.customRigs),
+      savePetCustomParts(kv, next.customParts),
+      savePetCustomMotions(kv, next.customMotions),
+      savePetRules(kv, next.rules),
+    ]);
+    if (!silent) this.syncNativeOverlayPet(next);
+  }
+
+  async updatePetPrefs(patch: Partial<PetPrefs>): Promise<void> {
+    const cur = this.state.petBundle ?? (await this.loadPetState());
+    const nextPrefs: PetPrefs = {
+      ...cur.prefs,
+      ...patch,
+      scale: Math.max(0.5, Math.min(2.2, Number(patch.scale ?? cur.prefs.scale) || 1)),
+    };
+    const next = { ...cur, prefs: nextPrefs };
+    this.store.set({ petBundle: next });
+    await savePetPrefs(this.petKv(), nextPrefs);
+    this.syncNativeOverlayPet(next);
+  }
+
+  emitPetEvent(ev: WorldEvent): void {
+    if (!this.state.petBundle?.prefs.enabled) return;
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('polaris:pet-event', { detail: ev }));
+    }
+  }
+
+  dispatchPetIntents(intents: PetIntent[], characterId?: string): void {
+    if (!intents.length) return;
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('polaris:pet-intents', { detail: { intents, characterId } }));
+    }
+  }
+
+  notePetInteraction(summary: string): void {
+    const t = summary.trim();
+    if (!t) return;
+    this.petRecentActions = [...this.petRecentActions.slice(-5), t];
+  }
+
+  async vibrateLight(ms = 20): Promise<void> {
+    if (!this.bridge || !this.supports('vibrate')) return;
+    await this.bridge.native('vibrate', { ms: Math.max(10, Math.min(120, ms)) }).catch(() => {});
+  }
+
+  /** 手机端一站式 2D 角色生成（可完全不经对话 AI，由表单直调画图模型）：绿幕生图 → 本地 BFS 抠透明 → 可选眨眼/笑眼 → 存 temp: */
+  async generateAnimePetSprite(opts: {
+    name: string;
+    appearancePrompt: string;
+    gender?: 'female' | 'male' | 'neutral';
+    proportion?: 'normal' | 'chibi';
+    referenceImage?: string;
+    generateExpressions?: boolean;
+    onProgress?: (stage: string) => void;
+  }): Promise<{ basePath: string; blinkPath?: string; happyPath?: string; avatarPath?: string }> {
+    const proportion = opts.proportion === 'chibi' ? 'chibi' : 'normal';
+    const isNormal = proportion === 'normal';
+    const imgSize = isNormal ? '768x1024' : '1024x1024';
+    const safeSlug = (opts.name || 'pet').replace(/[^A-Za-z0-9\u4e00-\u9fa5_-]+/g, '_').slice(0, 18) || 'pet';
+    const basePrompt = buildAnimeSpriteGenPrompt(opts.appearancePrompt, opts.gender, proportion);
+
+    opts.onProgress?.('正在调用画图模型生成主立绘…');
+    const drawn = await this.drawImage({
+      prompt: basePrompt,
+      size: imgSize,
+      n: 1,
+      usePersona: false,
+      ...(opts.referenceImage ? { referenceImage: opts.referenceImage } : {}),
+      addToGallery: false,
+      scene: `桌宠·${opts.name}`,
+    });
+    const rawBaseUrl = drawn[0]?.dataUrl;
+    if (!rawBaseUrl) throw new Error('画图模型未返回有效图片');
+
+    opts.onProgress?.('正在本地离线抠透明并裁切头像…');
+    const cutBase = await autoCutoutSpriteDataUrl(rawBaseUrl, null, { proportion });
+    const saveDataUrl = async (fileName: string, dataUrl: string): Promise<string> => {
+      const m = /^data:([^;]+);base64,(.+)$/i.exec(dataUrl);
+      const saved = await this.writeTempFileItem({
+        name: fileName,
+        mime: m?.[1] || 'image/png',
+        data: m?.[2] || dataUrl,
+        source: 'draw',
+      });
+      return saved.path;
+    };
+    const basePath = await saveDataUrl(`pet_${safeSlug}_base.png`, cutBase.spriteDataUrl);
+    const avatarPath = await saveDataUrl(`pet_${safeSlug}_avatar.png`, cutBase.avatarDataUrl);
+
+    let blinkPath: string | undefined;
+    let happyPath: string | undefined;
+    if (opts.generateExpressions !== false) {
+      opts.onProgress?.('正在生成自然眨眼表情…');
+      try {
+        const blinkDrawn = await this.drawImage({
+          prompt:
+            'Keep the EXACT same character, EXACT same body proportions, pose, position, size, hair, outfit, and solid flat pure green #00FF00 background pixel-for-pixel. ONLY change the eyes to gently closed peaceful blinking eyelashes.',
+          size: imgSize,
+          n: 1,
+          referenceImage: rawBaseUrl,
+          addToGallery: false,
+          scene: `桌宠·${opts.name}·眨眼`,
+        });
+        if (blinkDrawn[0]?.dataUrl) {
+          const cutBlink = await autoCutoutSpriteDataUrl(blinkDrawn[0].dataUrl, cutBase.box, { proportion });
+          const blendedBlink = await blendFaceVariantDataUrl(cutBase.spriteDataUrl, cutBlink.spriteDataUrl, proportion);
+          blinkPath = await saveDataUrl(`pet_${safeSlug}_blink.png`, blendedBlink);
+        }
+      } catch {
+        /* 若画图上游不支持 img2img，静默降级为单图网格动画 */
+      }
+      opts.onProgress?.('正在生成明朗笑眼表情…');
+      try {
+        const happyDrawn = await this.drawImage({
+          prompt:
+            'Keep the EXACT same character, EXACT same body proportions, pose, position, size, hair, outfit, and solid flat pure green #00FF00 background pixel-for-pixel. ONLY change the expression to a bright joyful smile with curved smiling eyes (^ ^) and subtle blush.',
+          size: imgSize,
+          n: 1,
+          referenceImage: rawBaseUrl,
+          addToGallery: false,
+          scene: `桌宠·${opts.name}·开心`,
+        });
+        if (happyDrawn[0]?.dataUrl) {
+          const cutHappy = await autoCutoutSpriteDataUrl(happyDrawn[0].dataUrl, cutBase.box, { proportion });
+          const blendedHappy = await blendFaceVariantDataUrl(cutBase.spriteDataUrl, cutHappy.spriteDataUrl, proportion);
+          happyPath = await saveDataUrl(`pet_${safeSlug}_happy.png`, blendedHappy);
+        }
+      } catch {
+        /* 忽略可选笑眼失败 */
+      }
+    }
+    return { basePath, avatarPath, ...(blinkPath ? { blinkPath } : {}), ...(happyPath ? { happyPath } : {}) };
+  }
+
+  /** 将角色图片路径（./pet/*、temp:、data:）统一解析为可用于 <img> 或图生图参考的 dataUrl */
+  async resolvePetImageDataUrl(rawUrl: string): Promise<string | null> {
+    if (!rawUrl) return null;
+    if (rawUrl.startsWith('data:')) return rawUrl;
+    if (rawUrl.startsWith('temp:')) {
+      const res = await this.readTempFileItem(rawUrl);
+      if (!res?.content?.data) return null;
+      return `data:${res.meta.mime || 'image/png'};base64,${res.content.data}`;
+    }
+    try {
+      const resp = await fetch(rawUrl);
+      if (!resp.ok) return null;
+      const mime = resp.headers.get('content-type') || 'image/png';
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return `data:${mime};base64,${btoa(bin)}`;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 不经对话 AI，直连画图模型按当前角色主立绘为指定动作生成 1 张透明姿态帧 */
+  async generatePetMotionPoseFrame(opts: {
+    character: PetCharacterDoc;
+    motionId: string;
+    poseDesc: string;
+  }): Promise<string> {
+    const baseSrc = opts.character.atlas?.layers?.[0]?.url || opts.character.spriteBase?.idleUrl || '';
+    const refDataUrl = baseSrc ? await this.resolvePetImageDataUrl(baseSrc) : null;
+    const proportion = opts.character.proportion === 'chibi' ? 'chibi' : 'normal';
+    const imgSize = proportion === 'normal' ? '768x1024' : '1024x1024';
+    const prompt =
+      `Keep the EXACT same anime character identity, face, hair, clothing, and art style as the reference image, ` +
+      `full body head to shoes completely inside frame with generous margin, ` +
+      `action pose: ${opts.poseDesc.trim()}, ` +
+      `NO text, NO watermark, NO floor shadow, isolated cleanly on solid flat pure chroma-key green background #00FF00.`;
+    const drawn = await this.drawImage({
+      prompt,
+      size: imgSize,
+      n: 1,
+      usePersona: false,
+      ...(refDataUrl ? { referenceImage: refDataUrl } : {}),
+      addToGallery: false,
+      scene: `桌宠动作·${opts.character.name}·${opts.motionId}`,
+    });
+    const rawUrl = drawn[0]?.dataUrl;
+    if (!rawUrl) throw new Error('画图模型未返回姿态图片');
+    const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion });
+    const m = /^data:([^;]+);base64,(.+)$/i.exec(cut.spriteDataUrl);
+    const saved = await this.writeTempFileItem({
+      name: `${opts.character.id}_${opts.motionId}_gen_${Date.now().toString(36)}.png`,
+      mime: m?.[1] || 'image/png',
+      data: m?.[2] || cut.spriteDataUrl,
+      source: 'draw',
+    });
+    return saved.path;
+  }
+
+  /** 手动删除桌宠角色（内置角色记入 deletedSeedIds，刷新不复活） */
+  async deletePetCharacter(targetId: string): Promise<void> {
+    const cur = this.state.petBundle ?? (await this.loadPetState());
+    const next = removeCharacterFromBundle(cur, targetId);
+    await this.savePetBundle(next);
+  }
+
+  /** 一键恢复被删除的内置默认角色 */
+  async restoreDefaultPetCharacters(): Promise<void> {
+    const cur = this.state.petBundle ?? (await this.loadPetState());
+    const next = restoreDefaultSeedsInBundle(cur);
+    await this.savePetBundle(next);
+  }
+
+  /** Phase 2 桥接：把当前活跃桌宠外观（含漫级 128px 透明动漫头像）同步给 Android 原生悬浮窗 */
+  private syncNativeOverlayPet(bundle: PetStoreBundle): void {
+    if (!this.bridge || !this.supports('pet.overlay.sync')) return;
+    const enabled = bundle.prefs.enabled && bundle.prefs.nativeOverlayPet;
+    const active = bundle.characters.find((c) => c.id === bundle.prefs.activeCharacterId) ?? bundle.characters[0];
+    if (!enabled || !active) {
+      void this.bridge.native('pet.overlay.sync', { enabled: false }).catch(() => {});
+      return;
+    }
+    const earsId = active.equipped.ears?.[0]?.partId ?? '';
+    const hatId = active.equipped.hat?.[0]?.partId ?? '';
+    const avatarSrc = active.atlas?.avatarUrl || active.spriteBase?.idleUrl || '';
+    const pushSpec = (avatarBase64 = '') => {
+      void this.bridge
+        ?.native('pet.overlay.sync', {
+          enabled: true,
+          id: active.id,
+          name: active.name,
+          rigId: active.rigId,
+          palette: active.palette,
+          ears: earsId,
+          hat: hatId,
+          ...(avatarBase64 ? { avatarBase64 } : {}),
+        })
+        .catch(() => {});
+    };
+    if (!avatarSrc) {
+      pushSpec();
+      return;
+    }
+    if (avatarSrc.startsWith('temp:')) {
+      void this.readTempFileItem(avatarSrc)
+        .then((res) => pushSpec(res?.content?.data ?? ''))
+        .catch(() => pushSpec());
+      return;
+    }
+    if (avatarSrc.startsWith('data:image/')) {
+      const idx = avatarSrc.indexOf(',');
+      pushSpec(idx >= 0 ? avatarSrc.slice(idx + 1) : '');
+      return;
+    }
+    void fetch(avatarSrc)
+      .then((r) => (r.ok ? r.arrayBuffer() : null))
+      .then((buf) => {
+        if (!buf) return pushSpec();
+        const bytes = new Uint8Array(buf);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        pushSpec(btoa(bin));
+      })
+      .catch(() => pushSpec());
+  }
+
+  // ------------------------------------------------------------ 聊天室与主动发消息
+
+  private chatroomKv(): ChatroomKv {
+    if (!this.cachedChatroomKv) {
+      this.cachedChatroomKv = {
+        get: (k) => this.pluginKvGet(CHATROOM_NS, k),
+        set: (k, v) => this.pluginKvSet(CHATROOM_NS, k, v),
+        keys: () => this.pluginKvKeys(CHATROOM_NS),
+      };
+    }
+    return this.cachedChatroomKv;
+  }
+
+  private recordChatroomUsage(usage: Usage | undefined, modelId?: string): void {
+    if (!usage) return;
+    const inputTokens = usage.totalPromptTokens ?? usage.promptTokens ?? 0;
+    const outputTokens = usage.completionTokens ?? 0;
+    if (inputTokens <= 0 && outputTokens <= 0) return;
+    void recordTokenUsage(
+      {
+        get: (k) => this.pluginKvGet(TOKEN_LEDGER_NS, k),
+        set: (k, v) => this.pluginKvSet(TOKEN_LEDGER_NS, k, v),
+        keys: () => this.pluginKvKeys(TOKEN_LEDGER_NS),
+      },
+      {
+        at: Date.now(),
+        inputTokens,
+        outputTokens,
+        durationMs: 0,
+        tps: 0,
+        cachedTokens: usage.cacheReadTokens,
+        cacheCreationTokens: usage.cacheWriteTokens,
+        model: modelId || 'chatroom',
+      },
+    ).catch(() => {});
+  }
+
+  /** 将当前活跃聊天室/模型/情报源/去重状态同步到 Android 私有沙箱，供退应用后原生离线服务直接运行 */
+  private async syncOfflineProactiveSnapshot(bundle: ChatRoomBundle): Promise<void> {
+    if (!this.bridge || !this.supports('proactive.sync_snapshot')) return;
+    try {
+      const resolved = resolveActiveModel(this.state.settings, bundle.schedule.chatModelRef ?? bundle.schedule.scoutModelRef ?? undefined);
+      let llm: OfflineProactiveSnapshot['llm'] = null;
+      if (resolved) {
+        const proto = effectiveProtocol(resolved.provider, resolved.model);
+        const base = resolved.provider.baseUrl.replace(/\/+$/, '');
+        const path =
+          proto === 'anthropic'
+            ? (resolved.provider.chatPath && resolved.provider.chatPath !== '/chat/completions' ? resolved.provider.chatPath : '/v1/messages')
+            : (resolved.provider.chatPath || '/chat/completions');
+        const endpoint = base.endsWith(path) ? base : `${base}${path.startsWith('/') ? '' : '/'}${path}`;
+        llm = {
+          protocol: proto === 'anthropic' ? 'anthropic' : 'openai',
+          endpoint,
+          apiKey: resolved.provider.apiKey || '',
+          model: resolved.model.id,
+          headers: resolved.provider.headers ?? {},
+        };
+      }
+      const targetRoom = bundle.rooms.find((r) => r.proactiveEnabled) || bundle.rooms[0] || null;
+      const roomPersonas = targetRoom
+        ? targetRoom.memberIds
+            .map((id) => bundle.personas.find((p) => p.id === id))
+            .filter((p): p is NonNullable<typeof p> => Boolean(p))
+            .map((p) => ({ id: p.id, name: p.name, persona: p.persona }))
+        : [];
+      const seen = await loadSeenCache(this.chatroomKv());
+      const snapshot: OfflineProactiveSnapshot = {
+        version: 1,
+        syncedAt: Date.now(),
+        city: this.state.settings.map?.transitCity?.trim() || '',
+        llm,
+        schedule: {
+          enabled: bundle.schedule.enabled,
+          intervalMin: bundle.schedule.intervalMin,
+          dailyCap: bundle.schedule.dailyCap,
+          minCooldownMin: bundle.schedule.minCooldownMin,
+          quietEnabled: bundle.schedule.quietHours.enabled,
+          quietStart: bundle.schedule.quietHours.start,
+          quietEnd: bundle.schedule.quietHours.end,
+          activeWindows: bundle.schedule.activeWindows,
+          dailyBanterEnabled: bundle.schedule.dailyBanterEnabled,
+        },
+        room: targetRoom
+          ? {
+              id: targetRoom.id,
+              name: targetRoom.name,
+              mode: targetRoom.mode,
+              styleGuide: targetRoom.styleGuide,
+              cooldownMin: targetRoom.cooldownMin,
+              dailyCap: targetRoom.dailyCap,
+              lastProactiveAt: targetRoom.lastProactiveAt ?? 0,
+            }
+          : null,
+        personas: roomPersonas,
+        sources: bundle.sources
+          .filter((s) => s.enabled)
+          .slice(0, 8)
+          .map((s) => ({
+            id: s.id,
+            kind: s.kind,
+            title: s.title,
+            url: s.config.url,
+            query: s.config.query,
+            itemsPath: s.config.itemsPath,
+            titlePath: s.config.titlePath,
+            urlPath: s.config.urlPath,
+            snippetPath: s.config.snippetPath,
+          })),
+        seenUrls: seen.slice(-120).map((x) => x.urlKey),
+        seenTitleFps: seen.slice(-120).map((x) => x.titleFp),
+        todayDate: bundle.pulseMeta.todayDate,
+        todayGlobalCount: bundle.pulseMeta.todayGlobalCount,
+      };
+      await this.bridge.native('proactive.sync_snapshot', { snapshot });
+    } catch {
+      /* 桌面或网页桥静默忽略 */
+    }
+  }
+
+  /** 合流原生离线服务（退应用期间发出）及通知栏 RemoteInput 快捷回复 */
+  async drainOfflineProactiveInbox(): Promise<number> {
+    if (!this.bridge || !this.supports('proactive.drain_inbox')) return 0;
+    try {
+      const res = await this.bridge.native<{ entries?: OfflineInboxEntry[] }>('proactive.drain_inbox');
+      const entries = Array.isArray(res?.entries) ? res.entries : [];
+      if (!entries.length) return 0;
+      const { mergedMessages, quickReplies } = await mergeOfflineInbox(this.chatroomKv(), entries);
+      if (mergedMessages > 0) {
+        await this.refreshChatroomState();
+      }
+      for (const qr of quickReplies) {
+        void this.sendChatRoomMessage(qr.text, qr.roomId);
+      }
+      return mergedMessages;
+    } catch {
+      return 0;
+    }
+  }
+
+  async loadChatroomState(boot = false): Promise<ChatRoomBundle> {
+    const kv = this.chatroomKv();
+    const bundle = await loadChatRoomBundle(kv);
+    const activeId = bundle.rooms.some((r) => r.id === this.state.activeChatRoomId)
+      ? this.state.activeChatRoomId
+      : (bundle.rooms[0]?.id ?? 'room_banter');
+    const page = await loadRoomMessagesPage(kv, activeId, { limit: 60 });
+    this.store.set((s) => ({
+      chatroomBundle: bundle,
+      activeChatRoomId: activeId,
+      chatroomMessages: { ...s.chatroomMessages, [activeId]: page.messages },
+      chatroomHasMore: { ...s.chatroomHasMore, [activeId]: page.hasMore },
+      chatroomLoadedMonths: { ...s.chatroomLoadedMonths, [activeId]: page.loadedMonths },
+    }));
+    this.syncProactiveSchedule(bundle);
+    if (boot) {
+      void this.drainOfflineProactiveInbox().then(() => this.checkProactiveCatchUp(true));
+    }
+    return bundle;
+  }
+
+  async refreshChatroomState(roomId?: string): Promise<ChatRoomBundle> {
+    const kv = this.chatroomKv();
+    const bundle = await loadChatRoomBundle(kv);
+    const targetId =
+      roomId ||
+      (bundle.rooms.some((r) => r.id === this.state.activeChatRoomId)
+        ? this.state.activeChatRoomId
+        : (bundle.rooms[0]?.id ?? 'room_banter'));
+    const curLoaded = this.state.chatroomMessages[targetId]?.length ?? 60;
+    const page = await loadRoomMessagesPage(kv, targetId, { limit: Math.max(60, curLoaded) });
+    this.store.set((s) => ({
+      chatroomBundle: bundle,
+      activeChatRoomId: targetId,
+      chatroomMessages: { ...s.chatroomMessages, [targetId]: page.messages },
+      chatroomHasMore: { ...s.chatroomHasMore, [targetId]: page.hasMore },
+      chatroomLoadedMonths: { ...s.chatroomLoadedMonths, [targetId]: page.loadedMonths },
+    }));
+    this.syncProactiveSchedule(bundle);
+    return bundle;
+  }
+
+  async loadOlderChatRoomMessages(roomId: string): Promise<number> {
+    const loaded = this.state.chatroomLoadedMonths[roomId] ?? [];
+    const oldestMonth = loaded[0];
+    if (!oldestMonth) return 0;
+    const older = await loadRoomMessagesPage(this.chatroomKv(), roomId, { limit: 60, beforeMonth: oldestMonth });
+    if (!older.messages.length) {
+      this.store.set((s) => ({ chatroomHasMore: { ...s.chatroomHasMore, [roomId]: false } }));
+      return 0;
+    }
+    this.store.set((s) => {
+      const cur = s.chatroomMessages[roomId] ?? [];
+      const existing = new Set(cur.map((m) => m.id));
+      const prepend = older.messages.filter((m) => !existing.has(m.id));
+      return {
+        chatroomMessages: { ...s.chatroomMessages, [roomId]: [...prepend, ...cur] },
+        chatroomHasMore: { ...s.chatroomHasMore, [roomId]: older.hasMore },
+        chatroomLoadedMonths: { ...s.chatroomLoadedMonths, [roomId]: [...older.loadedMonths, ...loaded] },
+      };
+    });
+    return older.messages.length;
+  }
+
+  async searchChatRoomHistory(roomId: string, query: string): Promise<RoomMessage[]> {
+    return searchRoomMessages(this.chatroomKv(), roomId, query, 40);
+  }
+
+  openChatRoom(roomId?: string): void {
+    const bundle = this.state.chatroomBundle;
+    const targetId =
+      (roomId && bundle?.rooms.some((r) => r.id === roomId) ? roomId : null) ||
+      this.state.activeChatRoomId ||
+      bundle?.rooms[0]?.id ||
+      'room_banter';
+    this.store.set({
+      page: 'chatroom',
+      activeChatRoomId: targetId,
+      drawerOpen: false,
+      panelHubOpen: false,
+    });
+    void this.selectChatRoom(targetId);
+  }
+
+  closeChatRoom(): void {
+    this.store.set({ page: 'chat', chatroomConfigOpen: false });
+  }
+
+  setChatroomConfigOpen(open: boolean): void {
+    this.store.set({ chatroomConfigOpen: open });
+  }
+
+  async selectChatRoom(roomId: string): Promise<void> {
+    const kv = this.chatroomKv();
+    await clearRoomUnread(kv, roomId);
+    const [bundle, page] = await Promise.all([loadChatRoomBundle(kv), loadRoomMessagesPage(kv, roomId, { limit: 60 })]);
+    this.store.set((s) => ({
+      chatroomBundle: bundle,
+      activeChatRoomId: roomId,
+      chatroomMessages: { ...s.chatroomMessages, [roomId]: page.messages },
+      chatroomHasMore: { ...s.chatroomHasMore, [roomId]: page.hasMore },
+      chatroomLoadedMonths: { ...s.chatroomLoadedMonths, [roomId]: page.loadedMonths },
+    }));
+
+    // 进群微热场（Ambient Warmth）：久未打开且开启热闹模式时，静默由群友冒 2 句日常开场，告别冷清
+    const room = bundle.rooms.find((r) => r.id === roomId);
+    if (
+      room &&
+      room.proactiveEnabled &&
+      bundle.schedule.enabled &&
+      bundle.schedule.ambientWarmth &&
+      room.vibeLevel === 'lively' &&
+      !this.proactiveInFlight &&
+      page.messages.length > 0 &&
+      Date.now() - (room.lastActivityAt || 0) > Math.max(45, room.cooldownMin) * 60_000
+    ) {
+      void this.triggerProactivePulse({ roomId, trigger: 'ambient', mode: 'auto', force: false });
+    }
+  }
+
+  handleNavigateRoute(route: string): void {
+    const raw = String(route ?? '').trim();
+    if (!raw) return;
+    if (raw === 'chatroom' || raw.startsWith('chatroom:')) {
+      const roomId = raw.includes(':') ? raw.slice(raw.indexOf(':') + 1).trim() : undefined;
+      this.openChatRoom(roomId || undefined);
+      return;
+    }
+    if (raw === 'chat') {
+      this.store.set({ page: 'chat', drawerOpen: false, panelHubOpen: false });
+    }
+  }
+
+  private syncProactiveSchedule(bundle: ChatRoomBundle): void {
+    if (typeof window !== 'undefined') {
+      window.clearTimeout(this.proactiveTimer);
+    } else {
+      clearTimeout(this.proactiveTimer);
+    }
+    this.proactiveTimer = undefined;
+    void this.syncOfflineProactiveSnapshot(bundle);
+    if (!bundle.schedule.enabled) {
+      if (this.supports('proactive.cancel')) {
+        void this.bridge?.native('proactive.cancel').catch(() => {});
+      }
+      return;
+    }
+    const nextAt = computeNextPulseAt(bundle.schedule, Date.now());
+    const delayMs = Math.max(60_000, Math.min(nextAt - Date.now(), 6 * 3_600_000));
+    if (typeof window !== 'undefined') {
+      this.proactiveTimer = window.setTimeout(() => {
+        void this.triggerProactivePulse({ force: false, trigger: 'foreground' });
+      }, delayMs);
+    }
+    if (this.supports('proactive.schedule')) {
+      void this.bridge?.native('proactive.schedule', { triggerAt: nextAt, reason: 'chatroom' }).catch(() => {});
+    }
+  }
+
+  async checkProactiveCatchUp(fromBoot = false): Promise<void> {
+    if (!fromBoot) await this.drainOfflineProactiveInbox();
+    const bundle = this.state.chatroomBundle ?? (await loadChatRoomBundle(this.chatroomKv()));
+    if (!bundle.schedule.enabled) return;
+    let pendingFromNative = 0;
+    if (fromBoot && this.supports('proactive.consume_pending')) {
+      try {
+        const res = await this.bridge?.native<{ pendingAt?: number }>('proactive.consume_pending');
+        pendingFromNative = Number(res?.pendingAt ?? 0);
+      } catch {
+        /* 忽略 */
+      }
+    }
+    const now = Date.now();
+    const intervalMs = Math.max(15, bundle.schedule.intervalMin) * 60_000;
+    const overdue =
+      pendingFromNative > 0 ||
+      (bundle.pulseMeta.lastPulseAt > 0 && now - bundle.pulseMeta.lastPulseAt >= intervalMs);
+    if (overdue && !this.proactiveInFlight) {
+      void this.triggerProactivePulse({ force: false, trigger: 'foreground' });
+    }
+  }
+
+  private async browserExtractForWatch(url: string): Promise<{ title?: string; text: string }> {
+    if (!this.bridge || !this.supports('browser.open')) {
+      throw new Error('当前环境无原生轻浏览器');
+    }
+    const r = await this.bridge.native<{ title?: string; text?: string; error?: string }>('browser.open', {
+      url,
+      mode: 'collapsed',
+      background: true,
+      forceMode: true,
+    });
+    if (r?.error) throw new Error(r.error);
+    return { title: r?.title, text: String(r?.text ?? '') };
+  }
+
+  respondChatroomApproval(allow: boolean, skipAll = false): void {
+    if (skipAll && allow) {
+      this.approvalsSuppressed = true;
+    }
+    const resolve = this.chatroomApprovalResolve;
+    this.chatroomApprovalResolve = null;
+    this.store.set({ chatroomApproval: null });
+    resolve?.(allow);
+  }
+
+  private async runChatroomLlm(call: LlmTextCall): Promise<string> {
+    if (!this.bridge) throw new Error('尚未就绪');
+    const resolved = resolveActiveModel(this.state.settings, call.modelRef ?? undefined);
+    if (!resolved) throw new Error('请先在「设置 → 模型」配置一个可用对话模型');
+    const runner = chatFor(resolved.provider, resolved.model);
+
+    // 显式思考强度优先（来自设置面板），否则深度模式默认 high、快聊默认 off；仍保留 400 low/high/max 自愈
+    const effort: ThinkingEffort | null =
+      call.effortOverride !== undefined
+        ? call.effortOverride
+        : call.deep && resolved.model.capabilities.thinking
+          ? 'high'
+          : 'off';
+    const baseCfg = toModelConfig(resolved.provider, resolved.model, effort);
+    const thinkingOn = Boolean(resolved.model.capabilities.thinking && effort && effort !== 'off');
+    const minBudget = call.deep || thinkingOn
+      ? (resolved.model.capabilities.thinking ? 8192 : 3072)
+      : (resolved.model.capabilities.thinking ? 4096 : 2048);
+    const requested = Math.max(call.maxTokens ?? minBudget, minBudget);
+    const effectiveMaxTokens = baseCfg.maxTokens ? Math.min(baseCfg.maxTokens, requested) : requested;
+    const reqTimeout = call.deep || thinkingOn ? 180_000 : 90_000;
+    const userMessageContent: string | WireContentPart[] = call.userParts?.length ? call.userParts : call.user;
+
+    if (call.allowTools && resolved.model.capabilities.tools) {
+      // 全能力 100% 开放：直接复用主对话的 activeTools()，不再阉割任何工具或插件
+      const tools = this.activeTools(resolved.model.capabilities.vision, resolved.model.capabilities.tools);
+      const needsApproval = makeApprovalPolicy(
+        () => this.state.settings,
+        () => this.approvalsSuppressed,
+      );
+      if (tools.length > 0) {
+        const res = await runAgentLoop({
+          model: (msgs, opts) =>
+            runner(
+              { ...baseCfg, maxTokens: effectiveMaxTokens },
+              (req) => this.bridge!.relay(req),
+              msgs,
+              { ...opts, timeoutMs: reqTimeout },
+            ),
+          messages: [
+            { role: 'system', content: call.system },
+            { role: 'user', content: userMessageContent },
+          ],
+          tools,
+          signal: call.signal ?? new AbortController().signal,
+          config: {
+            maxSteps: call.deep ? 12 : Math.max(6, Math.min(12, this.state.settings.maxSteps || 8)),
+            needsApproval: (tool, args) => needsApproval(tool, args),
+          },
+          hooks: {
+            onDelta: (d) => call.onDelta?.(d),
+            onReasoning: (r) => call.onReasoning?.(r),
+            approve: async (tr, tool) =>
+              new Promise<boolean>((resolve) => {
+                const req: ApprovalRequest = {
+                  callId: tr.id,
+                  name: tr.name,
+                  label: tool.label || tr.name,
+                  summary: tool.summary?.(tr.args) || '',
+                  args: tr.args,
+                  risk: tool.risk,
+                };
+                this.chatroomApprovalResolve = resolve;
+                this.store.set({ chatroomApproval: req });
+                call.signal?.addEventListener(
+                  'abort',
+                  () => {
+                    if (this.chatroomApprovalResolve === resolve) {
+                      this.chatroomApprovalResolve = null;
+                      this.store.set({ chatroomApproval: null });
+                      resolve(false);
+                    }
+                  },
+                  { once: true },
+                );
+              }),
+            onToolStart: (tr) => {
+              const tdef = tools.find((x) => x.name === tr.name);
+              const label = tdef?.label || tr.name;
+              const summary = tdef?.summary?.(tr.args) || '';
+              call.onStatus?.(`正在${label}${summary ? `：${summary.slice(0, 20)}` : ''}…`);
+              call.onToolStep?.({
+                id: tr.id,
+                name: tr.name,
+                label,
+                summary: summary || undefined,
+                status: 'running',
+              });
+              call.onToolTrace?.(tr);
+            },
+            onToolArgsDelta: (tr) => {
+              call.onToolTrace?.(tr);
+            },
+            onToolEnd: (tr) => {
+              const tdef = tools.find((x) => x.name === tr.name);
+              const label = tdef?.label || tr.name;
+              const summary = tdef?.summary?.(tr.args) || '';
+              call.onToolStep?.({
+                id: tr.id,
+                name: tr.name,
+                label,
+                summary: summary || undefined,
+                status: tr.status === 'done' ? 'done' : 'error',
+                resultPreview: tr.result ? tr.result.slice(0, 240) : undefined,
+                durationMs: tr.durationMs,
+              });
+              call.onToolTrace?.(tr);
+            },
+            onUsage: (u) => {
+              call.onUsage?.(u, resolved.model.id);
+              this.recordChatroomUsage(u, resolved.model.id);
+            },
+            onMaxStepsSummary: ({ maxSteps }) => {
+              call.onStatus?.(`已达 ${maxSteps} 轮上限，正在整理当前结论…`);
+            },
+          },
+        });
+        if (res.stopped === 'error') {
+          throw new Error(res.error || '模型调用失败');
+        }
+        if (res.stopped === 'cancelled') {
+          throw new DOMException('已停止', 'AbortError');
+        }
+        return res.text;
+      }
+    }
+
+    const r = await runner(
+      { ...baseCfg, maxTokens: effectiveMaxTokens },
+      (req) => this.bridge!.relay(req),
+      [
+        { role: 'system', content: call.system },
+        { role: 'user', content: userMessageContent },
+      ],
+      {
+        timeoutMs: reqTimeout,
+        signal: call.signal,
+        onDelta: (d) => call.onDelta?.(d),
+        onReasoning: (rChunk) => call.onReasoning?.(rChunk),
+      },
+    );
+    if (r.usage) {
+      call.onUsage?.(r.usage, resolved.model.id);
+      this.recordChatroomUsage(r.usage, resolved.model.id);
+    }
+    return r.text;
+  }
+
+  /** 真人打字节奏逐条弹出：当前正在看本房间时按字数 450~1400ms 逐条出现，展示「xxx 正在输入…」 */
+  private async deliverRoomBubblesWithCadence(
+    room: ChatRoom,
+    messages: RoomMessage[],
+    opts: { markUnread?: boolean; markProactiveAt?: number } = {},
+  ): Promise<RoomMessage[]> {
+    const viewing = this.state.page === 'chatroom' && this.state.activeChatRoomId === room.id;
+    const reduceMotion = this.state.settings.ui.chrome.reduceMotion;
+    // 不在当前房间或只有 1 条时直接一次落库，避免后台无谓等待
+    if (!viewing || messages.length <= 1 || typeof window === 'undefined') {
+      await appendRoomMessages(this.chatroomKv(), room.id, messages, opts);
+      await this.refreshChatroomState(room.id);
+      return messages;
+    }
+
+    this.chatroomPlayCancel?.();
+    let cancelled = false;
+    this.chatroomPlayCancel = () => {
+      cancelled = true;
+    };
+
+    const delivered: RoomMessage[] = [];
+    try {
+      for (let i = 0; i < messages.length; i++) {
+        if (cancelled) break;
+        const msg = messages[i];
+        if (i > 0) {
+          this.store.set({ chatroomTypingName: msg.senderName });
+          const ms = reduceMotion ? 260 : Math.min(1350, Math.max(480, msg.text.length * 24));
+          await new Promise<void>((resolve) => {
+            const t = window.setTimeout(resolve, ms);
+            const prevCancel = this.chatroomPlayCancel;
+            this.chatroomPlayCancel = () => {
+              cancelled = true;
+              window.clearTimeout(t);
+              prevCancel?.();
+              resolve();
+            };
+          });
+          if (cancelled) break;
+        }
+        await appendRoomMessages(this.chatroomKv(), room.id, [msg], {
+          markUnread: false,
+          ...(i === messages.length - 1 && opts.markProactiveAt ? { markProactiveAt: opts.markProactiveAt } : {}),
+        });
+        delivered.push(msg);
+        await this.refreshChatroomState(room.id);
+      }
+      // 若用户中途插话打断播放，剩下的直接不打扰丢弃（更像真群聊被打断）
+      return delivered.length ? delivered : messages.slice(0, 1);
+    } finally {
+      this.chatroomPlayCancel = null;
+      this.store.set({ chatroomTypingName: '' });
+    }
+  }
+
+  private async notifyChatroomArrival(roomId: string, roomName: string, senderName: string, text: string): Promise<void> {
+    const snippet = text.length > 68 ? `${text.slice(0, 68)}…` : text;
+    this.emitPetEvent({ kind: 'chat.keyword', at: Date.now(), detail: `${senderName}：${snippet}` });
+    if (this.bridge) {
+      try {
+        await this.bridge.native('notify', {
+          title: roomName,
+          text: `${senderName}：${snippet}`,
+          route: `chatroom:${roomId}`,
+          channel: 'chatroom',
+        });
+      } catch {
+        /* 无通知权限时静默，保留未读红点 */
+      }
+    }
+  }
+
+  async triggerProactivePulse(
+    opts: {
+      roomId?: string;
+      topicHint?: string;
+      force?: boolean;
+      mode?: 'auto' | 'news' | 'daily' | 'deep_scout';
+      trigger?: 'foreground' | 'alarm' | 'manual' | 'offline' | 'ambient';
+    } = {},
+  ): Promise<PulseRunResult> {
+    if (this.proactiveInFlight) return this.proactiveInFlight;
+    if (!this.bridge) return { status: 'error', mode: 'news', messages: [], note: '应用尚未就绪' };
+    const isDeepScout = opts.mode === 'deep_scout';
+    this.store.set({
+      chatroomProactiveRunning: true,
+      chatroomProactiveStatus: isDeepScout ? '自主深度调研启动中…' : '群友刷手机中…',
+      ...(isDeepScout ? { chatroomLiveBubbles: [], chatroomLiveProcess: { mode: 'deep', tools: [], durationMs: 0 } } : {}),
+    });
+    const job = (async (): Promise<PulseRunResult> => {
+      try {
+        const res = await runProactivePulse(
+          {
+            kv: this.chatroomKv(),
+            relay: (req) => this.bridge!.relay(req),
+            llm: (c) => this.runChatroomLlm(c),
+            getSearchConfig: () => this.state.settings.webSearch,
+            getMemory: () => this.state.memory,
+            getTrustedLocalHosts: () => this.state.settings.trustedLocalHosts,
+            getCity: () => this.state.settings.map?.transitCity || '',
+            browserExtract: this.supports('browser.open') ? (u) => this.browserExtractForWatch(u) : undefined,
+            onProgress: (note) => this.store.set({ chatroomProactiveStatus: note }),
+            onSpoken: async (room: ChatRoom, msgs: RoomMessage[]) => {
+              const viewing = this.state.page === 'chatroom' && this.state.activeChatRoomId === room.id;
+              if (viewing) {
+                await clearRoomUnread(this.chatroomKv(), room.id);
+              } else {
+                const first = msgs[0];
+                if (first) void this.notifyChatroomArrival(room.id, room.name, first.senderName, first.text);
+              }
+            },
+          },
+          {
+            ...opts,
+            ...(isDeepScout
+              ? {
+                  onLiveBubbles: (live) => this.store.set({ chatroomLiveBubbles: live }),
+                  onProcessUpdate: (trace) => this.store.set({ chatroomLiveProcess: trace }),
+                }
+              : {}),
+            deliverBubbles: (room, msgs) =>
+              this.deliverRoomBubblesWithCadence(room, msgs, {
+                markUnread: !(this.state.page === 'chatroom' && this.state.activeChatRoomId === room.id),
+                markProactiveAt: Date.now(),
+              }),
+          },
+        );
+        await this.refreshChatroomState(res.roomId || this.state.activeChatRoomId);
+        if (opts.force && res.status !== 'spoken') {
+          this.toast(res.note, res.status === 'error' ? 'error' : 'info');
+        }
+        return res;
+      } catch (e) {
+        const note = e instanceof Error ? e.message : String(e);
+        if (opts.force) this.toast(`操作失败：${note}`, 'error');
+        return { status: 'error', mode: 'news', messages: [], note };
+      } finally {
+        this.proactiveInFlight = null;
+        this.store.set({
+          chatroomProactiveRunning: false,
+          chatroomProactiveStatus: '',
+          ...(isDeepScout ? { chatroomLiveBubbles: [], chatroomLiveProcess: null } : {}),
+        });
+      }
+    })();
+    this.proactiveInFlight = job;
+    return job;
+  }
+
+  setChatroomMode(mode: 'fast' | 'deep'): void {
+    this.store.set({ chatroomMode: mode });
+  }
+
+  setChatroomEffort(effort: ThinkingEffort | null): void {
+    this.store.set({ chatroomEffort: effort });
+  }
+
+  clearChatRoomLastError(): void {
+    this.store.set({ chatroomLastError: null });
+  }
+
+  retryChatRoomLastError(): void {
+    const err = this.state.chatroomLastError;
+    if (!err) return;
+    this.store.set({ chatroomLastError: null });
+    void this.sendChatRoomMessage(err.retryText, err.roomId, { replyTo: err.replyTo });
+  }
+
+  stopChatRoomSend(): void {
+    this.chatroomPlayCancel?.();
+    this.chatroomPlayCancel = null;
+    this.chatroomSendAbort?.abort();
+    this.chatroomSendAbort = null;
+    if (this.chatroomApprovalResolve) {
+      const r = this.chatroomApprovalResolve;
+      this.chatroomApprovalResolve = null;
+      r(false);
+    }
+    this.store.set({
+      chatroomSending: false,
+      chatroomProactiveStatus: '',
+      chatroomTypingName: '',
+      chatroomLiveBubbles: [],
+      chatroomLiveTools: [],
+      chatroomLiveProcess: null,
+      chatroomApproval: null,
+    });
+  }
+
+  /** 接收共享 Composer 的多模态 UserContent（文字 + 拍照/相册图片 + 文件），真实传图与文件进聊天室 */
+  async sendChatRoomContent(
+    content: UserContent,
+    roomId?: string,
+    opts: { replyTo?: ReplyQuote; deep?: boolean } = {},
+  ): Promise<void> {
+    if (typeof content === 'string') {
+      return this.sendChatRoomMessage(content, roomId, opts);
+    }
+    const targetId = roomId || this.state.activeChatRoomId;
+    const bundle = this.state.chatroomBundle;
+    const resolved = resolveActiveModel(this.state.settings, bundle?.schedule.chatModelRef ?? undefined);
+    const modelHasVision = Boolean(resolved?.model.capabilities.vision);
+
+    const textLines: string[] = [];
+    const attachments: RoomAttachment[] = [];
+    const userParts: WireContentPart[] = [];
+    let firstImageUrl: string | undefined;
+
+    for (const part of content) {
+      if (part.type === 'text') {
+        if (part.text.trim()) textLines.push(part.text.trim());
+      } else if (part.type === 'image') {
+        const dataUrl = `data:${part.mime};base64,${part.data}`;
+        if (!firstImageUrl) firstImageUrl = dataUrl;
+        let tempPath = part.tempPath;
+        if (!tempPath) {
+          try {
+            const saved = await saveTempFile(
+              {
+                get: (k) => this.pluginKvGet(TEMP_FILES_NS, k),
+                set: (k, v) => this.pluginKvSet(TEMP_FILES_NS, k, v),
+                keys: () => this.pluginKvKeys(TEMP_FILES_NS),
+              },
+              {
+                name: part.name || 'chatroom-photo.jpg',
+                mime: part.mime,
+                data: part.data,
+                source: 'upload',
+              },
+            );
+            tempPath = saved.path;
+          } catch {
+            /* 落盘失败仍继续传图 */
+          }
+        }
+        attachments.push({ kind: 'image', name: part.name || '图片', url: dataUrl, tempPath });
+        if (modelHasVision) {
+          userParts.push({ type: 'image_url', image_url: { url: dataUrl } });
+        } else if (tempPath) {
+          userParts.push({
+            type: 'text',
+            text: `[用户发送了图片 ${part.name || '图片'}，已存为 ${tempPath}；当前模型不支持直接看图，请调用 look({ path: "${tempPath}" }) 查看图片内容后再回复]`,
+          });
+        }
+      } else if (part.type === 'file') {
+        attachments.push({ kind: 'file', name: part.name, tempPath: part.tempPath });
+        if (part.text) {
+          userParts.push({
+            type: 'text',
+            text: `[附件文件：${part.name}]\n${part.text.slice(0, this.state.settings.runtime.fileTextLimit || 12000)}`,
+          });
+        } else {
+          userParts.push({ type: 'text', text: `[用户发送了文件：${part.name} (${part.mime})]` });
+        }
+      }
+    }
+
+    const displayText = textLines.join('\n') || (attachments.length ? `发了 ${attachments.map((a) => a.name).join('、')}` : '');
+    return this.sendChatRoomMessage(displayText, targetId, {
+      ...opts,
+      imageUrl: firstImageUrl,
+      attachments,
+      userParts,
+    });
+  }
+
+  async sendChatRoomMessage(
+    text: string,
+    roomId?: string,
+    opts: {
+      replyTo?: ReplyQuote;
+      imageUrl?: string;
+      imageDesc?: string;
+      attachments?: RoomAttachment[];
+      userParts?: WireContentPart[];
+      deep?: boolean;
+    } = {},
+  ): Promise<void> {
+    const clean = text.trim();
+    if ((!clean && !opts.imageUrl && !opts.attachments?.length) || this.state.chatroomSending) return;
+    this.chatroomPlayCancel?.();
+    const targetId = roomId || this.state.activeChatRoomId;
+    const useDeep = opts.deep ?? this.state.chatroomMode === 'deep';
+    const effortOverride = this.state.chatroomEffort ?? (useDeep ? 'high' : 'off');
+    const ac = new AbortController();
+    this.chatroomSendAbort = ac;
+    this.store.set({
+      chatroomSending: true,
+      chatroomProactiveStatus: useDeep ? '深度思考分析中…' : '',
+      chatroomLiveBubbles: [],
+      chatroomLiveTools: [],
+      chatroomLiveProcess: useDeep ? { mode: 'deep', tools: [], durationMs: 0 } : null,
+      chatroomApproval: null,
+      chatroomLastError: null,
+    });
+    try {
+      await runChatroomReply(
+        {
+          kv: this.chatroomKv(),
+          llm: (c) => this.runChatroomLlm(c),
+          getMemory: () => this.state.memory,
+        },
+        targetId,
+        clean || '[分享了一张图片]',
+        {
+          signal: ac.signal,
+          deep: useDeep,
+          effortOverride,
+          replyTo: opts.replyTo,
+          imageUrl: opts.imageUrl,
+          imageDesc: opts.imageDesc,
+          attachments: opts.attachments,
+          userParts: opts.userParts,
+          onUserSaved: () => {
+            void this.refreshChatroomState(targetId);
+          },
+          onStatus: (st) => this.store.set({ chatroomProactiveStatus: st }),
+          onLiveBubbles: (live) => {
+            const cur = live[live.length - 1];
+            this.store.set({
+              chatroomLiveBubbles: live,
+              ...(cur ? { chatroomTypingName: cur.senderName } : {}),
+            });
+          },
+          onLiveTools: (liveTools) => {
+            this.store.set({ chatroomLiveTools: liveTools });
+          },
+          onProcessUpdate: (trace) => {
+            this.store.set({ chatroomLiveProcess: trace });
+          },
+          deliverBubbles: (room, msgs) => this.deliverRoomBubblesWithCadence(room, msgs, { markUnread: false }),
+        },
+      );
+      await clearRoomUnread(this.chatroomKv(), targetId);
+      await this.refreshChatroomState(targetId);
+    } catch (e) {
+      if (!ac.signal.aborted) {
+        const msg = this.errorText(e);
+        this.store.set({
+          chatroomLastError: {
+            roomId: targetId,
+            text: msg,
+            retryText: clean || '[分享了一张图片]',
+            replyTo: opts.replyTo,
+          },
+        });
+        this.toast(`回复失败：${msg}`, 'error');
+      }
+      await this.refreshChatroomState(targetId);
+    } finally {
+      if (this.chatroomSendAbort === ac) this.chatroomSendAbort = null;
+      this.store.set({
+        chatroomSending: false,
+        chatroomProactiveStatus: '',
+        chatroomTypingName: '',
+        chatroomLiveBubbles: [],
+        chatroomLiveTools: [],
+        chatroomLiveProcess: null,
+        chatroomApproval: null,
+      });
+    }
+  }
+
+  async toggleChatRoomEmoji(roomId: string, msgId: string, emoji: string): Promise<void> {
+    const res = await toggleMessageEmojiReaction(this.chatroomKv(), roomId, msgId, emoji, 'user');
+    await this.refreshChatroomState(roomId);
+    if (res.added && res.topicTitle && (emoji === '😒' || emoji === '👎')) {
+      this.toast(`收到，后面少聊「${res.topicTitle}」`, 'info');
+    }
+  }
+
+  async deleteChatRoomMessage(roomId: string, msgId: string): Promise<void> {
+    await deleteRoomMessage(this.chatroomKv(), roomId, msgId);
+    await this.refreshChatroomState(roomId);
+  }
+
+  async rememberFromChatRoom(text: string): Promise<void> {
+    const clean = text.trim().slice(0, 180);
+    if (!clean) return;
+    if (!this.state.memory.includes(clean)) {
+      this.saveMemory([...this.state.memory, clean]);
+    }
+    this.toast('已记入长期记忆', 'info');
+  }
+
+  async upgradeChatroomPresets(): Promise<void> {
+    const r = await upgradeBuiltinPresets(this.chatroomKv());
+    await this.refreshChatroomState();
+    const total = r.addedRooms + r.addedPersonas + r.addedSources;
+    this.toast(
+      total > 0
+        ? `已补齐 ${r.addedRooms} 个群、${r.addedPersonas} 位角色、${r.addedSources} 路优质源`
+        : '当前已是最新活人氛围群与优质源配置',
+      'info',
+    );
+  }
+
+  async getBackgroundHealth(): Promise<{ ignoringBatteryOpt: boolean; platform: string }> {
+    const platform = this.state.device?.platform || this.bridge?.kind || 'web';
+    if (!this.bridge || !this.supports('bg.battery_opt_status')) {
+      return { ignoringBatteryOpt: false, platform };
+    }
+    try {
+      const r = await this.bridge.native<{ ignoring?: boolean }>('bg.battery_opt_status');
+      return { ignoringBatteryOpt: Boolean(r?.ignoring), platform };
+    } catch {
+      return { ignoringBatteryOpt: false, platform };
+    }
+  }
+
+  async reactChatRoomMessage(roomId: string, msgId: string, reaction: MessageReaction): Promise<void> {
+    const res = await applyMessageReaction(this.chatroomKv(), roomId, msgId, reaction);
+    await this.refreshChatroomState(roomId);
+    if (res.topicTitle) {
+      const tip =
+        reaction === 'like'
+          ? `已记住你喜欢「${res.topicTitle}」`
+          : reaction === 'mute_topic'
+            ? `已静音话题「${res.topicTitle}」`
+            : `后续会少聊「${res.topicTitle}」`;
+      this.toast(tip, 'info');
+    }
+  }
+
+  async mutateChatroomFromUi<T>(
+    target: EvolutionTarget,
+    summary: string,
+    mutator: (cur: T) => { next: T; summary?: string },
+  ): Promise<void> {
+    await mutateChatroomEntity<T>(this.chatroomKv(), target, 'user_ui', summary, mutator);
+    await this.refreshChatroomState();
+  }
+
+  async revertChatroomEvolution(logId: string): Promise<void> {
+    const res = await revertEvolutionEntry(this.chatroomKv(), logId);
+    await this.refreshChatroomState();
+    this.toast(res.message, res.ok ? 'info' : 'error');
+  }
+
+  async testWatchSourceNow(sourceId: string): Promise<{ ok: boolean; text: string }> {
+    if (!this.bridge) return { ok: false, text: '尚未就绪' };
+    const bundle = this.state.chatroomBundle ?? (await loadChatRoomBundle(this.chatroomKv()));
+    const src = bundle.sources.find((s) => s.id === sourceId);
+    if (!src) return { ok: false, text: '找不到情报源' };
+    try {
+      const res = await fetchWatchSource(
+        (req) => this.bridge!.relay(req),
+        src,
+        this.state.settings.webSearch,
+        { trustedLocalHosts: this.state.settings.trustedLocalHosts, maxItems: 4 },
+      );
+      const head = res.items.slice(0, 3).map((x, i) => `${i + 1}. ${x.title}`).join(' / ');
+      return { ok: true, text: `${res.note || '抓取成功'}${head ? `：${head}` : ''}` };
+    } catch (e) {
+      return { ok: false, text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async testWebSearchConfig(query = '2026 社保 最新政策'): Promise<{ ok: boolean; items: SearchResultItem[]; error?: string }> {
+    if (!this.bridge) return { ok: false, items: [], error: '尚未就绪' };
+    try {
+      const items = await runWebSearch((req) => this.bridge!.relay(req), this.state.settings.webSearch, query, {
+        maxResults: 4,
+        trustedLocalHosts: this.state.settings.trustedLocalHosts,
+      });
+      return { ok: true, items };
+    } catch (e) {
+      return { ok: false, items: [], error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  openSourceInBrowser(url: string, title?: string): void {
+    const clean = String(url ?? '').trim();
+    if (!clean) return;
+    void this.openBrowser({ url: clean, title, mode: 'full', ua: 'mobile', forceMode: true }).catch(() => {
+      void this.bridge?.native('open.url', { url: clean }).catch(() => {
+        if (typeof window !== 'undefined') window.open(clean, '_blank', 'noopener');
+      });
+    });
+  }
+
+  openExternalUrl(url: string): void {
+    const clean = String(url ?? '').trim();
+    if (!clean) return;
+    void this.bridge?.native('open.url', { url: clean }).catch(() => {
+      if (typeof window !== 'undefined') window.open(clean, '_blank', 'noopener');
+    });
+  }
+
+  async openBatteryOptSettings(): Promise<void> {
+    if (!this.bridge || !this.supports('bg.battery_opt_open')) {
+      this.toast('请在手机系统设置 → 应用管理 → Polaris 中开启「无限制/自启动」', 'info');
+      return;
+    }
+    try {
+      await this.bridge.native('bg.battery_opt_open');
+    } catch (e) {
+      this.toast(e instanceof Error ? e.message : '无法打开电池设置', 'error');
+    }
+  }
+}
+
+export const app = new AppController();

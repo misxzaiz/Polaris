@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 对话要联网（经应用内本地服务中继）；电脑伴生服务是局域网里的明文 HTTP，所以允许明文流量 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- 以下都是可选能力，用到时才在运行期申请 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />
+
+    <!-- Android 11 起应用默认看不到别的应用。不在这里声明要找谁，拍照和语音输入就会误判成「这台手机没有相应的应用」 -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize|uiMode|density|locale|layoutDirection"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- 从别的 App 分享文字、链接、图片、文件进来 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
+            <!-- 在别的应用里选中文字后选「Polaris」：文字直接进输入框 -->
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <!-- 配对链接：polaris-phone://computer?h=电脑地址和端口，t=令牌 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="polaris-phone" />
+            </intent-filter>
+        </activity>
+
+        <!-- 拍照时给相机应用写入照片用的私有出口（只暴露 cache 下的指定目录） -->
+        <provider
+            android:name=".CameraFileProvider"
+            android:authorities="phone.polaris.app.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- Shizuku 虚拟副屏授权 Binder 桥接 Provider -->
+        <provider
+            android:name=".ShizukuBridgeProvider"
+            android:authorities="phone.polaris.app.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- 前台保活服务：支持切后台继续运行流式任务与自动化 -->
+        <service
+            android:name=".PolarisKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 跨应用宣传录屏前台服务（支持 MediaProjection + 可选麦克风旁白） -->
+        <service
+            android:name=".PolarisScreenRecordService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|microphone" />
+
+        <!-- 全局悬浮球服务 -->
+        <service
+            android:name=".PolarisOverlayService"
+            android:exported="false" />
+
+        <!-- 离线本地定时提醒广播接收器 -->
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false" />
+
+        <!-- 聊天室主动巡检接力闹钟 & 通知栏快捷回复接收器 -->
+        <receiver
+            android:name=".ProactiveAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="phone.polaris.app.ACTION_CHATROOM_QUICK_REPLY" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 手机重启后自动恢复聊天室主动巡检闹钟 -->
+        <receiver
+            android:name=".ProactiveBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 退出应用后仍可独立抓源调模型发通知的离线原生服务 -->
+        <service
+            android:name=".ProactiveWorkerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 无线调试通知栏免切屏 6 位配对码接收器 -->
+        <receiver
+            android:name=".AdbPairingReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="phone.polaris.app.ACTION_ADB_PAIR_REPLY" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 无障碍跨 App 自动化服务（Phone Use，需用户在系统设置手动开启） -->
+        <service
+            android:name=".PolarisAccessibilityService"
+            android:exported="true"
+            android:label="Polaris 手机操控助手"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service" />
+        </service>
+
+        <!-- 系统通知栏监听服务（验证码提取 / 收付款自动记账，需用户手动授权） -->
+        <service
+            android:name=".PolarisNotificationListener"
+            android:exported="true"
+            android:label="Polaris 通知雷达"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>
