@@ -21,17 +21,14 @@ polaris-web/
 *.tar.gz
 
 # Tauri (Desktop)
-/src-tauri/target/
 /desktop/src-tauri/target/
-/src-tauri/gen/schemas/
 /desktop/src-tauri/gen/schemas/
-/src-tauri/dist-web/
 /desktop/src-tauri/dist-web/
 
 # Scratch / debugging notes (local-only)
 temp/
 
-# 运行时插件安装目录（pluginDiscovery 走 <DataRoot>/plugins，见 src-tauri/src/services/data_root.rs）。
+# 运行时插件安装目录（pluginDiscovery 走 <DataRoot>/plugins，见 desktop/src-tauri/src/services/data_root.rs）。
 # 数据根落在仓库根（dev/隔离环境）时产生；插件源码唯一权威在 Polaris-plugin 仓，此处产物不入库。
 # 例外：plugins/docs/ 是插件开发规范与规划文档（准入门约），随仓入库。
 /plugins/*
@@ -102,8 +99,6 @@ Desktop.ini
 .oprcli
 .claude
 .kiro
-.kirocrates/polaris-knowledge-mcp/target/
-crates/*/target/
 src-tauri/crates/*/target/
 desktop/src-tauri/crates/*/target/
 ngrok
@@ -115,7 +110,6 @@ ngrok
 *.apk
 
 # Auto-generated Tauri bindings
-/src-tauri/gen/
 /desktop/src-tauri/gen/
 
 # Local debugging artifacts
@@ -127,9 +121,7 @@ xhs_browser_region.png
 secrets/
 *.jks
 *.keystore
-/src-tauri/target-test/
 /desktop/src-tauri/target-test/
-/src-tauri/target-capbash-test/
 /desktop/src-tauri/target-capbash-test/
 /target-capbash-test/
 
