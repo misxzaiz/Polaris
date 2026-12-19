@@ -113,13 +113,13 @@ node computer/companion.mjs --pair
 
 ## 版本发布与 Tag 规范
 
-三端共享本仓库 Releases，通过 Tag 前缀清晰隔离，同时保障桌面端内置自动更新（`releases/latest/download/latest.json`）始终指向桌面最新正式版：
+三端共享本仓库 Releases，通过 Tag 前缀清晰隔离，`Latest` 跟随最后发布的版本：
 
 | 端 | Tag 规范 | 说明 |
 |---|---|---|
 | **Desktop (+ Web / Mobile)** | `v*`（如 `v11.3.0`） | 桌面安装包、无 GUI 独立 Web 包与 `latest.json` 更新清单 |
-| **Lite** | `lite-v*`（如 `lite-v0.5.0`） | Polaris Lite 便携分发包（不覆盖桌面 `latest`） |
-| **Phone** | `phone-v*`（如 `phone-v11.6.0`） | Polaris Phone Android APK（不覆盖桌面 `latest`） |
+| **Lite** | `lite-v*`（如 `lite-v0.4.7`） | Polaris Lite 便携分发包 |
+| **Phone** | `phone-v*`（如 `phone-v11.6.0`） | Polaris Phone Android APK |
 
 **发布说明**由 [`scripts/release-notes.sh`](scripts/release-notes.sh) 在打包时自动生成：正文只保留产品简介、下载/安装指引与一行变更概览，提交记录默认折叠且只统计对应子目录。修改该脚本或发布工作流时，`Release Notes Smoke` 会在 ubuntu / windows / macos 上先行验证。
 

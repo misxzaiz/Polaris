@@ -156,7 +156,6 @@ jobs:
           body: ${{ steps.notes.outputs.release_body }}
           draft: false
           prerelease: false
-          # 重要：绝不覆盖 releases/latest（桌面端自动更新依赖 latest/download/latest.json）
-          make_latest: false
+          make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
