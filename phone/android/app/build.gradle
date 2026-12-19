@@ -11,8 +11,8 @@ android {
         applicationId 'phone.polaris.app'
         minSdk 26
         targetSdk 35
-        versionCode 110500
-        versionName '11.5.0'
+        versionCode 110600
+        versionName '11.6.0'
     }
 
     signingConfigs {

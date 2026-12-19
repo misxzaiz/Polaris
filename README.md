@@ -12,7 +12,7 @@ Polaris 针对不同使用场景提供三种独立构建、各自自治的形态
 |---|---|---|---|---|---|
 | **Polaris Desktop** | [`desktop/`](desktop/) | `v11.3.0` | **全功能桌面工作台**：多引擎 CLI（Claude Code / Simple AI / OpenCode 等）、多会话网格、CodeMirror 6 编辑器、Git、终端、内置浏览器、MCP 工具链，并自带 `0.0.0.0` + Token 远程 Web 访问与无 GUI 独立 Web 服务 | Tauri 2 + Rust + React 19 + TypeScript + pnpm | [桌面端文档](desktop/README.md) · [Web 部署指南](desktop/docs/deployment/README.md) |
 | **Polaris Lite** | [`lite/`](lite/) | `v0.4.7` | **零业务微核轻量 Web 工作台**：核心零业务、一切皆插件（UI + Server 双入口），无需 Rust/桌面壳，浏览器即开即用，手机与电脑端均友好，适合轻量化自托管与快速扩展 | Node.js 22+ + React 18 + Vite + SQLite | [Lite 文档](lite/README.md) |
-| **Polaris Phone** | [`phone/`](phone/) | `v11.5.0` | **本地优先独立 Android AI 助手**：约 1 MB 纯 Java 原生壳，无需电脑与自建后端，直连 OpenAI / Anthropic 协议，内置 13 个离线工作台面板与 Phone Use 手机自动化，支持可选配对电脑伴生服务 | Pure Java Android + React 18 + Vite 5 + Node Companion | [Phone 文档](phone/README.md) |
+| **Polaris Phone** | [`phone/`](phone/) | `v11.6.0` | **本地优先独立 Android AI 助手**：约 1 MB 纯 Java 原生壳，无需电脑与自建后端，直连 OpenAI / Anthropic 协议，内置 13 个离线工作台面板与 Phone Use 手机自动化，支持可选配对电脑伴生服务 | Pure Java Android + React 18 + Vite 5 + Node Companion | [Phone 文档](phone/README.md) |
 
 ---
 
@@ -119,7 +119,7 @@ node computer/companion.mjs --pair
 |---|---|---|
 | **Desktop (+ Web / Mobile)** | `v*`（如 `v11.3.0`） | 桌面安装包、无 GUI 独立 Web 包与 `latest.json` 更新清单 |
 | **Lite** | `lite-v*`（如 `lite-v0.5.0`） | Polaris Lite 便携分发包（不覆盖桌面 `latest`） |
-| **Phone** | `phone-v*`（如 `phone-v11.5.0`） | Polaris Phone Android APK（不覆盖桌面 `latest`） |
+| **Phone** | `phone-v*`（如 `phone-v11.6.0`） | Polaris Phone Android APK（不覆盖桌面 `latest`） |
 
 **发布说明**由 [`scripts/release-notes.sh`](scripts/release-notes.sh) 在打包时自动生成：正文只保留产品简介、下载/安装指引与一行变更概览，提交记录默认折叠且只统计对应子目录。修改该脚本或发布工作流时，`Release Notes Smoke` 会在 ubuntu / windows / macos 上先行验证。
 
