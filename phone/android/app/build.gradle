@@ -11,8 +11,8 @@ android {
         applicationId 'phone.polaris.app'
         minSdk 26
         targetSdk 35
-        versionCode 53
-        versionName '5.3.1'
+        versionCode 110500
+        versionName '11.5.0'
     }
 
     buildTypes {

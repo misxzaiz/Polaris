@@ -45,6 +45,31 @@ jobs:
         with:
           gradle-version: '8.14.3'
 
+      # 还原与本地一致的固定 debug.keystore，避免每次 CI 随机生成新证书导致无法覆盖安装
+      - name: Restore Android debug keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${{ secrets.PHONE_DEBUG_KEYSTORE_BASE64 }}" || {
+            echo "FAIL: 缺少 Secret PHONE_DEBUG_KEYSTORE_BASE64，禁止回退到随机签名"
+            exit 1
+          }
+          mkdir -p "$HOME/.android"
+          printf '%s' "${{ secrets.PHONE_DEBUG_KEYSTORE_BASE64 }}" | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+
+          KT_OUT="$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey)"
+          echo "=== Keystore info ==="
+          printf '%s\n' "$KT_OUT" | grep -E "Alias name|Valid from|Signature algorithm|SHA256:" || true
+
+          EXPECTED_FP="$(printf '%s\n' "$KT_OUT" \
+            | awk '/SHA256:/ && !done { sub(/.*SHA256:[[:space:]]*/, ""); gsub(/[ :\r\n]/, ""); print tolower($0); done=1 }')"
+          if [ -z "$EXPECTED_FP" ]; then
+            echo "FAIL: 无法从 keystore 读取 SHA256 指纹"
+            exit 1
+          fi
+          echo "EXPECTED_CERT_SHA256=$EXPECTED_FP" >> "$GITHUB_ENV"
+
       - name: Install dependencies & build APK
         working-directory: phone
         shell: bash
@@ -55,6 +80,48 @@ jobs:
           npm run typecheck
           npm test
           npm run apk -- --online
+
+      - name: Verify APK signature and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./phone/package.json').version")"
+          APK="phone/release/polaris-phone-${VERSION}.apk"
+          test -f "$APK" || { echo "FAIL: 未找到产物 $APK"; ls -la phone/release/ || true; exit 1; }
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/lib/apksigner.jar"
+          AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
+
+          CERT_OUT="$(java -jar "$APKSIGNER" verify --print-certs "$APK")"
+          echo "=== APK certificate ==="
+          printf '%s\n' "$CERT_OUT"
+
+          ACTUAL_FP="$(printf '%s\n' "$CERT_OUT" \
+            | awk '/Signer #1 certificate SHA-256 digest/ && !done { sub(/.*digest:[[:space:]]*/, ""); gsub(/[ \r\n]/, ""); print tolower($0); done=1 }')"
+          echo "expected sha256: $EXPECTED_CERT_SHA256"
+          echo "actual   sha256: ${ACTUAL_FP:-<empty>}"
+          if [ -z "$ACTUAL_FP" ] || [ "$ACTUAL_FP" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "FAIL: APK 签名指纹与固定 keystore 不一致，将无法覆盖安装"
+            exit 1
+          fi
+          echo "PASS: APK 签名指纹与固定 keystore 一致"
+
+          BADGING="$("$AAPT2" dump badging "$APK" | awk '/^package:/ && !done { print; done=1 }')"
+          echo "=== APK package ==="
+          echo "$BADGING"
+          ACTUAL_VN="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          if [ "$ACTUAL_VN" != "$VERSION" ]; then
+            echo "FAIL: build.gradle versionName (${ACTUAL_VN:-<empty>}) 与 package.json ($VERSION) 不一致"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/phone-v* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#phone-v}"
+            if [ "$TAG_VER" != "$VERSION" ]; then
+              echo "FAIL: tag 版本 ($TAG_VER) 与 package.json ($VERSION) 不一致"
+              exit 1
+            fi
+          fi
+          echo "PASS: APK versionName ($ACTUAL_VN) 校验通过"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
