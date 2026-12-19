@@ -140,7 +140,16 @@ import {
   type TempFileSource,
 } from '../core/temp-files.ts';
 import { buildLookTool, describeActiveVisionModel, runVisionLook } from '../core/vision.ts';
-import { buildMediaTools, base64ToBytes as mediaBase64ToBytes } from '../core/media.ts';
+import {
+  buildMediaTools,
+  buildXlsxBytes,
+  bytesToBase64 as mediaBytesToBase64,
+  base64ToBytes as mediaBase64ToBytes,
+  parseDelimitedTable,
+  parseXlsxBytes,
+  sheetToCsv,
+  type SheetTabData,
+} from '../core/media.ts';
 import {
   PET_NS,
   buildAnimeSpriteGenPrompt,
@@ -447,7 +456,10 @@ const SAFE_SANDBOX_HOST_TOOLS = new Set([
   'clipboard_read',
   'speak',
   'translate',
+  'web_search',
+  'hot_radar',
   'web_fetch',
+  'web_fetch_batch',
   'map_search',
   'map_regeo',
   'map_route',
@@ -458,6 +470,7 @@ const SAFE_SANDBOX_HOST_TOOLS = new Set([
   'phone_hardware',
   'phone_sensors',
   'phone_schedule',
+  'phone_files',
   'browser_open',
   'browser_act',
   'look',
@@ -4722,10 +4735,26 @@ export class AppController {
     return this.repo?.pluginKvKeys ? this.repo.pluginKvKeys(pluginId) : [];
   }
 
-  /** 受控沙箱 HTTP 中继（解决 connect-src 'none' 下插件/HTML 应用无法联网问题，保持 SSRF 双保险与密钥插值） */
+  /** 受控沙箱 HTTP 免跨域中继（解决 connect-src 'none' 与跨域 CORS 限制；支持对象 body、自定义超时、base64 二进制响应、SSRF 双保险与密钥插值） */
   async pluginHttp(
-    req: { url: string; method?: string; headers?: Record<string, string>; body?: string },
-  ): Promise<{ ok: boolean; status: number; text: string; json?: unknown }> {
+    req: {
+      url: string;
+      method?: string;
+      headers?: Record<string, string>;
+      body?: unknown;
+      timeoutMs?: number;
+      responseType?: 'text' | 'json' | 'base64';
+    },
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    text: string;
+    json?: unknown;
+    base64?: string;
+    contentType?: string;
+    bytes?: number;
+    headers?: Record<string, string>;
+  }> {
     if (!this.bridge) throw new Error('桥尚未就绪');
     const secrets = this.state.settings.pluginSecrets;
     const sub = (tpl: string): string =>
@@ -4738,16 +4767,62 @@ export class AppController {
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers ?? {})) headers[k] = sub(String(v));
     const method = (req.method || 'GET').toUpperCase();
-    const body = req.body !== undefined ? sub(String(req.body)) : undefined;
-    const res = await this.bridge.relay({ url, method, headers, body, timeoutMs: 25_000 });
-    const text = (await res.text()).slice(0, 200_000);
+    let body: string | undefined;
+    if (req.body !== undefined && req.body !== null) {
+      if (typeof req.body === 'string') {
+        body = sub(req.body);
+      } else if (typeof req.body === 'object') {
+        body = sub(JSON.stringify(req.body));
+        const hasCt = Object.keys(headers).some((k) => k.toLowerCase() === 'content-type');
+        if (!hasCt) headers['Content-Type'] = 'application/json';
+      } else {
+        body = sub(String(req.body));
+      }
+    }
+    const rawTimeout = Number(req.timeoutMs);
+    const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.min(120_000, Math.max(1_000, Math.round(rawTimeout)))
+      : 30_000;
+    const res = await this.bridge.relay({ url, method, headers, body, timeoutMs });
+    const respHeaders: Record<string, string> = {};
+    const ct = res.headers?.get?.('content-type') || '';
+    if (ct) respHeaders['content-type'] = ct;
+    const cl = res.headers?.get?.('content-length') || '';
+    if (cl) respHeaders['content-length'] = cl;
+    const etag = res.headers?.get?.('etag') || '';
+    if (etag) respHeaders.etag = etag;
+
+    if (req.responseType === 'base64') {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.byteLength > 6 * 1024 * 1024) {
+        throw new Error(`响应体超过 6MB 二进制代理上限（实际 ${(buf.byteLength / 1024 / 1024).toFixed(1)}MB）`);
+      }
+      return {
+        ok: res.ok,
+        status: res.status,
+        text: '',
+        base64: mediaBytesToBase64(buf),
+        contentType: ct.split(';')[0].trim() || 'application/octet-stream',
+        bytes: buf.byteLength,
+        headers: respHeaders,
+      };
+    }
+
+    const text = (await res.text()).slice(0, 500_000);
     let json: unknown;
     try {
       json = JSON.parse(text);
     } catch {
       /* 非 JSON 正常 */
     }
-    return { ok: res.ok, status: res.status, text, ...(json !== undefined ? { json } : {}) };
+    return {
+      ok: res.ok,
+      status: res.status,
+      text,
+      ...(json !== undefined ? { json } : {}),
+      ...(ct ? { contentType: ct.split(';')[0].trim() } : {}),
+      headers: respHeaders,
+    };
   }
 
   /** 执行沙箱插件/应用调用的工具（支持本插件声明的工具 + 安全白名单宿主能力） */
@@ -4910,6 +4985,9 @@ export class AppController {
           },
           openPanel: (panelId, mode, initialData) => {
             if (mode === 'dock') {
+              if (initialData !== undefined) {
+                this.store.set({ panelProps: initialData });
+              }
               this.updateSettings({
                 ui: { ...this.state.settings.ui, dockPanelId: panelId },
                 galleryDock: {
@@ -6995,6 +7073,26 @@ export class AppController {
     return { text: r.text, model: resolved.model.id };
   }
 
+  /** 插件借用宿主独立视觉模型识图（支持 dataUrl / temp:... / gallery:<id> / https://...） */
+  async pluginAiVision(req: {
+    prompt?: string;
+    image?: string;
+    tempPath?: string;
+    path?: string;
+  }): Promise<{ text: string; model: string; label: string }> {
+    const rawPath = String(req.image || req.tempPath || req.path || '').trim();
+    if (!rawPath) throw new Error('请提供图片路径或 dataUrl（image / tempPath）');
+    return await runVisionLook(
+      {
+        getSettings: () => this.state.settings,
+        relay: (r) => this.relay(r),
+        tempKv: this.tempKv(),
+        getGalleryItems: () => this.state.galleryItems,
+      },
+      { path: rawPath, prompt: req.prompt?.trim() || undefined },
+    );
+  }
+
   // ------------------------------------------------------------ 多语翻译（偏好 / 快捷浮卡 / 整页翻译）
 
   private quickTranslateSeq = 0;
@@ -7212,15 +7310,387 @@ export class AppController {
     }
   }
 
+  /** 浏览器/桌面模式单文件选择回落（无 Android file.pick 时用隐藏 <input type="file"> 读取） */
+  private pickFileInBrowser(opts: { accept?: string | string[]; binary?: boolean; maxBytes?: number }): Promise<{
+    name: string;
+    mime: string;
+    size: number;
+    bytes: number;
+    text?: string;
+    base64?: string;
+    truncated?: boolean;
+  } | null> {
+    if (typeof document === 'undefined') {
+      return Promise.reject(new Error('当前运行环境不支持选择本机文件'));
+    }
+    const maxBytes = Math.max(4096, Math.min(8 * 1024 * 1024, Number(opts.maxBytes) || 8 * 1024 * 1024));
+    return new Promise((resolve, reject) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.style.display = 'none';
+      if (Array.isArray(opts.accept) && opts.accept.length) input.accept = opts.accept.join(',');
+      else if (typeof opts.accept === 'string' && opts.accept.trim()) input.accept = opts.accept.trim();
+
+      let done = false;
+      const cleanup = () => {
+        window.removeEventListener('focus', onFocus);
+        input.remove();
+      };
+      const finish = (val: Awaited<ReturnType<typeof this.pickFileInBrowser>>) => {
+        if (done) return;
+        done = true;
+        cleanup();
+        resolve(val);
+      };
+      const onFocus = () => {
+        // 浏览器取消文件框时不触发 change，短暂延迟后判定取消
+        window.setTimeout(() => {
+          if (!done && (!input.files || input.files.length === 0)) finish(null);
+        }, 400);
+      };
+      input.addEventListener('change', () => {
+        const file = input.files?.[0];
+        if (!file) {
+          finish(null);
+          return;
+        }
+        if (file.size > maxBytes) {
+          done = true;
+          cleanup();
+          reject(new Error(`所选文件超过 ${Math.round(maxBytes / 1024 / 1024)}MB 读取上限：${file.name}`));
+          return;
+        }
+        const mime = file.type || 'application/octet-stream';
+        const looksText =
+          !opts.binary &&
+          (mime.startsWith('text/') ||
+            mime.includes('json') ||
+            mime.includes('xml') ||
+            mime.includes('csv') ||
+            mime.includes('javascript') ||
+            /\.(txt|md|csv|tsv|json|xml|html|css|js|ts|log|yaml|yml|ini)$/i.test(file.name));
+        void file
+          .arrayBuffer()
+          .then((buf) => {
+            const bytes = new Uint8Array(buf);
+            if (looksText) {
+              finish({
+                name: file.name,
+                mime,
+                size: file.size,
+                bytes: bytes.byteLength,
+                text: new TextDecoder('utf-8', { fatal: false }).decode(bytes),
+                truncated: false,
+              });
+            } else {
+              finish({
+                name: file.name,
+                mime,
+                size: file.size,
+                bytes: bytes.byteLength,
+                base64: mediaBytesToBase64(bytes),
+                truncated: false,
+              });
+            }
+          })
+          .catch((err) => {
+            done = true;
+            cleanup();
+            reject(err);
+          });
+      });
+      document.body.appendChild(input);
+      window.addEventListener('focus', onFocus);
+      input.click();
+    });
+  }
+
+  /** 插件访问手机文件体系（单文件选择 / SAF 授权文件夹 / temp: 临时文件空间 / 二进制与文本保存） */
+  async pluginFilesOp(op: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+
+    if (op === 'pick') {
+      const accept = Array.isArray(args.accept)
+        ? (args.accept as unknown[]).map((x) => String(x)).filter(Boolean)
+        : typeof args.accept === 'string' && args.accept.trim()
+          ? args.accept.trim()
+          : undefined;
+      const binary = args.binary === true;
+      const maxBytes = typeof args.maxBytes === 'number' ? args.maxBytes : undefined;
+      if (this.supports('file.pick')) {
+        try {
+          return await this.bridge.native<{
+            name: string;
+            mime: string;
+            size: number;
+            bytes: number;
+            text?: string;
+            base64?: string;
+            truncated?: boolean;
+          }>('file.pick', {
+            ...(accept !== undefined ? { accept } : {}),
+            binary,
+            ...(maxBytes !== undefined ? { maxBytes } : {}),
+          });
+        } catch (e) {
+          if (e instanceof BridgeError && e.code === 'cancelled') return null;
+          throw e;
+        }
+      }
+      return await this.pickFileInBrowser({ accept, binary, maxBytes });
+    }
+
+    if (op === 'save') {
+      const name = String(args.name || 'export.txt').replace(/[\\/:*?"<>|]+/g, '_');
+      const mime = String(args.mime || (args.base64 ? 'application/octet-stream' : 'text/plain'));
+      const saved = await this.saveBinaryFile(
+        name,
+        mime,
+        typeof args.base64 === 'string' && args.base64
+          ? { base64: args.base64 }
+          : { text: String(args.text ?? args.content ?? '') },
+      );
+      return { ok: saved, name };
+    }
+
+    // SAF 授权文件夹操作
+    if (op === 'saf.pick') {
+      return await this.bridge.native<{ uri: string }>('saf.pick');
+    }
+    if (op === 'saf.list') {
+      return await this.bridge.native<{ uri?: string; files: Array<{ docId?: string; name: string; mime?: string; size: number; mtime?: number; dir: boolean }> }>('saf.list');
+    }
+    if (op === 'saf.read') {
+      const name = String(args.name ?? args.path ?? args.docId ?? '').trim();
+      if (!name) throw new Error('缺少文件名 name');
+      const binary = args.binary === true;
+      return await this.bridge.native<{ name: string; mime?: string; bytes?: number; truncated?: boolean; text?: string; base64?: string }>('saf.read', {
+        name,
+        path: name,
+        binary,
+      });
+    }
+    if (op === 'saf.write') {
+      const name = String(args.name ?? '').trim();
+      if (!name) throw new Error('缺少文件名 name');
+      const base64 = typeof args.base64 === 'string' ? args.base64.trim() : '';
+      const text = typeof args.text === 'string' ? args.text : '';
+      const mime = String(args.mime || (base64 ? 'application/octet-stream' : 'text/plain'));
+      return await this.bridge.native<{ name: string; bytes: number }>('saf.write', {
+        name,
+        mime,
+        ...(base64 ? { base64 } : { text }),
+      });
+    }
+    if (op === 'saf.delete') {
+      const name = String(args.name ?? args.docId ?? '').trim();
+      if (!name) throw new Error('缺少文件名 name');
+      return await this.bridge.native<{ deleted: boolean; name: string }>('saf.delete', { name });
+    }
+
+    // temp: 临时文件空间操作（与对话上传附件、AI 生成 Excel/媒体直接互通）
+    if (op === 'temp.list') {
+      const filter = (args.filter && typeof args.filter === 'object' ? args.filter : args) as {
+        q?: string;
+        kind?: 'image' | 'text' | 'other' | '';
+        limit?: number;
+      };
+      return await listTempFiles(this.tempKv(), {
+        q: typeof filter.q === 'string' ? filter.q : undefined,
+        kind: filter.kind === 'image' || filter.kind === 'text' || filter.kind === 'other' ? filter.kind : undefined,
+        limit: typeof filter.limit === 'number' ? filter.limit : 50,
+      });
+    }
+    if (op === 'temp.read') {
+      const path = String(args.path ?? args.name ?? '').trim();
+      if (!path) throw new Error('缺少临时文件路径 path');
+      const res = await readTempFile(this.tempKv(), path);
+      if (!res) return null;
+      return {
+        meta: res.meta,
+        text: res.content.text,
+        base64: res.content.data,
+        mime: res.content.mime,
+      };
+    }
+    if (op === 'temp.write') {
+      const name = String(args.name || '').trim() || 'file.txt';
+      const base64 = typeof args.base64 === 'string' ? args.base64 : typeof args.data === 'string' ? args.data : undefined;
+      const text = typeof args.text === 'string' ? args.text : undefined;
+      if (base64 === undefined && text === undefined) throw new Error('请提供 text 或 base64/data 内容');
+      const meta = await saveTempFile(this.tempKv(), {
+        ...(typeof args.path === 'string' && args.path.trim() ? { path: args.path.trim() } : {}),
+        name,
+        mime: typeof args.mime === 'string' ? args.mime : undefined,
+        ...(base64 !== undefined ? { data: base64 } : { text: text ?? '' }),
+        source: 'ai',
+        sessionId: this.state.sessionId ?? undefined,
+      });
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+      return meta;
+    }
+    if (op === 'temp.delete') {
+      const path = String(args.path ?? args.name ?? '').trim();
+      if (!path) throw new Error('缺少临时文件路径 path');
+      const ok = await deleteTempFile(this.tempKv(), path);
+      if (ok && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+      return { ok };
+    }
+
+    throw new Error(`不支持的文件操作：${op}`);
+  }
+
+  /** 插件调用宿主 Excel 表格解析/生成与拍照能力（复用无死锁纯 TS 表格引擎） */
+  async pluginMediaOp(op: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    if (op === 'takePhoto') {
+      const att = await this.takePhoto();
+      const part = att.part;
+      const mime = part.mime || 'image/jpeg';
+      const name = part.name || 'photo.jpg';
+      const base64 = part.data ?? '';
+      const size = 'size' in part && typeof part.size === 'number' ? part.size : Math.round((base64.length * 3) / 4);
+      let tempPath: string | undefined;
+      if (base64) {
+        const meta = await saveTempFile(this.tempKv(), {
+          name,
+          mime,
+          data: base64,
+          source: 'upload',
+          sessionId: this.state.sessionId ?? undefined,
+        }).catch(() => null);
+        if (meta) {
+          tempPath = meta.path;
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+        }
+      }
+      return {
+        name,
+        mime,
+        size,
+        dataUrl: base64 ? `data:${mime};base64,${base64}` : '',
+        base64,
+        ...(tempPath ? { tempPath } : {}),
+      };
+    }
+
+    if (op === 'parseSheet') {
+      let rawBase64 = typeof args.base64 === 'string' ? args.base64.trim() : '';
+      let rawText = typeof args.text === 'string' ? args.text : undefined;
+      let fileName = typeof args.name === 'string' ? args.name.trim() : '';
+      if (!rawBase64 && rawText === undefined && typeof args.tempPath === 'string' && args.tempPath.trim()) {
+        const found = await readTempFile(this.tempKv(), args.tempPath.trim());
+        if (!found) throw new Error(`找不到临时文件：${args.tempPath}`);
+        fileName = fileName || found.meta.name;
+        if (found.content.data) rawBase64 = found.content.data;
+        else if (found.content.text !== undefined) rawText = found.content.text;
+      }
+      if (rawBase64) {
+        const bytes = mediaBase64ToBytes(rawBase64);
+        // ZIP 魔数 PK\x03\x04 走 .xlsx 解析，否则尝试当 UTF-8 CSV/TSV 解析
+        if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
+          const sheets = await parseXlsxBytes(bytes);
+          return { format: 'xlsx', sheets };
+        }
+        const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        const sep = /\.tsv$/i.test(fileName) ? '\t' : ',';
+        const sh = parseDelimitedTable(decoded, sep);
+        if (fileName) sh.name = fileName.replace(/\.(csv|tsv)$/i, '') || 'Sheet1';
+        return { format: sep === '\t' ? 'tsv' : 'csv', sheets: [sh] };
+      }
+      if (rawText !== undefined) {
+        const sep = /\.tsv$/i.test(fileName) ? '\t' : ',';
+        const sh = parseDelimitedTable(rawText, sep);
+        if (fileName) sh.name = fileName.replace(/\.(csv|tsv)$/i, '') || 'Sheet1';
+        return { format: sep === '\t' ? 'tsv' : 'csv', sheets: [sh] };
+      }
+      throw new Error('parseSheet 需要提供 base64、text 或 tempPath');
+    }
+
+    if (op === 'buildSheet') {
+      const rawSheets: SheetTabData[] = Array.isArray(args.sheets) && args.sheets.length
+        ? (args.sheets as Array<Record<string, unknown>>).map((s, idx) => ({
+            name: String(s?.name || `Sheet${idx + 1}`),
+            headers: Array.isArray(s?.headers) ? s.headers.map((x) => String(x ?? '')) : [],
+            rows: Array.isArray(s?.rows)
+              ? (s.rows as unknown[]).map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? '')) : [String(r ?? '')]))
+              : [],
+          }))
+        : [
+            {
+              name: String(args.sheetName || 'Sheet1'),
+              headers: Array.isArray(args.headers) ? args.headers.map((x) => String(x ?? '')) : [],
+              rows: Array.isArray(args.rows)
+                ? (args.rows as unknown[]).map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? '')) : [String(r ?? '')]))
+                : [],
+            },
+          ];
+      if (!rawSheets.some((s) => s.headers.length || s.rows.length)) {
+        throw new Error('buildSheet 至少需要提供 headers/rows 或 sheets 数据');
+      }
+      const format = args.format === 'csv' ? 'csv' : 'xlsx';
+      const baseName = String(args.filename || 'table').replace(/\.(xlsx|csv)$/i, '').replace(/[\\/:*?"<>|]+/g, '_') || 'table';
+      const filename = `${baseName}.${format}`;
+      const mime = format === 'csv' ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+      let base64 = '';
+      let text: string | undefined;
+      let byteLength = 0;
+      if (format === 'csv') {
+        text = sheetToCsv(rawSheets[0]);
+        const bytes = new TextEncoder().encode(text);
+        byteLength = bytes.byteLength;
+        base64 = mediaBytesToBase64(bytes);
+      } else {
+        const bytes = await buildXlsxBytes(rawSheets);
+        byteLength = bytes.byteLength;
+        base64 = mediaBytesToBase64(bytes);
+      }
+      let tempPath: string | undefined;
+      if (args.saveToTemp === true) {
+        const meta = await saveTempFile(this.tempKv(), {
+          name: filename,
+          mime,
+          ...(text !== undefined ? { text } : { data: base64 }),
+          source: 'ai',
+          sessionId: this.state.sessionId ?? undefined,
+        });
+        tempPath = meta.path;
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
+      }
+      return { filename, mime, format, bytes: byteLength, base64, ...(text !== undefined ? { text } : {}), ...(tempPath ? { tempPath } : {}) };
+    }
+
+    throw new Error(`不支持的媒体动作：${op}`);
+  }
+
   /** 插件调用手机原生能力（统一受控出口） */
   async pluginDeviceOp(op: string, args: Record<string, unknown> = {}): Promise<unknown> {
     if (!this.bridge) throw new Error('桥尚未就绪');
     if (op === 'info') return await this.bridge.device();
     if (op === 'location') {
-      const cap = this.state.caps.find((c) => c.id === 'location');
-      const tool = cap?.tools.find((t) => t.name === 'location_get');
-      if (!tool) throw new Error('定位能力不可用');
-      return await tool.run({});
+      let p: { latitude: number; longitude: number; accuracy?: number; stale?: boolean };
+      try {
+        p = await this.bridge.native<typeof p>('location.get');
+      } catch (e) {
+        if (e instanceof BridgeError && e.code === 'permission' && this.bridge.kind === 'shell') {
+          const r = await this.bridge.native<{ granted?: boolean }>('permission.request', { permission: 'location' });
+          if (!r?.granted) throw new Error('用户没有授予定位权限');
+          p = await this.bridge.native<typeof p>('location.get');
+        } else {
+          throw e;
+        }
+      }
+      if (typeof p?.latitude !== 'number' || typeof p?.longitude !== 'number') {
+        throw new Error('没拿到有效的位置');
+      }
+      const accuracy = Math.round(p.accuracy ?? 0);
+      return {
+        latitude: p.latitude,
+        longitude: p.longitude,
+        accuracy,
+        coord: 'WGS84',
+        stale: Boolean(p.stale),
+        text: `当前位置：纬度 ${p.latitude}，经度 ${p.longitude}（精度约 ${accuracy} 米，WGS-84）`,
+      };
     }
     if (op === 'clipboard.read') return await this.bridge.native<{ text?: string }>('clipboard.read');
     if (op === 'clipboard.write') {
@@ -7233,10 +7703,13 @@ export class AppController {
       const cap = this.state.caps.find((c) => c.id === 'notify');
       const tool = cap?.tools.find((t) => t.name === 'notify');
       if (!tool) throw new Error('通知能力不可用');
-      return await tool.run({ title: String(args.title || 'Polaris'), text: String(args.text || '') });
+      return await tool.run({ title: String(args.title || 'Polaris'), text: String(args.text || args.title || '新提醒') });
     }
     if (op === 'vibrate') {
-      await this.bridge.native('vibrate', { ms: Math.min(2000, Math.max(50, Number(args.ms) || 200)) });
+      const payload = Array.isArray(args.pattern)
+        ? { pattern: args.pattern }
+        : { ms: Math.min(2000, Math.max(50, Number(args.ms) || 200)) };
+      await this.bridge.native('vibrate', payload);
       return { ok: true };
     }
     if (op === 'speak') {
@@ -7251,23 +7724,45 @@ export class AppController {
       await this.bridge.native('open.url', { url });
       return { ok: true };
     }
+    if (op === 'share') {
+      const title = String(args.title || '分享');
+      const text = [String(args.text || '').trim(), String(args.url || '').trim()].filter(Boolean).join('\n');
+      if (!text) throw new Error('缺少分享内容 text 或 url');
+      await this.bridge.native('share.content', { title, text });
+      return { ok: true };
+    }
+    if (op === 'battery') {
+      return await this.bridge.native('battery.info');
+    }
+    if (op === 'network') {
+      return await this.bridge.native('network.info');
+    }
+    if (op === 'hardware') {
+      const action = String(args.action ?? '').trim();
+      if (!action) throw new Error('缺少硬件动作 action');
+      const rest = { ...args };
+      delete rest.op;
+      return await this.invokePluginTool(undefined, 'phone_hardware', { ...rest, action });
+    }
+    if (op === 'sensors') {
+      const action = String(args.action ?? 'read').trim();
+      const rest = { ...args };
+      delete rest.op;
+      return await this.invokePluginTool(undefined, 'phone_sensors', { ...rest, action });
+    }
+    if (op === 'schedule') {
+      const action = String(args.action ?? '').trim();
+      if (!action) throw new Error('缺少日程动作 action');
+      const rest = { ...args };
+      delete rest.op;
+      return await this.invokePluginTool(undefined, 'phone_schedule', { ...rest, action });
+    }
     if (op === 'saveFile') {
-      const name = String(args.name || 'export.txt').replace(/[\\/:*?"<>|]/g, '_');
-      const mime = String(args.mime || 'text/plain');
-      const text = String(args.text ?? '');
-      const saved = await this.saveTextFile(name, mime, text);
-      if (!saved && typeof document !== 'undefined') {
-        const blob = new Blob([text], { type: mime });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      }
-      return { ok: true, name };
+      const name = String(args.name || 'export.txt').replace(/[\\/:*?"<>|]+/g, '_');
+      const base64 = typeof args.base64 === 'string' && args.base64.trim() ? args.base64.trim() : '';
+      const mime = String(args.mime || (base64 ? 'application/octet-stream' : 'text/plain'));
+      const saved = await this.saveBinaryFile(name, mime, base64 ? { base64 } : { text: String(args.text ?? '') });
+      return { ok: saved, name };
     }
     throw new Error(`不支持的设备动作：${op}`);
   }

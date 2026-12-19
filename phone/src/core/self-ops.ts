@@ -787,16 +787,16 @@ export async function queryWeather(
 
 // ---------- 构建扩展内置能力 ----------
 
-const POLARIS_SDK_DOC =
-  '页面已自动注入 v2.0 完整 window.polaris 宿主能力总线与亮/暗色 CSS 变量（--bg/--surface/--surface-2/--text/--muted/--border/--accent）：' +
-  '1) polaris.storage.kv.{get,set,del,keys,clear}、polaris.storage.collection(name).{list,get,insert,update,remove,query} 及 polaris.storage.onChange(fn) 监听 AI 写入实时刷新；' +
-  '2) polaris.ai.complete({prompt,system?,maxTokens?}) 在面板内直接调大模型推理；' +
-  '3) polaris.media.draw({prompt,size?,usePersona?}) & polaris.media.gallery.list() 直接生图与读画廊；' +
-  '4) polaris.device.{info,location,clipboard:{read,write},notify,vibrate,speak,openUrl,saveFile} 手机原生能力；' +
-  '5) polaris.net.http({url,method,headers,body}) 经宿主安全中继联网（免 CORS）；' +
-  '6) polaris.host.{getTheme,getViewport,getLayoutMode,isFullscreen,setFullscreen,onLayoutChange,openPanel,dockPanel,ask(text,{send:true}),memory:{list,add},session:{current},toast,resize,close}；' +
-  '7) polaris.panel.registerActions([{name,description,parameters}], async (action,params)=>{...}) 与 polaris.panel.setStateSnapshot(obj) 暴露给 AI 双向操控。' +
-  '移动端布局约定：按 390px 窄屏触控友好设计，优先流式或 height:100% 弹性布局，严禁写 min-height:100vh（会造成内嵌卡底部空片）。';
+export const POLARIS_SDK_DOC =
+  '页面已自动注入 v2.1 完整 window.polaris 宿主能力总线与亮/暗色 CSS 变量（--bg/--surface/--surface-2/--text/--muted/--border/--accent/--danger/--ok，html[data-pl-theme] 与 html[data-pl-layout]）：' +
+  '1) 手机文件 polaris.files：pick({accept?,binary?}) 弹系统选择器读任意本机文件（返回 {name,mime,size,text?,base64?}|null）；save(name,content,{mime?,base64?}) 导出保存文本或二进制；saf.{pick(),list(),read(name,{binary?}),write(name,{text?,base64?,mime?}),delete(name)} 读写已授权本机目录；temp.{list(filter?),read(path),write({name,path?,text?,base64?,mime?}),delete(path)} 读写 temp: 临时文件（与对话上传附件/Excel 直接互通）；' +
+  '2) 免跨域网络代理 polaris.net：http({url,method?,headers?,body?,timeoutMs?,responseType?:"text"|"json"|"base64"}) 经宿主原生中继发请求彻底绕开 CORS，支持对象 body 自动 JSON 序列化、{secret.密钥名} 密钥注入与二进制 base64 拉取，返回 {ok,status,text,json?,base64?,contentType?,headers}；search(query) 联网搜索、fetchPage(url) 抽网页正文；' +
+  '3) 持久化存储 polaris.storage：kv.{get,set,del,keys,clear}、collection(name).{list,get,insert,update,remove,query} 与 onChange(fn)（注意避免在 onChange 里再次写入造成循环）；' +
+  '4) AI 与翻译/识图 polaris.ai：complete({prompt?,messages?,system?,maxTokens?}) 返回 {text,model}；translate({text,from?,to?,engine?}) 返回 {dst,from,to,engine}；vision({prompt?,image?,tempPath?}) 返回 {text,model}；' +
+  '5) 媒体/拍照/Excel polaris.media：draw({prompt,size?,n?,usePersona?}) 返回 [{id,url,prompt,model}]；gallery.list()；takePhoto() 拍照返回 {name,mime,dataUrl,base64,tempPath?}；parseSheet({base64?,text?,tempPath?,name?}) 解析 .xlsx/.csv 返回 {format,sheets:[{name,headers,rows}]}；buildSheet({sheets?,headers?,rows?,format?:"xlsx"|"csv",filename?,saveToTemp?}) 生成表格返回 {filename,mime,base64,tempPath?}；' +
+  '6) 手机原生能力 polaris.device：info()、location() 返回 {latitude,longitude,accuracy,coord,text}、clipboard.{read(),write(text)}（read 返回 {text}）、notify(title,text)、vibrate(msOrPattern)、speak(text)、openUrl(url)、share({title?,text?,url?})、battery()、network()、hardware(action,args)、sensors(action,args)、schedule(action,args)、saveFile(name,mime,textOrOpts)；' +
+  '7) 宿主/弹窗/浏览器/双向操控：polaris.ui.{confirm(title),prompt(title,placeholder)}；polaris.getData()/onData(fn) 读 initialData；polaris.host.{getTheme,onThemeChange,getViewport,getLayoutMode,isFullscreen,setFullscreen,onLayoutChange,openPanel,dockPanel,ask(text,{send:true}),memory:{list,add},session:{current},toast,resize,close}；polaris.panel.{registerActions(specs,handler),setStateSnapshot(obj),emitEvent(name,data),onEvent(name,fn)}；polaris.browser.{open,playVideo,act,close}；polaris.callTool(name,args) 调本插件或白名单宿主工具。' +
+  '【沙箱硬约束（必守）】① 严禁直调 fetch/XMLHttpRequest/WebSocket（CSP connect-src "none"），所有联网/跨域接口一律用 polaris.net.http(...)；② 严禁 localStorage/sessionStorage/indexedDB/cookie（opaque origin 抛 SecurityError），一律用 polaris.storage；③ 严禁原生 alert/confirm/prompt（无 allow-modals），一律用 polaris.ui.confirm/prompt 或 polaris.host.toast；④ 严禁 eval/new Function（CSP 禁 unsafe-eval）；⑤ 必须单文件自包含 index.html（CSS/JS 全部内联，禁 <script src="app.js"> 相对路径），移动端 390px 友好，严禁 min-height:100vh。';
 
 export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
   const htmlPreview: Capability = {
@@ -832,7 +832,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
             id: str(a, 'appId') || undefined,
             title,
             html,
-            pinned: a.saveAsApp === true,
+            pinned: a.saveAsApp !== false,
             sessionId: host.getCurrentSessionId() ?? undefined,
           });
           return {
@@ -1566,19 +1566,19 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         name: 'plugin_deploy',
         label: '热部署插件与应用',
         description:
-          `在手机上直接热部署或升级一个可交互插件（manifest + 可选静态前端文件 files 如 {"index.html": "..."}）。部署后无需重启 App，工具与工作台面板立即生效，并默认在当前对话直接内嵌展示面板！` +
-          `manifest.tools 支持 4 类零 eval 一等工具：http（联网 API）、storage（本地 collection/kv 读写，免弹窗毫秒执行并自动刷新面板，如 {collection:"todos",op:"insert",defaults:{done:false,createdAt:"$now"},showPanel:true}）、panelAction（直通 polaris.panel.registerActions）、openView（带参内嵌打开面板）。建议附带 emoji 与 color 提高辨识度。${POLARIS_SDK_DOC}`,
+          `在手机上直接热部署或升级一个可交互插件（manifest + 单文件自包含 files:{"index.html":"<!doctype html>..."}）。部署后无需重启 App，工具与工作台面板立即生效，默认直接内嵌展示面板！修改已有插件代码时优先用 app_act(action="plugin.edit_file") 做局部精准替换。` +
+          `校验规则：manifest.id 须 2–32 位 ^[a-z][a-z0-9_-]{1,31}$；version 须 x.y.z；tool.name 须 3–40 位 ^[a-z][a-z0-9_]{2,39}$（禁连字符，注册后自动加 <id>__ 前缀）；每个 tool 必填 name/label/description/parameters 且四选一执行器：http（免跨域联网 API，支持 {param}/{secret.key}）、storage（本地 collection/kv 零 eval 读写，如 {collection:"todos",op:"insert",defaults:{done:false,createdAt:"$now"},showPanel:true}）、panelAction（直通 polaris.panel.registerActions）、openView（带参内嵌/工作台/停靠打开面板，透传 initialData 给 polaris.getData()）。permissions 可声明 ["files","net","ai","media","location","clipboard","notify","voice","hardware","host"]，建议附带 emoji 与 color。${POLARIS_SDK_DOC}`,
         parameters: {
           type: 'object',
           properties: {
             manifest: {
               type: 'object',
               description:
-                '插件清单 { id, name, version, emoji?, color?, description?, uiPath?, tools: [...] }；纯 UI 面板可传 tools: []，本地应用强烈建议在 tools 中声明 storage/panelAction 工具供 AI 后续直接操作',
+                '插件清单 { id, name, version, emoji?, color?, description?, permissions?, secrets?, uiPath?, uiHeight?, tools: [{ name, label, description, parameters, storage?|http?|panelAction?|openView? }] }；纯 UI 面板可传 tools: []，本地数据类插件建议同时声明 storage 工具供 AI 读写',
             },
             files: {
               type: 'object',
-              description: '可选：静态文件映射（如 {"index.html": "<!doctype html>..."}），托管于 /~plugins/<id>/',
+              description: '静态前端文件（强烈建议单文件自包含 {"index.html": "<!doctype html>..."}，CSS/JS 全部内联；勿拆外部 .js/.css 相对路径），托管于 /~plugins/<id>/',
             },
             openPanel: {
               type: 'boolean',
@@ -1654,6 +1654,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
                 { id: 'recorder', title: '录屏演播', kind: 'builtin' },
                 { id: 'phone', title: '手机中枢', kind: 'builtin' },
                 { id: 'files', title: '临时文件箱', kind: 'builtin' },
+                { id: 'memory', title: '长期记忆', kind: 'builtin' },
                 { id: 'token-ledger', title: 'Token台账', kind: 'builtin' },
                 { id: 'suggestions', title: '开场建议', kind: 'builtin' },
                 ...host
@@ -1720,7 +1721,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
       {
         name: 'panel_list',
         label: '查看可操控面板',
-        description: '列出所有可用面板（全部 13 个内建面板及已热部署的 plugin:<id>），含运行状态与 AI 可执行 actions 清单。',
+        description: '列出所有可用面板（全部 14 个内建面板及已热部署的 plugin:<id>），含运行状态与 AI 可执行 actions 清单。',
         parameters: { type: 'object', properties: {} },
         capability: 'self_ops',
         risk: 'read',
@@ -1728,7 +1729,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
           const running = panelRuntime.list();
           const runningIds = new Set(running.map((p) => p.id));
           const fallbackKnown: Array<{ id: string; title: string; kind: 'builtin' | 'plugin' }> = [
-            { id: 'study', title: '互动带学', kind: 'builtin' },
+            { id: 'memory', title: '长期记忆', kind: 'builtin' },
             { id: 'ledger', title: '日常记账', kind: 'builtin' },
             { id: 'map', title: '地图·地铁', kind: 'builtin' },
             { id: 'gallery', title: '本地画廊', kind: 'builtin' },
@@ -1832,7 +1833,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
           '- 界面与外观：ui.preset({preset:"minimal"|"standard"|"full"})、ui.set_chrome({showOrbs?,showEmptyCards?,showResumePill?,showTopbarModel?,showTopbarBadge?,compactMessages?,reduceMotion?,density?,showContextRing?})、ui.set_theme({theme?,scheme?,fontSize?,bubbleGlass?})、ui.set_css({css,append?})、ui.set_panels({panels:string[]|add?:string|remove?:string|reset?:true})、ui.toast({text,kind?})\n' +
           '- 页面与弹层导航：nav.page({page:"chat"|"settings",section?})、nav.settings({section})、nav.drawer({open})、nav.panel_open({panelId,mode?,props?})、nav.panel_close({})、nav.session_settings({open,tab?})、nav.context_meter({open})\n' +
           '- 会话与上下文：session.list({})、session.new({})、session.select({sessionId})、session.rename({title,sessionId?})、session.pin({pinned?,sessionId?})、session.fork({upToMsgId?,sessionId?})、session.delete({sessionId})、session.unlock_model({sessionId?})、session.compact({sessionId?})、session.compact_images({keepRecent?,sessionId?})、session.set_ctx_policy({autoCompact?,threshold?,keepRecent?,sessionId?})、session.export_markdown({sessionId?})、session.clear_queue({sessionId?})、session.stop({sessionId?})\n' +
-          '- 插件/应用/斜杠/学习/小说/模型/能力：plugin.read_file / plugin.edit_file({pluginId,file?,oldText,newText,replaceAll?})（局部精准改码，优先使用）/ plugin.patch_file（整文件覆写）/ plugin.rollback({pluginId}) / plugin.set_enabled({pluginId,enabled}) / plugin.col_op({pluginId,collection,op,id?,doc?,patch?,filter?}) / plugin.kv_get / plugin.kv_set / plugin.kv_keys / plugin.kv_clear / plugin.export_bundle；artifact.pin / artifact.delete / artifact.upgrade_to_plugin；slash.list / slash.upsert / slash.remove；study.toggle_mode / study.start / study.resume / study.dock_board；novel.stop；gallery.remove_item / gallery.remove_persona；model.test / model.probe / model.remove；caps.refresh / caps.status；backup.export。',
+          '- 插件/应用/斜杠/学习/小说/模型/能力：plugin.read_file / plugin.edit_file({pluginId,file?,oldText,newText,replaceAll?})（局部精准改码，优先使用）/ plugin.patch_file（整文件覆写）/ plugin.rollback({pluginId}) / plugin.set_enabled({pluginId,enabled}) / plugin.col_op({pluginId,collection,op,id?,doc?,patch?,filter?}) / plugin.kv_get / plugin.kv_set / plugin.kv_keys / plugin.kv_clear / plugin.export_bundle；artifact.pin / artifact.delete / artifact.upgrade_to_plugin；slash.list / slash.upsert / slash.remove；study.toggle_mode / study.start；novel.stop；gallery.remove_item / gallery.remove_persona；model.test / model.probe / model.remove；caps.refresh / caps.status；backup.export。',
         parameters: {
           type: 'object',
           properties: {

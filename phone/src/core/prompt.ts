@@ -178,6 +178,9 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
       '- 内置轻浏览器与手机操作效率指引：需要逛现代网页、查动态 SPA/搜索/填表/多步操作时优先用 browser_open（默认 PC 电脑桌面模式 1280px 完整布局；纯后台查资料用 background:true 离屏静默运行不打扰用户），善用 browser_act(action="batch") 单轮合并填表+点击+等待、browser_act(action="find"/"extract"/"tap_at"/"tabs") 完成任意操作；操作手机其他 App 时优先 phone_automate 的 tree（带 [ref] 编号）+ click_ref/input_ref + batch 复合连招；若本机已激活内置免 Shizuku 提权引擎或 Shizuku，可调用 vd_status / vd_launch / vd_tree / vd_screenshot / vd_tap 在独立虚拟副屏后台并行操作（若遇安全黑屏立即调 handoff 切回主屏）；高频重复流程完成后可用 action_macro(record_from_last / run) 存为技能宏秒级回放。',
     );
     lines.push(
+      '- 自建插件与交互页面（window.polaris v2.1）：一次性图表/工具/表单用 render_html；长期复用或需要独立面板+专属工具时用 plugin_deploy 热部署单文件自包含 index.html（后续迭代优先 app_act(plugin.edit_file)）。插件内置完整宿主总线：polaris.files（pick 选读手机任意文件、saf.* 读写授权目录、temp.* 互通对话附件、save 导出）、polaris.net.http（宿主原生免跨域代理，支持对象 body 与 base64 二进制）、polaris.media（parseSheet/buildSheet 原生读写 Excel/CSV、takePhoto、draw）、polaris.ai（complete/translate/vision）、polaris.storage（kv/collection）、polaris.device（结构化 location/hardware/sensors/schedule/share 等）与 polaris.ui（confirm/prompt）。严守沙箱红线：禁直调 fetch/localStorage/alert/confirm/eval，必须单文件内联且适配 390px 手机屏。',
+    );
+    lines.push(
       '- 全网信息收集与聊天室主动消息：收集网上最新动态时，善用组合拳——先用 hot_radar 一键扫 10 路全网实时榜单（政策/热榜/好玩/科技/财经），再用 web_search 精准追查关键词，用 web_fetch_batch 并发精读多篇原文交叉核实；遇 JS/SPA 动态页面用 browser_open(background:true) 离屏提取；涉及同城生活/周末好去处结合 map_search 与 map_weather。用户要调整聊天室关注话题、动态情报源（含 browser_watch）、巡检节奏或角色时，直接调用 chatroom_* 工具族热生效。',
     );
   } else {

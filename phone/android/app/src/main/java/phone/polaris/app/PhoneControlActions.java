@@ -964,10 +964,18 @@ final class PhoneControlActions {
         Uri tree = savedTreeUri();
         if (tree == null) { cb.fail(NativeActions.PERMISSION, "尚未授权本机文件夹"); return; }
         String name = args.optString("name", "").trim().replaceAll("[\\\\/:*?\"<>|]", "_");
-        String text = args.optString("text", "");
-        String mime = args.optString("mime", "text/plain");
+        String text = args.isNull("text") ? "" : args.optString("text", "");
+        String base64 = args.isNull("base64") ? "" : args.optString("base64", "").trim();
+        String mime = args.optString("mime", base64.isEmpty() ? "text/plain" : "application/octet-stream");
         if (name.isEmpty()) { cb.fail(NativeActions.BAD_REQUEST, "缺少文件名"); return; }
         try {
+            byte[] rawBytes = !base64.isEmpty()
+                    ? Base64.decode(base64, Base64.DEFAULT)
+                    : text.getBytes(StandardCharsets.UTF_8);
+            if (rawBytes.length > 8 * 1024 * 1024) {
+                cb.fail(NativeActions.FAILED, "写入文件超过 8MB 上限：" + name);
+                return;
+            }
             Uri target = findDocByNameOrId(tree, name);
             if (target == null) {
                 Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
@@ -975,9 +983,9 @@ final class PhoneControlActions {
             }
             if (target == null) { cb.fail(NativeActions.FAILED, "创建文件失败"); return; }
             try (OutputStream out = context.getContentResolver().openOutputStream(target, "wt")) {
-                if (out != null) out.write(text.getBytes(StandardCharsets.UTF_8));
+                if (out != null) out.write(rawBytes);
             }
-            cb.ok(new JSONObject().put("name", name).put("bytes", text.getBytes(StandardCharsets.UTF_8).length));
+            cb.ok(new JSONObject().put("name", name).put("bytes", rawBytes.length));
         } catch (Exception e) {
             cb.fail(NativeActions.FAILED, "写入文件失败：" + e.getMessage());
         }

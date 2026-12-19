@@ -347,7 +347,34 @@ export function useIframeBridge(
         return;
       }
 
-      // ---------- AI 推理 / 画图 / 手机设备能力 / 受控联网 / 工具 ----------
+      // ---------- 手机文件体系（单文件选择 / SAF 目录 / temp: 临时空间 / 保存导出） ----------
+      if (type === 'polaris:files.op') {
+        const op = String(d.op ?? '');
+        const labelMap: Record<string, string> = {
+          pick: '选择并读取手机本机文件',
+          save: '导出保存文件到手机',
+          'saf.pick': '选择授权本机文件夹',
+          'saf.list': '列出本机授权文件夹',
+          'saf.read': '读取本机授权文件夹中的文件',
+          'saf.write': '写入本机授权文件夹',
+          'saf.delete': '删除本机授权文件夹中的文件',
+          'temp.list': '列出临时文件列表',
+          'temp.read': '读取临时文件内容',
+          'temp.write': '写入临时文件',
+          'temp.delete': '删除临时文件',
+        };
+        void app
+          .checkPluginPermission(pluginId, 'files', labelMap[op] || `访问手机文件（${op}）`)
+          .then((ok) => {
+            if (!ok) return reply({ ok: false, error: '用户拒绝了 files 权限' });
+            return app
+              .pluginFilesOp(op, d)
+              .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+          });
+        return;
+      }
+
+      // ---------- AI 推理 / 翻译 / 视觉识图 / 画图 / 表格 / 手机设备能力 / 受控联网 / 工具 ----------
       if (type === 'polaris:ai.complete') {
         const req = (d.req ?? {}) as { prompt?: string; messages?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>; system?: string; maxTokens?: number };
         void app
@@ -356,6 +383,30 @@ export function useIframeBridge(
             if (!ok) return reply({ ok: false, error: '用户拒绝了 ai 权限' });
             return app
               .pluginAiComplete(req)
+              .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+          });
+        return;
+      }
+      if (type === 'polaris:ai.translate') {
+        const req = (d.req ?? {}) as { text?: string; from?: string; to?: string; engine?: 'auto' | 'llm' | 'baidu' };
+        void app
+          .checkPluginPermission(pluginId, 'ai', '调用宿主多语翻译')
+          .then((ok) => {
+            if (!ok) return reply({ ok: false, error: '用户拒绝了 ai 权限' });
+            return app
+              .translateText(String(req.text ?? ''), { from: req.from, to: req.to, engine: req.engine, saveHistory: false })
+              .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+          });
+        return;
+      }
+      if (type === 'polaris:ai.vision') {
+        const req = (d.req ?? {}) as { prompt?: string; image?: string; tempPath?: string; path?: string };
+        void app
+          .checkPluginPermission(pluginId, 'ai', '调用视觉模型识别图片')
+          .then((ok) => {
+            if (!ok) return reply({ ok: false, error: '用户拒绝了 ai 权限' });
+            return app
+              .pluginAiVision(req)
               .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
           });
         return;
@@ -381,14 +432,35 @@ export function useIframeBridge(
           value: app.state.galleryItems.slice(-24).reverse().map((it) => ({ id: it.id, url: it.dataUrl, scene: it.scene, prompt: it.prompt, at: it.at })),
         });
       }
+      if (type === 'polaris:media.op') {
+        const op = String(d.op ?? '');
+        const perm = op === 'takePhoto' ? 'media' : 'files';
+        const label = op === 'takePhoto' ? '调用手机相机拍照' : op === 'parseSheet' ? '解析 Excel/CSV 表格' : '生成 Excel/CSV 表格';
+        void app
+          .checkPluginPermission(pluginId, perm, label)
+          .then((ok) => {
+            if (!ok) return reply({ ok: false, error: `用户拒绝了 ${perm} 权限` });
+            return app
+              .pluginMediaOp(op, d)
+              .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+          });
+        return;
+      }
       if (type === 'polaris:device.op') {
         const op = String(d.op ?? '');
-        const permMap: Record<string, { perm: 'location' | 'clipboard' | 'notify' | 'voice'; label: string } | undefined> = {
+        const permMap: Record<
+          string,
+          { perm: 'location' | 'clipboard' | 'notify' | 'voice' | 'hardware' | 'files'; label: string } | undefined
+        > = {
           location: { perm: 'location', label: '获取手机位置' },
           'clipboard.read': { perm: 'clipboard', label: '读取剪贴板内容' },
           'clipboard.write': { perm: 'clipboard', label: '写入剪贴板内容' },
           notify: { perm: 'notify', label: '发送系统通知' },
           speak: { perm: 'voice', label: '语音朗读文本' },
+          hardware: { perm: 'hardware', label: '控制手机硬件（手电筒/音量/亮度等）' },
+          sensors: { perm: 'hardware', label: '读取手机传感器/声学采样' },
+          schedule: { perm: 'hardware', label: '设置手机闹钟/日程/提醒' },
+          saveFile: { perm: 'files', label: '保存文件到手机' },
         };
         const need = permMap[op];
         const runDevice = (): void => {
@@ -419,13 +491,27 @@ export function useIframeBridge(
         return;
       }
       if (type === 'polaris:http') {
-        const req = (d.req ?? d) as { url?: string; method?: string; headers?: Record<string, string>; body?: string };
+        const req = (d.req ?? d) as {
+          url?: string;
+          method?: string;
+          headers?: Record<string, string>;
+          body?: unknown;
+          timeoutMs?: number;
+          responseType?: 'text' | 'json' | 'base64';
+        };
         void app
           .checkPluginPermission(pluginId, 'net', `访问网络地址 ${String(req.url ?? '').slice(0, 80)}`)
           .then((ok) => {
             if (!ok) return reply({ ok: false, error: '用户拒绝了 net 权限' });
             return app
-              .pluginHttp({ url: String(req.url ?? ''), method: req.method, headers: req.headers, body: req.body })
+              .pluginHttp({
+                url: String(req.url ?? ''),
+                method: req.method,
+                headers: req.headers,
+                body: req.body,
+                timeoutMs: req.timeoutMs,
+                responseType: req.responseType,
+              })
               .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
           });
         return;
@@ -434,9 +520,26 @@ export function useIframeBridge(
         const toolName = typeof d.tool === 'string' ? d.tool.trim() : '';
         const args = d.args && typeof d.args === 'object' && !Array.isArray(d.args) ? (d.args as Record<string, unknown>) : {};
         if (!toolName) return reply({ ok: false, error: 'missing tool' });
-        void app
-          .invokePluginTool(pluginId, toolName, args)
-          .then((result) => reply({ ok: true, result }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        const runCall = (): void => {
+          void app
+            .invokePluginTool(pluginId, toolName, args)
+            .then((result) => reply({ ok: true, result }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        };
+        if (toolName === 'phone_files' || toolName === 'temp_files') {
+          void app.checkPluginPermission(pluginId, 'files', `调用文件工具 ${toolName}`).then((ok) => {
+            if (!ok) reply({ ok: false, error: '用户拒绝了 files 权限' });
+            else runCall();
+          });
+          return;
+        }
+        if (toolName === 'web_search' || toolName === 'web_fetch' || toolName === 'web_fetch_batch' || toolName === 'hot_radar') {
+          void app.checkPluginPermission(pluginId, 'net', `调用联网工具 ${toolName}`).then((ok) => {
+            if (!ok) reply({ ok: false, error: '用户拒绝了 net 权限' });
+            else runCall();
+          });
+          return;
+        }
+        runCall();
       }
     };
 

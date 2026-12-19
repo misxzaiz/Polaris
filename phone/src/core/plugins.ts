@@ -69,7 +69,17 @@ export interface PluginToolSpec {
   summaryArg?: string;
 }
 
-export type PluginPermission = 'ai' | 'media' | 'net' | 'location' | 'clipboard' | 'notify' | 'voice' | 'host';
+export type PluginPermission =
+  | 'ai'
+  | 'media'
+  | 'net'
+  | 'files'
+  | 'location'
+  | 'clipboard'
+  | 'notify'
+  | 'voice'
+  | 'hardware'
+  | 'host';
 
 export interface PluginManifest {
   id: string;

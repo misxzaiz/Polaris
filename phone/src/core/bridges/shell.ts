@@ -15,6 +15,7 @@ export const RELAY_ERROR_STATUS = 580;
 /** 需要拉起系统弹窗/人工长交互的原生动作，给予更充裕的前端等待窗口（10 分钟） */
 const LONG_INTERACTION_NATIVE_ACTIONS = new Set([
   'data.save',
+  'file.pick',
   'photo.take',
   'saf.pick',
   'speech.listen',

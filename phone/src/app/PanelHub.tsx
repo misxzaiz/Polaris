@@ -29,6 +29,7 @@ export function PanelHub(): React.JSX.Element | null {
   const open = useStore(app.store, (s) => s.panelHubOpen);
   const view = useStore(app.store, (s) => s.panelHubView);
   const activePanelId = useStore(app.store, (s) => s.activePanelId);
+  const panelProps = useStore(app.store, (s) => s.panelProps);
   const plugins = useStore(app.store, (s) => s.plugins);
   const settings = useStore(app.store, (s) => s.settings);
   const visiblePanels = settings.ui.visiblePanels;
@@ -628,6 +629,7 @@ export function PanelHub(): React.JSX.Element | null {
                 onSetFullscreen={(on) => (on ? fs.enter() : fs.exit())}
                 pluginMode={pluginMode}
                 onPluginModeChange={setPluginMode}
+                initialData={panelProps ?? undefined}
                 onClose={() => (fs.fullscreen ? fs.exit() : app.closePanelHub())}
               />
             </div>

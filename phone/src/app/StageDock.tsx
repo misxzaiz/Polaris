@@ -69,6 +69,7 @@ export function StageDock({ zone }: { zone: Exclude<StageDockPos, 'hidden'> }): 
   const nextIn = useStore(app.store, (s) => s.galleryNextIn);
   const artifacts = useStore(app.store, (s) => s.artifacts);
   const plugins = useStore(app.store, (s) => s.plugins);
+  const panelProps = useStore(app.store, (s) => s.panelProps);
 
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [zoomIdx, setZoomIdx] = useState<number | null>(null);
@@ -354,7 +355,7 @@ export function StageDock({ zone }: { zone: Exclude<StageDockPos, 'hidden'> }): 
           {dockApp ? (
             <HtmlPreviewCard title={dockApp.title} html={dockApp.html} height={220} appId={dockApp.id} />
           ) : dockPlugin ? (
-            <PluginPanelView plugin={dockPlugin} surface="dock" height={220} maxHeight={320} />
+            <PluginPanelView plugin={dockPlugin} surface="dock" height={220} maxHeight={320} initialData={panelProps ?? undefined} />
           ) : dockPanelId === 'map' ? (
             <InteractiveMapCanvas height={200} />
           ) : (

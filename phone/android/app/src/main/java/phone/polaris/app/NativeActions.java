@@ -13,6 +13,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.database.Cursor;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -29,6 +30,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognitionService;
@@ -47,6 +49,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
@@ -113,7 +116,7 @@ final class NativeActions {
                 "listen",
                 "speech.stop", "speech.cancel", "speech.info", "speech.open_engine_settings",
                 "audio.record.start", "audio.record.stop", "audio.record.cancel", "audio.record.snapshot",
-                "permission.request", "photo.take", "data.save", "keep_awake", "window.fullscreen",
+                "permission.request", "photo.take", "data.save", "file.pick", "keep_awake", "window.fullscreen",
                 "proactive.schedule", "proactive.cancel", "proactive.consume_pending",
                 "proactive.sync_snapshot", "proactive.drain_inbox",
                 "plugin.save", "plugin.remove", "plugin.list"));
@@ -217,6 +220,7 @@ final class NativeActions {
             case "permission.request": host.onMain(() -> requestPermission(args, cb)); break;
             case "photo.take": host.onMain(() -> takePhoto(cb)); break;
             case "data.save": host.onMain(() -> saveDocument(args, cb)); break;
+            case "file.pick": host.onMain(() -> pickAndReadFile(args, cb)); break;
             case "keep_awake": host.onMain(() -> keepAwake(args, cb)); break;
             case "proactive.schedule": host.onMain(() -> proactiveSchedule(args, cb)); break;
             case "proactive.cancel": host.onMain(() -> proactiveCancel(cb)); break;
@@ -1315,6 +1319,115 @@ final class NativeActions {
                             cb.fail(FAILED, "写入失败：" + e.getMessage());
                         }
                     });
+        });
+    }
+
+    /** 通过系统单文件选择器读取任意手机本机文件（无需预先授权整文件夹，支持文本与 base64 二进制，上限 8MB）。 */
+    private void pickAndReadFile(JSONObject args, Callback cb) {
+        boolean asBinary = args.optBoolean("binary", false);
+        int reqMax = args.optInt("maxBytes", asBinary ? (8 * 1024 * 1024) : (2 * 1024 * 1024));
+        final int maxBytes = Math.max(4096, Math.min(8 * 1024 * 1024, reqMax));
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        String singleMime = "*/*";
+        JSONArray acceptArr = args.optJSONArray("accept");
+        if (acceptArr != null && acceptArr.length() > 0) {
+            java.util.ArrayList<String> mimes = new java.util.ArrayList<>();
+            for (int idx = 0; idx < acceptArr.length(); idx++) {
+                String m = acceptArr.optString(idx, "").trim();
+                if (!m.isEmpty()) mimes.add(m);
+            }
+            if (mimes.size() == 1) {
+                singleMime = mimes.get(0);
+            } else if (mimes.size() > 1) {
+                i.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
+            }
+        } else {
+            String acceptStr = args.optString("accept", "").trim();
+            if (!acceptStr.isEmpty() && acceptStr.contains("/")) {
+                singleMime = acceptStr;
+            }
+        }
+        i.setType(singleMime);
+        host.startForResult(i, (code, data) -> {
+            Uri uri = code == Activity.RESULT_OK && data != null ? data.getData() : null;
+            if (uri == null) {
+                cb.fail(CANCELLED, "已取消选择文件");
+                return;
+            }
+            io.execute(() -> {
+                try {
+                    String displayName = "file";
+                    long reportedSize = -1;
+                    try (Cursor c = context.getContentResolver().query(
+                            uri,
+                            new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
+                            null,
+                            null,
+                            null)) {
+                        if (c != null && c.moveToFirst()) {
+                            int nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                            if (nameIdx >= 0 && !c.isNull(nameIdx)) displayName = c.getString(nameIdx);
+                            int sizeIdx = c.getColumnIndex(OpenableColumns.SIZE);
+                            if (sizeIdx >= 0 && !c.isNull(sizeIdx)) reportedSize = c.getLong(sizeIdx);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    String mime = context.getContentResolver().getType(uri);
+                    if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
+
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    boolean truncated = false;
+                    try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+                        if (in == null) throw new IOException("无法打开所选文件");
+                        byte[] buf = new byte[8192];
+                        int n, total = 0;
+                        while ((n = in.read(buf)) > 0) {
+                            int remaining = maxBytes - total;
+                            if (remaining <= 0) {
+                                truncated = true;
+                                break;
+                            }
+                            int take = Math.min(n, remaining);
+                            bos.write(buf, 0, take);
+                            total += take;
+                            if (take < n) {
+                                truncated = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (asBinary && truncated) {
+                        cb.fail(FAILED, "所选文件超过 " + (maxBytes / 1024 / 1024) + "MB 读取上限：" + displayName);
+                        return;
+                    }
+                    byte[] raw = bos.toByteArray();
+                    final String fName = displayName;
+                    final String fMime = mime;
+                    final long fSize = reportedSize >= 0 ? reportedSize : raw.length;
+                    final boolean fTrunc = truncated;
+                    final boolean looksText = !asBinary && (fMime.startsWith("text/")
+                            || fMime.contains("json")
+                            || fMime.contains("xml")
+                            || fMime.contains("csv")
+                            || fMime.contains("javascript")
+                            || fName.toLowerCase(Locale.ROOT).matches(".*\\.(txt|md|csv|tsv|json|xml|html|css|js|ts|log|yaml|yml|ini)$"));
+                    JSONObject out = new JSONObject()
+                            .put("name", fName)
+                            .put("mime", fMime)
+                            .put("size", fSize)
+                            .put("bytes", raw.length)
+                            .put("truncated", fTrunc);
+                    if (looksText) {
+                        out.put("text", new String(raw, StandardCharsets.UTF_8));
+                    } else {
+                        out.put("base64", Base64.encodeToString(raw, Base64.NO_WRAP));
+                    }
+                    cb.ok(out);
+                } catch (Exception e) {
+                    cb.fail(FAILED, "读取文件失败：" + e.getMessage());
+                }
+            });
         });
     }
 
