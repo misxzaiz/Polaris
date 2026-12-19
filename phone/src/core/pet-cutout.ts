@@ -6,6 +6,8 @@
  * - 浏览器封装 autoCutoutSpriteDataUrl / blendFaceVariantDataUrl 供 pet_character(create_anime) 与工坊导入复用。
  */
 
+import { resolveAvatarCropRect, resolvePetLayout } from './pet-proportion.ts';
+
 export interface CutoutBox {
   left: number;
   top: number;
@@ -218,11 +220,12 @@ function loadImgElement(src: string): Promise<HTMLImageElement> {
 export async function autoCutoutSpriteDataUrl(
   srcDataUrl: string,
   fixedBox?: CutoutBox | null,
-  opts?: { proportion?: 'normal' | 'chibi'; skipCutout?: boolean },
+  opts?: { proportion?: 'normal' | 'chibi'; headRatio?: number; skipCutout?: boolean },
 ): Promise<{ spriteDataUrl: string; avatarDataUrl: string; box: CutoutBox; mode: CutoutRgbaResult['mode'] }> {
-  const isNormal = opts?.proportion === 'normal';
-  const outW = isNormal ? 540 : 512;
-  const outH = isNormal ? 720 : 640;
+  const proportion = opts?.proportion === 'normal' ? 'normal' : 'chibi';
+  const layout = resolvePetLayout({ proportion, headRatio: opts?.headRatio });
+  const outW = layout.canvasWidth;
+  const outH = layout.canvasHeight;
   if (typeof document === 'undefined' || typeof Image === 'undefined') {
     return {
       spriteDataUrl: srcDataUrl,
@@ -232,7 +235,7 @@ export async function autoCutoutSpriteDataUrl(
     };
   }
   const img = await loadImgElement(srcDataUrl);
-  const maxSide = isNormal ? 1024 : 768;
+  const maxSide = layout.maxSide;
   const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
   const w = Math.max(1, Math.round((img.naturalWidth || 512) * scale));
   const h = Math.max(1, Math.round((img.naturalHeight || 512) * scale));
@@ -262,7 +265,7 @@ export async function autoCutoutSpriteDataUrl(
   outCv.width = outW;
   outCv.height = outH;
   const oCtx = outCv.getContext('2d')!;
-  const padMargin = isNormal ? 24 : 32;
+  const padMargin = layout.padMargin;
   const fitScale = Math.min((outW - padMargin) / Math.max(1, box.width), (outH - padMargin) / Math.max(1, box.height));
   const dw = Math.round(box.width * fitScale);
   const dh = Math.round(box.height * fitScale);
@@ -270,19 +273,13 @@ export async function autoCutoutSpriteDataUrl(
   const dy = Math.max(8, outH - dh - 10);
   oCtx.drawImage(work, box.left, box.top, box.width, box.height, dx, dy, dw, dh);
 
-  // 裁取 128×128 上半身头部头像（正常 6 头身取上部 240×240，Q 版取上部 340×340）
+  // 裁取 128×128 上半身头部头像（按 headRatio 自动适配：6.5 头身 240px / 3.5 头身 ~294px / 2.5 头身 340px）
   const avCv = document.createElement('canvas');
   avCv.width = 128;
   avCv.height = 128;
   const aCtx = avCv.getContext('2d')!;
-  if (isNormal) {
-    const avSize = 240;
-    const avLeft = Math.round((outW - avSize) / 2);
-    const avTop = Math.max(0, dy - 6);
-    aCtx.drawImage(outCv, avLeft, avTop, avSize, avSize, 0, 0, 128, 128);
-  } else {
-    aCtx.drawImage(outCv, 86, 28, 340, 340, 0, 0, 128, 128);
-  }
+  const avRect = resolveAvatarCropRect(layout, dy);
+  aCtx.drawImage(outCv, avRect.left, avRect.top, avRect.size, avRect.size, 0, 0, 128, 128);
 
   return {
     spriteDataUrl: outCv.toDataURL('image/png'),
@@ -297,21 +294,22 @@ export async function blendFaceVariantDataUrl(
   baseSpriteUrl: string,
   variantSpriteUrl: string,
   proportion: 'normal' | 'chibi' = 'normal',
+  headRatio?: number,
 ): Promise<string> {
   if (typeof document === 'undefined' || typeof Image === 'undefined') return variantSpriteUrl;
   const [baseImg, varImg] = await Promise.all([loadImgElement(baseSpriteUrl), loadImgElement(variantSpriteUrl)]);
-  const isNormal = proportion === 'normal';
-  const w = isNormal ? 540 : 512;
-  const h = isNormal ? 720 : 640;
+  const layout = resolvePetLayout({ proportion, headRatio });
+  const w = layout.canvasWidth;
+  const h = layout.canvasHeight;
   const patchCv = document.createElement('canvas');
   patchCv.width = w;
   patchCv.height = h;
   const pCtx = patchCv.getContext('2d')!;
   pCtx.drawImage(varImg, 0, 0, w, h);
   pCtx.globalCompositeOperation = 'destination-in';
-  const cy = isNormal ? h * 0.17 : h * 0.35;
-  const rInner = isNormal ? w * 0.08 : w * 0.08;
-  const rOuter = isNormal ? w * 0.19 : w * 0.17;
+  const cy = h * layout.faceCyFrac;
+  const rInner = w * layout.faceRInnerFrac;
+  const rOuter = w * layout.faceROuterFrac;
   const g = pCtx.createRadialGradient(w * 0.5, cy, rInner, w * 0.5, cy, rOuter);
   g.addColorStop(0, 'rgba(255,255,255,1)');
   g.addColorStop(0.68, 'rgba(255,255,255,1)');

@@ -23,6 +23,7 @@ import {
 } from '../../core/pet-engine.ts';
 import { PetWebGLRenderer } from '../../core/pet-renderer-webgl.ts';
 import { autoCutoutSpriteDataUrl } from '../../core/pet-cutout.ts';
+import { DEFAULT_CHIBI_HEAD_RATIO, DEFAULT_NORMAL_HEAD_RATIO, resolvePetLayout } from '../../core/pet-proportion.ts';
 import {
   PET_AI_AUTHORING_SPEC,
   buildAnimeMeshCharacter,
@@ -65,6 +66,18 @@ async function fileToDataUrl(file: File): Promise<string> {
 
 const APPEARANCE_PRESETS: Array<{ label: string; gender: 'female' | 'male'; prompt: string; persona: string }> = [
   {
+    label: '云扣新中式少女',
+    gender: 'female',
+    prompt: '银白渐变绯红长发半扎配赤红发带，暖琥珀杏眼，黑色立领金盘扣云纹新中式短褂配白内搭、黑金波浪纹马面裙与黑靴，优雅利落',
+    persona: '优雅利落的新中式 Q 版少女，从容灵动，随时陪你高效推进每件事',
+  },
+  {
+    label: '霓虹赛博唐装青年',
+    gender: 'male',
+    prompt: '黑发红光挑染，暖琥珀锐利杏眼，黑色发光赤红云纹盘扣赛博唐装夹克、暗色机能背心、发光机械护臂、束脚工装裤与作战靴，炫酷干练',
+    persona: '沉稳炫酷的国潮赛博 Q 版青年，冷静敏锐、关键时刻永远靠谱',
+  },
+  {
     label: '银紫机能风少女',
     gender: 'female',
     prompt: '银紫层次长发配极简金属发夹，锐利紫蓝眼眸，深灰短款机能西装外套配白衬衫、高腰暗色百褶裙与长靴，又美又酷',
@@ -75,18 +88,6 @@ const APPEARANCE_PRESETS: Array<{ label: string; gender: 'female' | 'male'; prom
     gender: 'male',
     prompt: '黑蓝微挑层次短发，琥珀金冷峻眼眸，深海军蓝立领都市风衣外套配暗色半高领针织衫、利落长裤与黑皮靴',
     persona: '沉稳凌厉又可靠的都市风伙伴，关键时刻永远靠谱',
-  },
-  {
-    label: '高马尾酷飒少女',
-    gender: 'female',
-    prompt: '高马尾黑长发，明媚锐利眼眸，立领机能夹克配修身内搭与工装长裤、马丁靴，利落干练',
-    persona: '直率洒脱、执行力拉满的酷飒拍档',
-  },
-  {
-    label: '金丝眼镜温润青年',
-    gender: 'male',
-    prompt: '深棕微卷短发，戴细金框眼镜，气质清隽挺拔，米灰长款薄风衣配深色高领毛衣与直筒裤',
-    persona: '克制优雅、思维清晰的智囊搭档',
   },
 ];
 
@@ -289,6 +290,7 @@ export function PetStudioPanel(): React.JSX.Element {
             cssH,
             originX,
             originY,
+            layout: resolvePetLayout(activeChar),
           });
         }
       }
@@ -392,7 +394,7 @@ export function PetStudioPanel(): React.JSX.Element {
       const uploadedPaths: string[] = [];
       for (let i = 0; i < files.length; i++) {
         const rawUrl = await fileToDataUrl(files[i]);
-        const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion });
+        const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion, headRatio: activeChar.headRatio });
         const saved = await app.writeTempFileItem({
           name: `${targetCharId}_${targetMotionId}_f${Date.now().toString(36)}_${i}.png`,
           mime: 'image/png',
@@ -564,8 +566,10 @@ export function PetStudioPanel(): React.JSX.Element {
     setGenStage(formAutoCutout ? '正在本地离线抠透明并裁切头像…' : '正在保存透明立绘…');
     try {
       const stem = (formName.trim() || formBaseFile.name.replace(/\.[^.]+$/, '')).slice(0, 18) || 'pet';
+      const formHeadRatio = formProportion === 'chibi' ? DEFAULT_CHIBI_HEAD_RATIO : DEFAULT_NORMAL_HEAD_RATIO;
       const cutBase = await autoCutoutSpriteDataUrl(formBaseFile.dataUrl, null, {
         proportion: formProportion,
+        headRatio: formHeadRatio,
         skipCutout: !formAutoCutout,
       });
       const saveB64 = async (fileName: string, dataUrl: string) => {
@@ -584,6 +588,7 @@ export function PetStudioPanel(): React.JSX.Element {
       if (formBlinkFile) {
         const cutB = await autoCutoutSpriteDataUrl(formBlinkFile.dataUrl, formAutoCutout ? cutBase.box : null, {
           proportion: formProportion,
+          headRatio: formHeadRatio,
           skipCutout: !formAutoCutout,
         });
         blinkPath = await saveB64(`${stem}_blink_${Date.now().toString(36)}.png`, cutB.spriteDataUrl);
@@ -591,6 +596,7 @@ export function PetStudioPanel(): React.JSX.Element {
       if (formHappyFile) {
         const cutH = await autoCutoutSpriteDataUrl(formHappyFile.dataUrl, formAutoCutout ? cutBase.box : null, {
           proportion: formProportion,
+          headRatio: formHeadRatio,
           skipCutout: !formAutoCutout,
         });
         happyPath = await saveB64(`${stem}_happy_${Date.now().toString(36)}.png`, cutH.spriteDataUrl);
@@ -637,7 +643,9 @@ export function PetStudioPanel(): React.JSX.Element {
     }
     try {
       const rawUrl = await fileToDataUrl(file);
-      const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion: editProportion });
+      const editHeadRatio = editProportion === 'chibi' ? DEFAULT_CHIBI_HEAD_RATIO : DEFAULT_NORMAL_HEAD_RATIO;
+      const editLayout = resolvePetLayout({ proportion: editProportion, headRatio: editHeadRatio });
+      const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion: editProportion, headRatio: editHeadRatio });
       const savedBase = await app.writeTempFileItem({
         name: `${editingCharId}_replace_${Date.now().toString(36)}.png`,
         mime: 'image/png',
@@ -651,16 +659,16 @@ export function PetStudioPanel(): React.JSX.Element {
         source: 'upload',
       });
       await updateCharacterById(editingCharId, (c) => {
-        const isNormal = editProportion === 'normal';
         const prevMotionFrames = c.atlas?.layers?.[0]?.motionFrames;
         return {
           ...c,
           renderMode: 'atlas_mesh',
           proportion: editProportion,
-          rigId: isNormal ? 'normal_anime' : 'white_model',
+          headRatio: editLayout.headRatio,
+          rigId: editLayout.rigId,
           atlas: {
-            width: isNormal ? 132 : 120,
-            height: isNormal ? 176 : 150,
+            width: editLayout.atlasWidth,
+            height: editLayout.atlasHeight,
             avatarUrl: savedAvatar.path,
             layers: [
               {
@@ -669,7 +677,7 @@ export function PetStudioPanel(): React.JSX.Element {
                 ...(prevMotionFrames ? { motionFrames: prevMotionFrames } : {}),
                 deform: 'torso_breathe',
                 cols: 12,
-                rows: isNormal ? 16 : 14,
+                rows: editLayout.meshRows,
                 zIndex: 10,
                 springStrength: 0.95,
               },
@@ -694,14 +702,16 @@ export function PetStudioPanel(): React.JSX.Element {
 
   const saveEditChar = async () => {
     if (!editingCharId) return;
-    const isNormal = editProportion === 'normal';
+    const editHeadRatio = editProportion === 'chibi' ? DEFAULT_CHIBI_HEAD_RATIO : DEFAULT_NORMAL_HEAD_RATIO;
+    const editLayout = resolvePetLayout({ proportion: editProportion, headRatio: editHeadRatio });
     await updateCharacterById(editingCharId, (c) => ({
       ...c,
       name: editName.trim().slice(0, 24) || c.name,
       persona: editPersona.trim().slice(0, 200) || c.persona,
       proportion: editProportion,
-      rigId: isNormal ? 'normal_anime' : 'white_model',
-      ...(c.atlas ? { atlas: { ...c.atlas, width: isNormal ? 132 : 120, height: isNormal ? 176 : 150 } } : {}),
+      headRatio: c.proportion === editProportion && c.headRatio ? c.headRatio : editLayout.headRatio,
+      rigId: editLayout.rigId,
+      ...(c.atlas ? { atlas: { ...c.atlas, width: editLayout.atlasWidth, height: editLayout.atlasHeight } } : {}),
       updatedAt: Date.now(),
     }));
     setEditingCharId(null);
@@ -1130,7 +1140,7 @@ export function PetStudioPanel(): React.JSX.Element {
                 className={`pp-mini-btn${formProportion === 'chibi' ? ' on' : ''}`}
                 onClick={() => setFormProportion('chibi')}
               >
-                Q版
+                Q版 · 3.5头身
               </button>
             </div>
 
@@ -1322,7 +1332,7 @@ export function PetStudioPanel(): React.JSX.Element {
                     variant="primary"
                     onClick={() =>
                       askAiInChat(
-                        `请按 2D 桌宠规范调用 pet_character(action="create_anime", proportion="${formProportion}", gender="${formGender}"${formName.trim() ? `, name="${formName.trim()}"` : ''}) 为我生成一只${formProportion === 'chibi' ? 'Q版' : '风华正茂的青年正常比例'}桌宠${formAppearance.trim() ? `，要求：${formAppearance.trim()}` : ''}，并配 1 个专属动作！`,
+                        `请按 2D 桌宠规范调用 pet_character(action="create_anime", proportion="${formProportion}", gender="${formGender}"${formName.trim() ? `, name="${formName.trim()}"` : ''}) 为我生成一只${formProportion === 'chibi' ? '非幼态 3.5 头身 Q版' : '风华正茂的青年正常比例'}桌宠${formAppearance.trim() ? `，要求：${formAppearance.trim()}` : ''}，并配 1 个专属动作！`,
                       )
                     }
                   >

@@ -7,6 +7,7 @@
  */
 import { createGridMesh, deformPetMesh, resolveMotionSpriteFrame, type PetMeshGeometry } from './pet-mesh.ts';
 import type { BoneWorldTransform, PetActorRuntime } from './pet-engine.ts';
+import type { PetProportionLayout } from './pet-proportion.ts';
 import type { PetFaceKind, PetLayeredAtlas } from './pet-types.ts';
 
 const VERT_SRC = `#version 300 es
@@ -225,7 +226,7 @@ export class PetWebGLRenderer {
     actor: PetActorRuntime,
     transforms: Map<string, BoneWorldTransform>,
     face: PetFaceKind,
-    opts: { cssW: number; cssH: number; originX: number; originY: number; reduceMotion?: boolean },
+    opts: { cssW: number; cssH: number; originX: number; originY: number; reduceMotion?: boolean; layout?: PetProportionLayout },
   ): boolean {
     const gl = this.gl;
     if (!gl || !this.program || !this.vao || !this.posBuf || !this.uvBuf || !this.idxBuf || this.lost) return false;
@@ -324,6 +325,7 @@ export class PetWebGLRenderer {
         actor,
         transforms,
         reduceMotion: opts.reduceMotion,
+        layout: opts.layout,
       });
 
       gl.uniform2f(this.uOrigin, opts.originX, opts.originY + poseOffsetY * actor.scale);

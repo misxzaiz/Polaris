@@ -8,6 +8,7 @@
  *   4) rigid：刚性跟随（饰品/徽章）。
  */
 import type { BoneWorldTransform, PetActorRuntime } from './pet-engine.ts';
+import type { PetProportionLayout } from './pet-proportion.ts';
 import type { PetMeshLayerDef } from './pet-types.ts';
 
 /**
@@ -98,6 +99,8 @@ export interface DeformContext {
   actor: PetActorRuntime;
   transforms: Map<string, BoneWorldTransform>;
   reduceMotion?: boolean;
+  /** 按头身数解析出的布局分区；缺省时回落历史高宽比二值启发式，保证旧调用方零回归 */
+  layout?: PetProportionLayout;
 }
 
 /** 实时计算一帧 2D 网格顶点位置（写入 mesh.positions，零 GC 分配） */
@@ -134,13 +137,14 @@ export function deformPetMesh(mesh: PetMeshGeometry, layer: PetMeshLayerDef, d: 
   const gazeX = actor.gazeX * actor.facing;
   const gazeY = actor.gazeY;
 
-  // 3:4 正常比例（高宽比 ~1.33）与 4:5 Q版（高宽比 1.25）的网格分区自动适配
+  // 优先使用 headRatio 布局分区；缺省回落历史高宽比启发式（3:4 正常 vs 4:5 旧 Q 版）
   const isTallNormal = height / Math.max(1, width) >= 1.3;
-  const headCut = isTallNormal ? 0.25 : 0.54;
-  const headSpan = isTallNormal ? 0.13 : 0.22;
-  const chestCenter = isTallNormal ? 0.34 : 0.55;
-  const armCenter = isTallNormal ? 0.40 : 0.60;
-  const legStart = isTallNormal ? 0.54 : 0.72;
+  const headCut = d.layout ? d.layout.headCut : isTallNormal ? 0.25 : 0.54;
+  const headSpan = d.layout ? d.layout.headSpan : isTallNormal ? 0.13 : 0.22;
+  const chestCenter = d.layout ? d.layout.chestCenter : isTallNormal ? 0.34 : 0.55;
+  const armCenter = d.layout ? d.layout.armCenter : isTallNormal ? 0.40 : 0.60;
+  const legStart = d.layout ? d.layout.legStart : isTallNormal ? 0.54 : 0.72;
+  const sitLift = d.layout ? d.layout.sitLift : isTallNormal ? 12 : 8;
 
   let vi = 0;
   for (let row = 0; row <= rows; row++) {
@@ -206,7 +210,7 @@ export function deformPetMesh(mesh: PetMeshGeometry, layer: PetMeshLayerDef, d: 
             y -= Math.abs(legRSwing) * (isSitting ? 9 : 6) * smoothLeg * amp;
           }
           if (isSitting) {
-            y -= (isTallNormal ? 12 : 8) * smoothLeg;
+            y -= sitLift * smoothLeg;
           }
         }
 

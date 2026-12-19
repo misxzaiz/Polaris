@@ -15,6 +15,12 @@ import { BUILTIN_PET_MOTIONS, BUILTIN_PET_RULES } from './pet-behaviors.ts';
 import { BUILTIN_PET_PARTS, sanitizePetSvg } from './pet-parts.ts';
 import { BUILTIN_PET_RIGS, PET_ID_RE, validatePetRig } from './pet-rigs.ts';
 import {
+  DEFAULT_CHIBI_HEAD_RATIO,
+  DEFAULT_LEGACY_CHIBI_HEAD_RATIO,
+  DEFAULT_NORMAL_HEAD_RATIO,
+  resolvePetLayout,
+} from './pet-proportion.ts';
+import {
   DEFAULT_PET_PREFS,
   type EquippedPart,
   type PetBehaviorRule,
@@ -45,44 +51,68 @@ export interface PetKv {
   keys(): Promise<string[]>;
 }
 
-export const PET_SEED_ASSET_VERSION = 3;
+export const PET_SEED_ASSET_VERSION = 4;
+
+/** 构造内置种子角色的全套 14 个非待机动作 2D 姿态帧表（与 phone/public/pet/<id>/*.webp 一一对应） */
+function buildSeedMotionFrames(baseDir: string, v: number): Partial<Record<string, PetMotionSpriteFrames>> {
+  const f = (motion: string, count: number) =>
+    Array.from({ length: count }, (_, i) => `${baseDir}/${motion}_${i + 1}.webp?v=${v}`);
+  return {
+    walk: { frames: f('walk', 3), fps: 7 },
+    wave_hi: { frames: f('wave_hi', 2), fps: 3 },
+    poke_happy: { frames: f('poke_happy', 1), fps: 2 },
+    pat_head: { frames: f('pat_head', 1), fps: 2 },
+    think_chin: { frames: f('think_chin', 1), fps: 2 },
+    work_busy: { frames: f('work_busy', 2), fps: 3 },
+    celebrate: { frames: f('celebrate', 2), fps: 3 },
+    dizzy_error: { frames: f('dizzy_error', 1), fps: 2 },
+    sleep_zzz: { frames: f('sleep_zzz', 1), fps: 1 },
+    deliver_notice: { frames: f('deliver_notice', 1), fps: 2 },
+    dance_bounce: { frames: f('dance_bounce', 4), fps: 5 },
+    sit_edge: { frames: f('sit_edge', 2), fps: 2 },
+    drag_dangle: { frames: f('drag_dangle', 2), fps: 4 },
+    land_bounce: { frames: f('land_bounce', 1), fps: 2 },
+  };
+}
 
 export const DEFAULT_SEED_CHARACTERS: PetCharacterDoc[] = [
   {
     id: 'anime_star',
     name: '清夏',
-    rigId: 'normal_anime',
+    rigId: 'white_model',
     renderMode: 'atlas_mesh',
-    proportion: 'normal',
-    persona: '干练清冷又不失温柔的都市风二次元少女，银紫层次长发、短款机能西装外套配百褶裙与长靴，从容利落，随时陪你高效推进每件事',
+    proportion: 'chibi',
+    headRatio: DEFAULT_CHIBI_HEAD_RATIO,
+    persona: '优雅利落的新中式 Q 版少女，银白渐变绯红长发配赤红发带，黑色立领金盘扣云纹短褂与金浪马面裙、黑靴，从容灵动，随时陪你高效推进每件事',
     palette: {
       skin: '#FFE8DC',
-      hair: '#C4B5FD',
-      primary: '#27273A',
+      hair: '#E5E7EB',
+      primary: '#1F2430',
       secondary: '#F8FAFC',
-      accent: '#818CF8',
-      eye: '#6366F1',
+      accent: '#D97706',
+      eye: '#D97706',
       blush: '#FDA4AF',
-      outline: '#1E1B2E',
+      outline: '#18181B',
     },
     atlas: {
-      width: 132,
-      height: 176,
-      avatarUrl: './pet/anime_star/avatar.png?v=3',
+      width: 120,
+      height: 150,
+      avatarUrl: `./pet/anime_star/avatar.png?v=${PET_SEED_ASSET_VERSION}`,
       layers: [
         {
           id: 'main_body',
-          url: './pet/anime_star/base.webp?v=3',
+          url: `./pet/anime_star/base.webp?v=${PET_SEED_ASSET_VERSION}`,
           variants: {
-            blink: './pet/anime_star/blink.webp?v=3',
-            sleepy: './pet/anime_star/blink.webp?v=3',
-            happy: './pet/anime_star/happy.webp?v=3',
-            shy: './pet/anime_star/happy.webp?v=3',
-            wink: './pet/anime_star/happy.webp?v=3',
+            blink: `./pet/anime_star/blink.webp?v=${PET_SEED_ASSET_VERSION}`,
+            sleepy: `./pet/anime_star/blink.webp?v=${PET_SEED_ASSET_VERSION}`,
+            happy: `./pet/anime_star/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
+            shy: `./pet/anime_star/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
+            wink: `./pet/anime_star/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
           },
+          motionFrames: buildSeedMotionFrames('./pet/anime_star', PET_SEED_ASSET_VERSION),
           deform: 'torso_breathe',
           cols: 12,
-          rows: 16,
+          rows: 15,
           zIndex: 10,
           springStrength: 0.9,
         },
@@ -102,38 +132,40 @@ export const DEFAULT_SEED_CHARACTERS: PetCharacterDoc[] = [
   {
     id: 'anime_boy',
     name: '凌川',
-    rigId: 'normal_anime',
+    rigId: 'white_model',
     renderMode: 'atlas_mesh',
-    proportion: 'normal',
-    persona: '沉稳凌厉又可靠的现代都市风二次元青年，黑蓝层次短发、琥珀金眸配利落深海军蓝风衣外套与长靴，冷静敏锐、关键时刻永远靠谱',
+    proportion: 'chibi',
+    headRatio: DEFAULT_CHIBI_HEAD_RATIO,
+    persona: '沉稳炫酷的国潮赛博 Q 版青年，黑发红光挑染、暖琥珀眼眸，身着黑色发光云纹盘扣赛博唐装、机械护臂与作战靴，冷静敏锐、关键时刻永远靠谱',
     palette: {
       skin: '#FFE8DC',
-      hair: '#1E293B',
-      primary: '#1E293B',
+      hair: '#18181B',
+      primary: '#18181B',
       secondary: '#E2E8F0',
-      accent: '#F59E0B',
+      accent: '#EF4444',
       eye: '#D97706',
       blush: '#FDA4AF',
       outline: '#0F172A',
     },
     atlas: {
-      width: 132,
-      height: 176,
-      avatarUrl: './pet/anime_boy/avatar.png?v=3',
+      width: 120,
+      height: 150,
+      avatarUrl: `./pet/anime_boy/avatar.png?v=${PET_SEED_ASSET_VERSION}`,
       layers: [
         {
           id: 'main_body',
-          url: './pet/anime_boy/base.webp?v=3',
+          url: `./pet/anime_boy/base.webp?v=${PET_SEED_ASSET_VERSION}`,
           variants: {
-            blink: './pet/anime_boy/blink.webp?v=3',
-            sleepy: './pet/anime_boy/blink.webp?v=3',
-            happy: './pet/anime_boy/happy.webp?v=3',
-            shy: './pet/anime_boy/happy.webp?v=3',
-            wink: './pet/anime_boy/happy.webp?v=3',
+            blink: `./pet/anime_boy/blink.webp?v=${PET_SEED_ASSET_VERSION}`,
+            sleepy: `./pet/anime_boy/blink.webp?v=${PET_SEED_ASSET_VERSION}`,
+            happy: `./pet/anime_boy/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
+            shy: `./pet/anime_boy/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
+            wink: `./pet/anime_boy/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
           },
+          motionFrames: buildSeedMotionFrames('./pet/anime_boy', PET_SEED_ASSET_VERSION),
           deform: 'torso_breathe',
           cols: 12,
-          rows: 16,
+          rows: 15,
           zIndex: 10,
           springStrength: 0.85,
         },
@@ -156,6 +188,7 @@ export const DEFAULT_SEED_CHARACTERS: PetCharacterDoc[] = [
     rigId: 'normal_anime',
     renderMode: 'white_model',
     proportion: 'normal',
+    headRatio: DEFAULT_NORMAL_HEAD_RATIO,
     persona: '正常 6 头身 2D 标准素体白模，16 根真实骨架关节可测试挥手、迈步、坐底栏与自定义动作',
     palette: {
       skin: '#F8FAFC',
@@ -184,6 +217,7 @@ export const DEFAULT_SEED_CHARACTERS: PetCharacterDoc[] = [
     rigId: 'white_model',
     renderMode: 'white_model',
     proportion: 'chibi',
+    headRatio: DEFAULT_LEGACY_CHIBI_HEAD_RATIO,
     persona: 'Q 版 2.5 头身 2D 标准素体白模，与正常 6 头身共用全部动作与物理弹簧系统',
     palette: {
       skin: '#F8FAFC',
@@ -214,7 +248,7 @@ export const PET_AI_AUTHORING_SPEC = `# Polaris Phone 桌宠 AI 创作规范（2
 ## 1. 一键产出 2D 可动漫级二次元角色（最推荐）
 \`pet_character({ action: "create_anime", name: "角色名", appearancePrompt: "外貌/发型/瞳色/穿搭描述", gender: "female" | "male", proportion: "normal" | "chibi", persona: "性格设定", generateExpressions: true })\`
 - 自动调用手机已配画图模型生成纯绿幕立绘，本地离线 BFS 抠透明 + 去绿边 + 512×640 归一化 + 128px 跨应用头像裁切；
-- 自动以主图生成闭眼与开心笑眼表情（仅羽化融合面部区域，身体发梢零抖动），交由 **WebGL2 12×14 网格** 实时驱动呼吸、2.5D 视线视差、发尾弹簧飘动、挥手/迈步/坐底栏动作！
+- 自动以主图生成闭眼与开心笑眼表情（仅羽化融合面部区域，身体发梢零抖动），交由 **WebGL2 12×15/16 网格** 实时驱动呼吸、2.5D 视线视差、发尾弹簧飘动、挥手/迈步/坐底栏动作（chibi 默认 3.5 头身非幼态 Q 版）！
 
 ## 2. 给任意 2D 角色绑定 Shimeji 多姿态动作帧（真挥手/真走路/真坐底栏）
 \`pet_character({ action: "set_motion_frames", id?: "角色id", motionId: "wave_hi" | "walk" | "sit_edge" | "drag_dangle" | "sleep_zzz", frames: ["temp:..."], fps?: 5, offsetY?: 0 })\`
@@ -238,12 +272,13 @@ export function setCharacterMotionFrames(
   spec: PetMotionSpriteFrames | null,
 ): PetCharacterDoc {
   const cleanFrames = (spec?.frames ?? []).map((u) => u.trim()).filter(Boolean).slice(0, 8);
+  const layout = resolvePetLayout(char);
   const baseAtlas = char.atlas ?? (char.spriteBase?.idleUrl
     ? {
-        width: char.proportion === 'normal' ? 112 : 120,
-        height: char.proportion === 'normal' ? 192 : 150,
+        width: layout.atlasWidth,
+        height: layout.atlasHeight,
         avatarUrl: char.spriteBase.idleUrl,
-        layers: [{ id: 'main_body', url: char.spriteBase.idleUrl, deform: 'torso_breathe' as const, cols: 12, rows: 14, zIndex: 10, springStrength: 1 }],
+        layers: [{ id: 'main_body', url: char.spriteBase.idleUrl, deform: 'torso_breathe' as const, cols: 12, rows: layout.meshRows, zIndex: 10, springStrength: 1 }],
       }
     : null);
   if (!baseAtlas || !baseAtlas.layers.length) return char;
@@ -271,29 +306,36 @@ export function setCharacterMotionFrames(
   };
 }
 
-/** 生成供画图模型产出高一致绿幕立绘的标准英文 Prompt（默认美酷、非幼态的 6.5 头身青年二次元插画，可选 chibi Q 版） */
+/** 生成供画图模型产出高一致绿幕立绘的标准英文 Prompt（支持 6.5 头身正常比例与 3.5 头身非幼态 Q 版） */
 export function buildAnimeSpriteGenPrompt(
   appearancePrompt: string,
   gender?: 'female' | 'male' | 'neutral',
   proportion: PetProportion = 'normal',
 ): string {
   const isChibi = proportion === 'chibi';
-  const subj = isChibi
-    ? gender === 'male'
-      ? 'handsome cute 2.5-head-tall chibi anime boy'
-      : gender === 'female'
-        ? 'adorable 2.5-head-tall chibi anime girl'
-        : 'adorable 2.5-head-tall chibi anime character'
-    : gender === 'male'
+  if (isChibi) {
+    const subj =
+      gender === 'male'
+        ? 'a super-deformed SD chibi character, 3.5 heads tall with slightly longer legs, an oversized head, a small compact body, a handsome young man, delicate anime face with sharp almond-shaped eyes, defined jawline, small firm chin and visible neck'
+        : gender === 'female'
+          ? 'a super-deformed SD chibi character, 3.5 heads tall with slightly longer legs, an oversized head, a small compact body, a beautiful young woman, delicate anime face with warm almond-shaped eyes, slim cheeks, small chin and visible neck'
+          : 'a super-deformed SD chibi character, 3.5 heads tall with slightly longer legs, an oversized head, a small compact body, a stylish young adult, delicate anime face with almond-shaped eyes, defined jawline and visible neck';
+    return (
+      `Masterpiece official chibi character key art of a top-tier anime gacha game, splash-art quality, glossy finish, gentle rim lighting, ${subj}, ` +
+      `standing in a graceful composed stance facing the viewer, feet on the ground, ${appearancePrompt.trim()}, ` +
+      `razor-sharp anime lineart, rich cel shading, clean silhouette readable at small size, full body head to boots completely inside frame with generous clean margin, ` +
+      `NOT child, NOT toddler, NOT baby face, NOT loli, NOT shota, NO floating objects, NO floating particles, NO text, NO watermark, NO floor shadow, ` +
+      `isolated cleanly on solid flat pure chroma-key green background #00FF00.`
+    );
+  }
+  const subj =
+    gender === 'male'
       ? 'strikingly handsome and cool young man around 22 years old (mature sculpted anime face, sharp charismatic gaze, NOT chibi, NOT child, NOT shota, tall athletic 6.5-head-tall proportions)'
       : gender === 'female'
         ? 'stunningly cool and stylish young woman around 22 years old (mature elegant anime face, sharp luminous eyes, NOT chibi, NOT child, NOT loli, graceful 6.5-head-tall proportions)'
         : 'strikingly cool and stylish young adult around 22 years old (mature elegant anime face, NOT chibi, NOT child, 6.5-head-tall proportions)';
-  const styleRef = isChibi
-    ? 'high-end Japanese anime game chibi character sprite'
-    : 'AAA modern anime game standing character illustration (Arknights / Wuthering Waves / Honkai Star Rail visual quality)';
   return (
-    `Masterpiece ${styleRef}, ${subj}, ` +
+    `Masterpiece AAA modern anime game standing character illustration (Arknights / Wuthering Waves / Honkai Star Rail visual quality), ${subj}, ` +
     `relaxed stylish front-facing standing pose with composed confident charm, ${appearancePrompt.trim()}, ` +
     `razor-sharp anime lineart, rich cel shading with cool rim lighting and warm key light, full body head to boots completely inside frame with generous clean margin, ` +
     `NO text, NO watermark, NO floor shadow, isolated cleanly on solid flat pure chroma-key green background #00FF00.`
@@ -310,22 +352,30 @@ export function buildAnimeMeshCharacter(opts: {
   happyUrl?: string;
   persona?: string;
   proportion?: PetProportion;
+  headRatio?: number;
 }): PetCharacterDoc {
   const id = opts.id && PET_ID_RE.test(opts.id) ? opts.id : `anime_${Date.now().toString(36)}`;
   const now = Date.now();
   const proportion: PetProportion = opts.proportion === 'chibi' ? 'chibi' : 'normal';
-  const isNormal = proportion === 'normal';
+  const headRatio =
+    typeof opts.headRatio === 'number' && Number.isFinite(opts.headRatio) && opts.headRatio > 0
+      ? opts.headRatio
+      : proportion === 'chibi'
+        ? DEFAULT_CHIBI_HEAD_RATIO
+        : DEFAULT_NORMAL_HEAD_RATIO;
+  const layout = resolvePetLayout({ proportion, headRatio });
   return {
     id,
     name: opts.name.trim().slice(0, 24) || '我的桌宠',
-    rigId: isNormal ? 'normal_anime' : 'white_model',
+    rigId: layout.rigId,
     renderMode: 'atlas_mesh',
     proportion,
+    headRatio: layout.headRatio,
     persona: (opts.persona || '专属定制的二次元桌宠伙伴').trim().slice(0, 200),
     palette: { ...DEFAULT_PALETTE },
     atlas: {
-      width: isNormal ? 132 : 120,
-      height: isNormal ? 176 : 150,
+      width: layout.atlasWidth,
+      height: layout.atlasHeight,
       avatarUrl: opts.avatarUrl || opts.imageUrl,
       layers: [
         {
@@ -341,7 +391,7 @@ export function buildAnimeMeshCharacter(opts: {
             : {}),
           deform: 'torso_breathe',
           cols: 12,
-          rows: isNormal ? 16 : 14,
+          rows: layout.meshRows,
           zIndex: 10,
           springStrength: 0.9,
         },
@@ -395,6 +445,10 @@ export function restoreDefaultSeedsInBundle(bundle: PetStoreBundle): PetStoreBun
 const LEGACY_UGLY_SEED_IDS = new Set(['polaris_star', 'mochi_spirit', 'yuzu_fox', 'white_model', 'vrm_girl', 'vrm_boy']);
 const CURATED_SEED_IDS = new Set(['anime_star', 'anime_boy', 'white_normal', 'white_chibi']);
 const OLD_SEED_NAMES = new Set(['星汐 · 女', '星汐 · 漫级', '星汐 · Q版2D轻图', '林清夏 · 女大', '凌风 · 男', '凌风 · 漫级', '周明轩 · 男大']);
+const OLD_SEED_PERSONAS = new Set([
+  '干练清冷又不失温柔的都市风二次元少女，银紫层次长发、短款机能西装外套配百褶裙与长靴，从容利落，随时陪你高效推进每件事',
+  '沉稳凌厉又可靠的现代都市风二次元青年，黑蓝层次短发、琥珀金眸配利落深海军蓝风衣外套与长靴，冷静敏锐、关键时刻永远靠谱',
+]);
 
 export async function loadPetBundle(kv: PetKv): Promise<PetStoreBundle> {
   const [rawPrefs, rawChars, rawRigs, rawParts, rawMotions, rawRules] = await Promise.all([
@@ -426,29 +480,43 @@ export async function loadPetBundle(kv: PetKv): Promise<PetStoreBundle> {
         mergedSeeds.push(structuredClone(seed));
         continue;
       }
-      // 保留用户对该角色绑定的 motionFrames / 自定义贴图 / 改名，仅在资产版本升级且用户未自定义立绘时同步新立绘与尺寸
+      // 保留用户对该角色绑定的自定义贴图与改名；资产版本升级且未自定义立绘时同步新立绘/比例/内置全动作帧；
+      // 比例变化（如 v3 6.5头身 → v4 3.5头身 Q版）时清空旧的不兼容 motionFrames 并采用新种子内置帧
       const hitLayer0 = hit.atlas?.layers?.[0];
       const seedLayer0 = seed.atlas?.layers?.[0];
       const stripQ = (u?: string) => (u || '').split('?')[0];
       const userCustomizedUrl = Boolean(hitLayer0?.url && seedLayer0?.url && stripQ(hitLayer0.url) !== stripQ(seedLayer0.url));
+      const proportionChanged = (hit.proportion ?? 'normal') !== seed.proportion;
       let nextAtlas = hit.atlas ? structuredClone(hit.atlas) : seed.atlas ? structuredClone(seed.atlas) : undefined;
       if (needSeedAssetUpgrade && seed.atlas && nextAtlas && !userCustomizedUrl) {
         nextAtlas = {
           ...structuredClone(seed.atlas),
-          layers: seed.atlas.layers.map((sl, i) => ({
-            ...structuredClone(sl),
-            ...(hit.atlas?.layers?.[i]?.motionFrames ? { motionFrames: structuredClone(hit.atlas.layers[i].motionFrames) } : {}),
-          })),
+          layers: seed.atlas.layers.map((sl, i) => {
+            const seedMf = sl.motionFrames ? structuredClone(sl.motionFrames) : undefined;
+            const hitMf = !proportionChanged && hit.atlas?.layers?.[i]?.motionFrames
+              ? structuredClone(hit.atlas.layers[i].motionFrames)
+              : undefined;
+            const mergedMf = seedMf || hitMf ? { ...(seedMf ?? {}), ...(hitMf ?? {}) } : undefined;
+            return {
+              ...structuredClone(sl),
+              ...(mergedMf ? { motionFrames: mergedMf } : {}),
+            };
+          }),
         };
       }
       const upgradeName = needSeedAssetUpgrade && OLD_SEED_NAMES.has(hit.name) ? seed.name : hit.name;
+      const upgradePersona = needSeedAssetUpgrade && !userCustomizedUrl && OLD_SEED_PERSONAS.has(hit.persona) ? seed.persona : hit.persona;
+      const upgradePalette = needSeedAssetUpgrade && !userCustomizedUrl ? structuredClone(seed.palette) : hit.palette;
       mergedSeeds.push({
         ...structuredClone(seed),
         ...hit,
         name: upgradeName,
+        persona: upgradePersona,
+        palette: upgradePalette,
         rigId: needSeedAssetUpgrade && !userCustomizedUrl ? seed.rigId : hit.rigId || seed.rigId,
         renderMode: seed.renderMode,
         proportion: needSeedAssetUpgrade && !userCustomizedUrl ? seed.proportion : hit.proportion ?? seed.proportion,
+        headRatio: needSeedAssetUpgrade && !userCustomizedUrl ? seed.headRatio : hit.headRatio ?? seed.headRatio,
         atlas: nextAtlas,
       });
     }
@@ -667,7 +735,7 @@ export function buildPetTools(host: PetToolsHost): ToolDef[] {
         outfitId: { type: 'string', description: '穿搭方案 ID' },
         outfitName: { type: 'string', description: '穿搭方案名称' },
         spriteUrl: { type: 'string', description: '可选：2D 立绘 URL 或 temp:... 路径（传入即封装为 2D 漫级网格角色）' },
-        proportion: { type: 'string', enum: ['normal', 'chibi'], description: '身材比例：normal（正常 6 头身）或 chibi（Q 版 2.5 头身）' },
+        proportion: { type: 'string', enum: ['normal', 'chibi'], description: '身材比例：normal（正常 6.5 头身）或 chibi（非幼态 Q 版 3.5 头身）' },
         motionId: { type: 'string', description: 'set_motion_frames 必填：目标动作 ID（如 wave_hi / walk / sit_edge / drag_dangle / sleep_zzz）' },
         frames: { type: 'array', items: { type: 'string' }, description: 'set_motion_frames 必填：透明姿态帧图片 URL/temp: 列表（空数组表示清除）' },
         fps: { type: 'number', description: 'set_motion_frames 可选：帧切换速率（默认 5 fps）' },
@@ -746,9 +814,9 @@ export function buildPetTools(host: PetToolsHost): ToolDef[] {
             id: rawId,
             name,
             imageUrl: spriteUrl,
+            proportion,
             persona: String(args.persona ?? '专属漫级二次元桌宠'),
           });
-          doc.proportion = proportion;
           if (args.equipped && typeof args.equipped === 'object') {
             doc.equipped = args.equipped as Record<string, EquippedPart[]>;
           }

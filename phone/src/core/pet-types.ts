@@ -197,8 +197,10 @@ export interface PetCharacterDoc {
   id: string;
   name: string;
   rigId: string;
-  /** 身材比例：normal = 正常动漫 6 头身；chibi = Q 版 2.5 头身 */
+  /** 身材比例：normal = 正常动漫 6.5 头身；chibi = Q 版（新建默认 3.5 头身，旧数据缺省 2.5 头身） */
   proportion?: PetProportion;
+  /** 头身数（用于精细解析网格分区与表情/头像裁切；缺省时 normal→6.5、旧 chibi→2.5） */
+  headRatio?: number;
   /** 渲染模式：atlas_mesh = 2D 漫级网格+多姿态帧；white_model = 2D 骨骼素体白模 */
   renderMode?: PetRenderMode;
   persona: string;

@@ -166,6 +166,7 @@ import {
   savePetRules,
 } from '../core/pet.ts';
 import { autoCutoutSpriteDataUrl, blendFaceVariantDataUrl } from '../core/pet-cutout.ts';
+import { DEFAULT_CHIBI_HEAD_RATIO, DEFAULT_NORMAL_HEAD_RATIO } from '../core/pet-proportion.ts';
 import type { PetCharacterDoc, PetIntent, PetPrefs, PetStoreBundle, WorldEvent } from '../core/pet-types.ts';
 import {
   CHATROOM_NS,
@@ -9199,6 +9200,7 @@ export class AppController {
   }): Promise<{ basePath: string; blinkPath?: string; happyPath?: string; avatarPath?: string }> {
     const proportion = opts.proportion === 'chibi' ? 'chibi' : 'normal';
     const isNormal = proportion === 'normal';
+    const headRatio = isNormal ? DEFAULT_NORMAL_HEAD_RATIO : DEFAULT_CHIBI_HEAD_RATIO;
     const imgSize = isNormal ? '768x1024' : '1024x1024';
     const safeSlug = (opts.name || 'pet').replace(/[^A-Za-z0-9\u4e00-\u9fa5_-]+/g, '_').slice(0, 18) || 'pet';
     const basePrompt = buildAnimeSpriteGenPrompt(opts.appearancePrompt, opts.gender, proportion);
@@ -9217,7 +9219,7 @@ export class AppController {
     if (!rawBaseUrl) throw new Error('画图模型未返回有效图片');
 
     opts.onProgress?.('正在本地离线抠透明并裁切头像…');
-    const cutBase = await autoCutoutSpriteDataUrl(rawBaseUrl, null, { proportion });
+    const cutBase = await autoCutoutSpriteDataUrl(rawBaseUrl, null, { proportion, headRatio });
     const saveDataUrl = async (fileName: string, dataUrl: string): Promise<string> => {
       const m = /^data:([^;]+);base64,(.+)$/i.exec(dataUrl);
       const saved = await this.writeTempFileItem({
@@ -9246,8 +9248,8 @@ export class AppController {
           scene: `桌宠·${opts.name}·眨眼`,
         });
         if (blinkDrawn[0]?.dataUrl) {
-          const cutBlink = await autoCutoutSpriteDataUrl(blinkDrawn[0].dataUrl, cutBase.box, { proportion });
-          const blendedBlink = await blendFaceVariantDataUrl(cutBase.spriteDataUrl, cutBlink.spriteDataUrl, proportion);
+          const cutBlink = await autoCutoutSpriteDataUrl(blinkDrawn[0].dataUrl, cutBase.box, { proportion, headRatio });
+          const blendedBlink = await blendFaceVariantDataUrl(cutBase.spriteDataUrl, cutBlink.spriteDataUrl, proportion, headRatio);
           blinkPath = await saveDataUrl(`pet_${safeSlug}_blink.png`, blendedBlink);
         }
       } catch {
@@ -9265,8 +9267,8 @@ export class AppController {
           scene: `桌宠·${opts.name}·开心`,
         });
         if (happyDrawn[0]?.dataUrl) {
-          const cutHappy = await autoCutoutSpriteDataUrl(happyDrawn[0].dataUrl, cutBase.box, { proportion });
-          const blendedHappy = await blendFaceVariantDataUrl(cutBase.spriteDataUrl, cutHappy.spriteDataUrl, proportion);
+          const cutHappy = await autoCutoutSpriteDataUrl(happyDrawn[0].dataUrl, cutBase.box, { proportion, headRatio });
+          const blendedHappy = await blendFaceVariantDataUrl(cutBase.spriteDataUrl, cutHappy.spriteDataUrl, proportion, headRatio);
           happyPath = await saveDataUrl(`pet_${safeSlug}_happy.png`, blendedHappy);
         }
       } catch {
@@ -9324,7 +9326,7 @@ export class AppController {
     });
     const rawUrl = drawn[0]?.dataUrl;
     if (!rawUrl) throw new Error('画图模型未返回姿态图片');
-    const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion });
+    const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion, headRatio: opts.character.headRatio });
     const m = /^data:([^;]+);base64,(.+)$/i.exec(cut.spriteDataUrl);
     const saved = await this.writeTempFileItem({
       name: `${opts.character.id}_${opts.motionId}_gen_${Date.now().toString(36)}.png`,

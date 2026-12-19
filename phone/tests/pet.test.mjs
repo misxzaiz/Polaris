@@ -45,23 +45,27 @@ function makePetKv() {
   };
 }
 
-describe('desktop pet engine v5.1 (college young-adult seeds + persistent motionFrames + delete/restore + no-AI studio)', () => {
-  it('provides young-adult normal-proportion college seeds (林清夏/周明轩) + dual white rigs and migrates legacy seeds cleanly', async () => {
+describe('desktop pet engine v5.4 (Chinese Q-version non-infantile seeds + full motionFrames + headRatio layout + delete/restore)', () => {
+  it('provides 3.5-head Chinese Q-version seeds (清夏/凌川) with full 14-motion frames + dual white rigs and migrates legacy seeds cleanly', async () => {
     assert.equal(BUILTIN_PET_RIGS.length, 2);
     assert.equal(BUILTIN_PET_RIGS[0].id, 'normal_anime');
     assert.equal(BUILTIN_PET_RIGS[1].id, 'white_model');
-    assert.ok(RIG_NORMAL_ANIME.height > RIG_WHITE_MODEL.height, '正常 6 头身骨架应高于 Q 版 2.5 头身');
+    assert.ok(RIG_NORMAL_ANIME.height > RIG_WHITE_MODEL.height, '正常 6 头身骨架应高于 Q 版白模');
 
     assert.equal(DEFAULT_SEED_CHARACTERS.length, 4);
     assert.equal(DEFAULT_SEED_CHARACTERS[0].id, 'anime_star');
     assert.equal(DEFAULT_SEED_CHARACTERS[0].name, '清夏');
-    assert.equal(DEFAULT_SEED_CHARACTERS[0].proportion, 'normal');
-    assert.equal(DEFAULT_SEED_CHARACTERS[0].rigId, 'normal_anime');
-    assert.equal(DEFAULT_SEED_CHARACTERS[0].atlas.width, 132);
-    assert.equal(DEFAULT_SEED_CHARACTERS[0].atlas.height, 176);
+    assert.equal(DEFAULT_SEED_CHARACTERS[0].proportion, 'chibi');
+    assert.equal(DEFAULT_SEED_CHARACTERS[0].headRatio, 3.5);
+    assert.equal(DEFAULT_SEED_CHARACTERS[0].rigId, 'white_model');
+    assert.equal(DEFAULT_SEED_CHARACTERS[0].atlas.width, 120);
+    assert.equal(DEFAULT_SEED_CHARACTERS[0].atlas.height, 150);
+    assert.equal(Object.keys(DEFAULT_SEED_CHARACTERS[0].atlas.layers[0].motionFrames ?? {}).length, 14);
     assert.equal(DEFAULT_SEED_CHARACTERS[1].id, 'anime_boy');
     assert.equal(DEFAULT_SEED_CHARACTERS[1].name, '凌川');
-    assert.equal(DEFAULT_SEED_CHARACTERS[1].proportion, 'normal');
+    assert.equal(DEFAULT_SEED_CHARACTERS[1].proportion, 'chibi');
+    assert.equal(DEFAULT_SEED_CHARACTERS[1].headRatio, 3.5);
+    assert.equal(Object.keys(DEFAULT_SEED_CHARACTERS[1].atlas.layers[0].motionFrames ?? {}).length, 14);
 
     const kv = makePetKv();
     await kv.set('prefs', { enabled: true, activeCharacterId: 'vrm_girl', scale: 1 });
@@ -173,7 +177,7 @@ describe('desktop pet engine v5.1 (college young-adult seeds + persistent motion
     assert.ok(normalPrompt.includes('#00FF00'));
 
     const chibiPrompt = buildAnimeSpriteGenPrompt('white hair', 'male', 'chibi');
-    assert.ok(chibiPrompt.includes('2.5-head-tall chibi'));
+    assert.ok(chibiPrompt.includes('3.5 heads tall') && chibiPrompt.includes('NOT baby face') && chibiPrompt.includes('NO floating objects'));
 
     const w = 24;
     const h = 24;

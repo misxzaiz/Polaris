@@ -22,6 +22,7 @@ import {
   type PetActorRuntime,
 } from '../core/pet-engine.ts';
 import { PetWebGLRenderer } from '../core/pet-renderer-webgl.ts';
+import { resolvePetLayout } from '../core/pet-proportion.ts';
 import { equipPartOnCharacter, getAllMotions, getAllParts, getAllRigs, unequipPartOnCharacter } from '../core/pet.ts';
 import type { PetIntent, WorldEvent, WorldPercept } from '../core/pet-types.ts';
 import { app } from './controller.ts';
@@ -271,8 +272,12 @@ export function DesktopPetLayer(): React.JSX.Element | null {
     const onPointerLook = (e: PointerEvent) => {
       const a = actorRef.current;
       if (!a || a.dragging) return;
+      const b = bundleRef.current;
+      const ch = b?.characters.find((c) => c.id === a.characterId) ?? b?.characters[0];
+      const layout = resolvePetLayout(ch);
+      const eyeOffsetY = (ch?.atlas?.height ?? layout.atlasHeight) * layout.eyeHeightFrac;
       const dx = e.clientX - a.x;
-      const dy = e.clientY - (a.y - 75 * a.scale);
+      const dy = e.clientY - (a.y - eyeOffsetY * a.scale);
       const dist = Math.max(40, Math.hypot(dx, dy));
       a.targetGazeX = Math.max(-1, Math.min(1, dx / dist));
       a.targetGazeY = Math.max(-1, Math.min(1, dy / dist));
@@ -365,6 +370,7 @@ export function DesktopPetLayer(): React.JSX.Element | null {
             originX: actor.x + peekShift,
             originY: actor.y,
             reduceMotion,
+            layout: resolvePetLayout(ch),
           });
         }
       }
