@@ -240,6 +240,10 @@ export interface SessionDoc {
   tokPerChar?: number;
   /** 本会话是否处于共视互动带学模式 */
   studyMode?: boolean;
+  /** 本会话工作模式：general=全能默认，computer=电脑专注模式（收敛工具与提示词、提升默认轮数） */
+  workMode?: 'general' | 'computer';
+  /** 本会话优先使用的电脑工作区别名（空表示沿用全局默认工作区） */
+  computerWorkspace?: string;
 }
 
 export interface SessionMeta {
@@ -253,6 +257,7 @@ export interface SessionMeta {
   modelRef?: ModelRef;
   pinned?: boolean;
   studyMode?: boolean;
+  workMode?: 'general' | 'computer';
 }
 
 /** 持久化 HTML 小应用 / 产物（存 IndexedDB artifacts store） */

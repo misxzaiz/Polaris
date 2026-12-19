@@ -21,8 +21,11 @@ export interface IframeBridgeOptions {
   panelId?: string;
   title?: string;
   initialData?: unknown;
-  onResize?: (height: number) => void;
+  layoutMode?: 'fill' | 'auto';
+  fullscreen?: boolean;
+  onResize?: (height: number, auto?: boolean) => void;
   onClose?: () => void;
+  onSetFullscreen?: (on: boolean) => void;
   onRuntimeError?: (err: SandboxRuntimeError) => void;
 }
 
@@ -30,10 +33,37 @@ export function useIframeBridge(
   iframeRef: RefObject<HTMLIFrameElement | null>,
   opts: IframeBridgeOptions = {},
 ): void {
-  const { pluginId, panelId, title, initialData, onResize, onClose, onRuntimeError } = opts;
+  const {
+    pluginId,
+    panelId,
+    title,
+    initialData,
+    layoutMode = 'auto',
+    fullscreen = false,
+    onResize,
+    onClose,
+    onSetFullscreen,
+    onRuntimeError,
+  } = opts;
   const stateRef = useRef<Record<string, unknown>>({});
   const actionsRef = useRef<PanelActionSpec[]>([]);
   const pendingActs = useRef(new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number }>());
+  const layoutRef = useRef<{ layoutMode: 'fill' | 'auto'; fullscreen: boolean }>({ layoutMode, fullscreen });
+  layoutRef.current = { layoutMode, fullscreen };
+  const cbsRef = useRef({ onResize, onClose, onSetFullscreen, onRuntimeError });
+  cbsRef.current = { onResize, onClose, onSetFullscreen, onRuntimeError };
+
+  // 布局模式或全屏状态变化时，热通知已挂载沙箱，不重载 iframe
+  useEffect(() => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: 'polaris:layout-change', layoutMode, fullscreen },
+        '*',
+      );
+    } catch {
+      /* ignore */
+    }
+  }, [iframeRef, layoutMode, fullscreen]);
 
   useEffect(() => {
     const effectivePanelId = panelId || (pluginId ? `plugin:${pluginId}` : undefined);
@@ -77,6 +107,21 @@ export function useIframeBridge(
       }
     });
 
+    // 转发存储变更事件到对应插件沙箱，实现 AI 工具写数据后画面秒级同步
+    const nsKey = pluginId || 'html-app';
+    const unsubStorage = panelRuntime.on('plugin:storage-changed', (payload) => {
+      const p = payload as { pluginId?: string; key?: string; collection?: string; op?: string } | null;
+      if (!p || p.pluginId !== nsKey) return;
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'polaris:storage-changed', pluginId: p.pluginId, key: p.key, collection: p.collection, op: p.op },
+          '*',
+        );
+      } catch {
+        /* ignore */
+      }
+    });
+
     const onMsg = (e: MessageEvent): void => {
       const win = iframeRef.current?.contentWindow;
       if (!win || e.source !== win) return;
@@ -99,7 +144,14 @@ export function useIframeBridge(
         registerNow();
         try {
           win.postMessage(
-            { type: 'polaris:init', pluginId: pluginId ?? 'html-app', theme: dark ? 'dark' : 'light', data: initialData ?? null },
+            {
+              type: 'polaris:init',
+              pluginId: pluginId ?? 'html-app',
+              theme: dark ? 'dark' : 'light',
+              layoutMode: layoutRef.current.layoutMode,
+              fullscreen: layoutRef.current.fullscreen,
+              data: initialData ?? null,
+            },
             '*',
           );
         } catch {
@@ -109,15 +161,21 @@ export function useIframeBridge(
       }
       if (type === 'polaris:resize') {
         const h = Number(d.height ?? d.h);
-        if (Number.isFinite(h) && h >= 80) onResize?.(Math.min(1200, Math.round(h)));
+        const isAuto = d.auto === true;
+        if (isAuto && layoutRef.current.layoutMode === 'fill') return;
+        if (Number.isFinite(h) && h >= 80) cbsRef.current.onResize?.(Math.min(1200, Math.round(h)), isAuto);
         return;
       }
       if (type === 'polaris:close') {
-        onClose?.();
+        cbsRef.current.onClose?.();
+        return;
+      }
+      if (type === 'polaris:host.setFullscreen') {
+        cbsRef.current.onSetFullscreen?.(Boolean(d.on));
         return;
       }
       if (type === 'polaris:runtime-error') {
-        onRuntimeError?.({
+        cbsRef.current.onRuntimeError?.({
           message: String(d.message ?? '页面脚本执行异常').slice(0, 300),
           line: Number(d.line) || 0,
           stack: String(d.stack ?? '').slice(0, 800),
@@ -219,12 +277,26 @@ export function useIframeBridge(
         return;
       }
       if (type === 'polaris:host.memory.list') {
-        return reply({ ok: true, value: app.state.memory });
+        void app
+          .checkPluginPermission(pluginId, 'host', '读取长期记忆列表')
+          .then((ok) => (ok ? reply({ ok: true, value: app.state.memory }) : reply({ ok: false, error: '用户拒绝了 host 权限' })));
+        return;
       }
       if (type === 'polaris:host.memory.add') {
-        const t = String(d.text ?? '').trim();
-        if (t && !app.state.memory.includes(t)) app.saveMemory([...app.state.memory, t]);
-        return reply({ ok: true, value: true });
+        void app.checkPluginPermission(pluginId, 'host', '写入长期记忆').then(async (ok) => {
+          if (!ok) return reply({ ok: false, error: '用户拒绝了 host 权限' });
+          const t = String(d.text ?? '').trim().slice(0, 200);
+          if (t) {
+            await app.addMemoryItem({
+              text: t,
+              kind: 'fact',
+              source: 'miniapp',
+              reason: `来自小应用 ${pluginId || 'html-app'}`,
+            });
+          }
+          reply({ ok: true, value: true });
+        });
+        return;
       }
       if (type === 'polaris:host.session.current') {
         const sid = app.state.sessionId;
@@ -279,18 +351,28 @@ export function useIframeBridge(
       if (type === 'polaris:ai.complete') {
         const req = (d.req ?? {}) as { prompt?: string; messages?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>; system?: string; maxTokens?: number };
         void app
-          .pluginAiComplete(req)
-          .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+          .checkPluginPermission(pluginId, 'ai', '调用大模型推理')
+          .then((ok) => {
+            if (!ok) return reply({ ok: false, error: '用户拒绝了 ai 权限' });
+            return app
+              .pluginAiComplete(req)
+              .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+          });
         return;
       }
       if (type === 'polaris:media.draw') {
         const o = (d.opts ?? {}) as { prompt?: string; size?: string; n?: number; usePersona?: boolean; addToGallery?: boolean };
         void app
-          .drawImage({ prompt: String(o.prompt ?? ''), size: o.size, n: o.n, usePersona: o.usePersona, addToGallery: o.addToGallery !== false })
-          .then(
-            (items) => reply({ ok: true, value: items.map((it) => ({ id: it.id, url: it.dataUrl, prompt: it.prompt, model: it.model })) }),
-            (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }),
-          );
+          .checkPluginPermission(pluginId, 'media', '调用画图生成图片')
+          .then((ok) => {
+            if (!ok) return reply({ ok: false, error: '用户拒绝了 media 权限' });
+            return app
+              .drawImage({ prompt: String(o.prompt ?? ''), size: o.size, n: o.n, usePersona: o.usePersona, addToGallery: o.addToGallery !== false })
+              .then(
+                (items) => reply({ ok: true, value: items.map((it) => ({ id: it.id, url: it.dataUrl, prompt: it.prompt, model: it.model })) }),
+                (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+              );
+          });
         return;
       }
       if (type === 'polaris:media.gallery.list') {
@@ -300,24 +382,52 @@ export function useIframeBridge(
         });
       }
       if (type === 'polaris:device.op') {
-        void app
-          .pluginDeviceOp(String(d.op ?? ''), d)
-          .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        const op = String(d.op ?? '');
+        const permMap: Record<string, { perm: 'location' | 'clipboard' | 'notify' | 'voice'; label: string } | undefined> = {
+          location: { perm: 'location', label: '获取手机位置' },
+          'clipboard.read': { perm: 'clipboard', label: '读取剪贴板内容' },
+          'clipboard.write': { perm: 'clipboard', label: '写入剪贴板内容' },
+          notify: { perm: 'notify', label: '发送系统通知' },
+          speak: { perm: 'voice', label: '语音朗读文本' },
+        };
+        const need = permMap[op];
+        const runDevice = (): void => {
+          void app
+            .pluginDeviceOp(op, d)
+            .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        };
+        if (need) {
+          void app.checkPluginPermission(pluginId, need.perm, need.label).then((ok) => {
+            if (!ok) reply({ ok: false, error: `用户拒绝了 ${need.perm} 权限` });
+            else runDevice();
+          });
+        } else {
+          runDevice();
+        }
         return;
       }
       if (type === 'polaris:ui.confirm') {
-        const ok = window.confirm(String(d.title ?? '请确认'));
-        return reply({ ok: true, value: ok });
+        void app
+          .openSandboxConfirm({ title: String(d.title ?? '请确认') })
+          .then((ok) => reply({ ok: true, value: ok }));
+        return;
       }
       if (type === 'polaris:ui.prompt') {
-        const val = window.prompt(String(d.title ?? '请输入'), String(d.placeholder ?? ''));
-        return reply({ ok: true, value: val });
+        void app
+          .openSandboxPrompt({ title: String(d.title ?? '请输入'), placeholder: String(d.placeholder ?? '') })
+          .then((val) => reply({ ok: true, value: val }));
+        return;
       }
       if (type === 'polaris:http') {
         const req = (d.req ?? d) as { url?: string; method?: string; headers?: Record<string, string>; body?: string };
         void app
-          .pluginHttp({ url: String(req.url ?? ''), method: req.method, headers: req.headers, body: req.body })
-          .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+          .checkPluginPermission(pluginId, 'net', `访问网络地址 ${String(req.url ?? '').slice(0, 80)}`)
+          .then((ok) => {
+            if (!ok) return reply({ ok: false, error: '用户拒绝了 net 权限' });
+            return app
+              .pluginHttp({ url: String(req.url ?? ''), method: req.method, headers: req.headers, body: req.body })
+              .then((value) => reply({ ok: true, value }), (err) => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+          });
         return;
       }
       if (type === 'polaris:tool.call') {
@@ -334,6 +444,7 @@ export function useIframeBridge(
     return () => {
       window.removeEventListener('message', onMsg);
       unsubBus();
+      unsubStorage();
       unregisterPanel?.();
       for (const p of pendingActs.current.values()) {
         window.clearTimeout(p.timer);
@@ -341,5 +452,5 @@ export function useIframeBridge(
       }
       pendingActs.current.clear();
     };
-  }, [iframeRef, pluginId, panelId, title, initialData, onResize, onClose, onRuntimeError]);
+  }, [iframeRef, pluginId, panelId, title, initialData]);
 }

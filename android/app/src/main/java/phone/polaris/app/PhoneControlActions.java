@@ -39,6 +39,7 @@ import android.provider.AlarmClock;
 import android.provider.CalendarContract;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.util.Base64;
 import android.view.WindowManager;
 
 import org.json.JSONArray;
@@ -265,7 +266,8 @@ final class PhoneControlActions {
                             context,
                             args.optString("title", ""),
                             args.optString("text", ""),
-                            args.optString("state", "running"));
+                            args.optString("state", "running"),
+                            args.optString("mode", "task"));
                 } else {
                     PolarisKeepAliveService.stop(context);
                 }
@@ -908,21 +910,51 @@ final class PhoneControlActions {
     private void safRead(JSONObject args, NativeActions.Callback cb) {
         Uri tree = savedTreeUri();
         if (tree == null) { cb.fail(NativeActions.PERMISSION, "尚未授权本机文件夹"); return; }
-        String name = args.optString("name", args.optString("docId", "")).trim();
+        String name = args.optString("name", "").trim();
+        if (name.isEmpty()) name = args.optString("docId", "").trim();
+        if (name.isEmpty()) name = args.optString("path", "").trim();
         if (name.isEmpty()) { cb.fail(NativeActions.BAD_REQUEST, "缺少文件名"); return; }
+        boolean asBinary = args.optBoolean("binary", false);
+        int maxBytes = asBinary ? (8 * 1024 * 1024) : (256 * 1024);
         try {
             Uri target = findDocByNameOrId(tree, name);
             if (target == null) { cb.fail(NativeActions.UNAVAILABLE, "找不到文件：" + name); return; }
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            boolean truncated = false;
             try (InputStream in = context.getContentResolver().openInputStream(target)) {
                 byte[] buf = new byte[8192];
                 int n, total = 0;
-                while (in != null && (n = in.read(buf)) > 0 && total < 256 * 1024) {
-                    bos.write(buf, 0, n);
-                    total += n;
+                while (in != null && (n = in.read(buf)) > 0) {
+                    int remaining = maxBytes - total;
+                    if (remaining <= 0) {
+                        truncated = true;
+                        break;
+                    }
+                    int take = Math.min(n, remaining);
+                    bos.write(buf, 0, take);
+                    total += take;
+                    if (take < n) {
+                        truncated = true;
+                        break;
+                    }
                 }
             }
-            cb.ok(new JSONObject().put("name", name).put("text", bos.toString(StandardCharsets.UTF_8.name())));
+            if (asBinary && truncated) {
+                cb.fail(NativeActions.FAILED, "文件超过 8MB 二进制读取上限：" + name);
+                return;
+            }
+            String mime = context.getContentResolver().getType(target);
+            JSONObject out = new JSONObject()
+                    .put("name", name)
+                    .put("bytes", bos.size())
+                    .put("truncated", truncated);
+            if (mime != null && !mime.isEmpty()) out.put("mime", mime);
+            if (asBinary) {
+                out.put("base64", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
+            } else {
+                out.put("text", bos.toString(StandardCharsets.UTF_8.name()));
+            }
+            cb.ok(out);
         } catch (Exception e) {
             cb.fail(NativeActions.FAILED, "读取文件失败：" + e.getMessage());
         }

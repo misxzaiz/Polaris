@@ -29,8 +29,10 @@ export interface ToolDef {
   description: string;
   parameters: Record<string, unknown>;
   capability: string;
-  /** 会改变手机/电脑/配置状态的工具：按审批策略可能先询问用户 */
+  /** 会改变手机/电脑/配置状态的工具：按审批策略可能先询问用户，且同轮内串行执行避免并发冲突 */
   mutating?: boolean;
+  /** 允许短时间内以相同参数重复调用的轮询型工具（如后台任务 wait/output），豁免重复调用护栏 */
+  repeatable?: boolean;
   /** 权限分类（供三档自主权限精准判定） */
   risk?: 'read' | 'safe-write' | 'config' | 'plugin' | 'computer';
   timeoutMs?: number;
@@ -67,6 +69,14 @@ export interface LoopConfig {
   maxHistoryImages?: number;
   /** 达到 maxSteps 上限时自动追加一次无工具调用的收尾总结轮（默认 true） */
   summarizeOnMaxSteps?: boolean;
+  /** 同参数重复调用护栏窗口（毫秒，默认 5000；0 表示关闭） */
+  repeatWindowMs?: number;
+  /** 同一工具连续失败达到该次数时附带换路诊断提示（默认 3；0 表示关闭） */
+  consecutiveFailNudge?: number;
+  /** 输出因 max_tokens/length 截断时自动续写次数上限（默认 2；0 表示关闭） */
+  autoContinueOnLength?: number;
+  /** 循环中途上下文接近窗口上限时的压缩钩子（就地修改 history 并返回 true 表示已压缩） */
+  compactHistory?: (history: WireMessage[], lastPromptTokens: number) => Promise<boolean>;
   needsApproval: (tool: ToolDef, args: Record<string, unknown>) => boolean;
 }
 
@@ -96,6 +106,9 @@ export const DEFAULT_LOOP_CONFIG: LoopConfig = {
   toolTimeoutMs: 0,
   maxHistoryImages: 2,
   summarizeOnMaxSteps: true,
+  repeatWindowMs: 5000,
+  consecutiveFailNudge: 3,
+  autoContinueOnLength: 2,
   needsApproval: () => false,
 };
 
@@ -190,7 +203,10 @@ function raceAbort<T>(p: Promise<T>, signal: AbortSignal, timeoutMs: number): Pr
     };
     const onAbort = settle(() => reject(new LoopCancelled()));
     if (timeoutMs > 0) {
-      timer = setTimeout(settle(() => reject(new Error(`工具执行超时（${Math.round(timeoutMs / 1000)} 秒）`))), timeoutMs);
+      timer = setTimeout(
+        settle(() => reject(new Error(`工具执行超时（${Math.round(timeoutMs / 1000)} 秒）`))),
+        timeoutMs,
+      );
     }
     signal.addEventListener('abort', onAbort);
     if (signal.aborted) return onAbort();
@@ -240,6 +256,10 @@ export async function runAgentLoop(opts: {
   let reasoning = '';
   let steps = 0;
   let totalUsage: Usage | undefined;
+  let lastPromptTokens = 0;
+  let autoContinueLeft = Math.max(0, cfg.autoContinueOnLength ?? 2);
+  const recentCallStats = new Map<string, { at: number; count: number; hadImage: boolean }>();
+  const consecutiveFails = new Map<string, number>();
   const loopStartedAt = Date.now();
 
   const emitBlocks = (): void => {
@@ -302,6 +322,15 @@ export async function runAgentLoop(opts: {
     };
     if (!tool) return end('error', `没有名为 ${call.name} 的工具`);
     if (!args) return end('error', '参数不是合法的 JSON，请重新调用并给出合法的参数');
+    // 重复相同调用护栏（排除 repeatable 轮询型工具；返回实时截图/画面类观察工具放宽）
+    const repeatWin = cfg.repeatWindowMs ?? 5000;
+    const callSig = `${call.name}::${call.argsText.trim()}`;
+    if (repeatWin > 0 && !tool.repeatable) {
+      const prev = recentCallStats.get(callSig);
+      if (prev && !prev.hadImage && Date.now() - prev.at <= repeatWin) {
+        return end('error', `重复调用已跳过：你刚刚已经用完全相同的参数调用过 ${call.name}。请基于上一次返回的结果继续推进，或更换参数/方案，不要原地重试。`);
+      }
+    }
     if (hooks.beforeTool) {
       await hooks.beforeTool(trace, tool);
       if (opts.signal.aborted) throw new LoopCancelled();
@@ -323,6 +352,7 @@ export async function runAgentLoop(opts: {
     };
     try {
       const out = await raceAbort(tool.run(args, runCtx), opts.signal, tool.timeoutMs ?? cfg.toolTimeoutMs);
+      consecutiveFails.set(call.name, 0);
       if (typeof out !== 'string') {
         if (out.image) trace.image = out.image;
         if (out.card) trace.card = out.card;
@@ -337,7 +367,17 @@ export async function runAgentLoop(opts: {
         hooks.onToolEnd?.(trace);
         throw e;
       }
-      return end('error', `工具执行出错：${errMsg(e)}`);
+      const fails = (consecutiveFails.get(call.name) ?? 0) + 1;
+      consecutiveFails.set(call.name, fails);
+      const elapsedMs = Date.now() - t0;
+      const reason = errMsg(e);
+      console.warn(`[agent-loop] tool "${call.name}" failed after ${elapsedMs}ms: ${reason}`);
+      const nudgeThreshold = cfg.consecutiveFailNudge ?? 3;
+      const nudge =
+        nudgeThreshold > 0 && fails >= nudgeThreshold && fails % nudgeThreshold === 0
+          ? `\n（诊断提示：${call.name} 已连续失败 ${fails} 次。请先分析失败根因——检查路径/行号/shell 语法或改用其他工具，不要原样重试。）`
+          : '';
+      return end('error', `工具执行出错：${reason}${nudge}`);
     } finally {
       trace.durationMs = Date.now() - t0;
     }
@@ -453,6 +493,15 @@ export async function runAgentLoop(opts: {
         await hooks.beforeStep({ step: steps });
         if (opts.signal.aborted) return finish('cancelled');
       }
+      // 循环中途自动上下文压缩：防止多步读写/调试中途撑爆窗口
+      if (steps > 1 && cfg.compactHistory) {
+        try {
+          await cfg.compactHistory(history, lastPromptTokens);
+        } catch {
+          // 压缩失败非致命，保持原 history 继续
+        }
+        if (opts.signal.aborted) return finish('cancelled');
+      }
       let stepText = '';
       let stepReasoning = '';
       const stepStartBlockIdx = blocks.length;
@@ -500,6 +549,7 @@ export async function runAgentLoop(opts: {
         opts.signal,
       );
       recordStepUsage(res, Math.max(1, Date.now() - stepT0));
+      if (res.usage?.promptTokens) lastPromptTokens = res.usage.promptTokens;
       if (opts.signal.aborted) return finish('cancelled');
       // 以模型返回的文本为准：没有逐字回调（或回调与结果不一致）时，补齐这一步的块序列与总串
       if (res.reasoning !== stepReasoning) {
@@ -516,7 +566,18 @@ export async function runAgentLoop(opts: {
       }
       emitBlocks();
       stepText = res.text;
+      const hitLength = res.finishReason === 'length' || res.finishReason === 'max_tokens';
       if (!res.toolCalls.length) {
+        // 输出被 max_tokens/length 截断时自动续写（上限 autoContinueLeft）
+        if (hitLength && autoContinueLeft > 0 && stepText.trim() && !opts.signal.aborted) {
+          autoContinueLeft -= 1;
+          history.push({ role: 'assistant', content: stepText });
+          history.push({
+            role: 'user',
+            content: '（系统：上一条输出因达到单次长度上限被截断，请紧接上文继续输出剩余内容，不要重复已写部分。）',
+          });
+          continue;
+        }
         if (!text.trim()) {
           if (traces.length > 0 && !opts.signal.aborted) {
             try {
@@ -540,13 +601,72 @@ export async function runAgentLoop(opts: {
         }
         return finish('done');
       }
+      // 输出长度截断导致工具参数 JSON 半截断：显式收敛坏参数并提示模型拆分后再调用
+      if (hitLength && autoContinueLeft > 0 && res.toolCalls.some((c) => parseArgs(c.argsText) === null)) {
+        autoContinueLeft -= 1;
+        history.push({
+          role: 'assistant',
+          content: stepText || null,
+          tool_calls: res.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.argsText || '{}' } })),
+        });
+        for (const c of res.toolCalls) {
+          const st = streamingTraces.get(c.id);
+          if (st) {
+            streamingTraces.delete(c.id);
+            st.status = 'error';
+            st.result = '工具参数因输出长度上限被截断，已跳过执行';
+            emitBlocks();
+            hooks.onToolEnd?.(st);
+          }
+          history.push({
+            role: 'tool',
+            tool_call_id: c.id,
+            content: '工具参数因达到单次输出长度上限而被截断（JSON 不完整）。请改用更小粒度的工具（如 computer_edit 局部替换而非整文件覆写）分步调用。',
+          });
+        }
+        continue;
+      }
       history.push({
         role: 'assistant',
         content: stepText || null,
         tool_calls: res.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.argsText || '{}' } })),
       });
-      const results = await Promise.all(res.toolCalls.map((call) => runTool(call)));
+      // 两阶段分派：只读免审工具并行提速，需审批或变更型工具串行执行（彻底根治并发审批死锁与同文件写竞态）
+      const results: Array<{ id: string; content: string; image?: ToolImage }> = new Array(res.toolCalls.length);
+      const parallelIndices: number[] = [];
+      const serialIndices: number[] = [];
+      for (let i = 0; i < res.toolCalls.length; i += 1) {
+        const c = res.toolCalls[i];
+        const t = tools.get(c.name);
+        const parsed = parseArgs(c.argsText);
+        const isSerial = !!(t && (t.mutating || (parsed && cfg.needsApproval(t, parsed))));
+        if (isSerial) serialIndices.push(i);
+        else parallelIndices.push(i);
+      }
+      if (parallelIndices.length) {
+        const parOut = await Promise.all(parallelIndices.map((idx) => runTool(res.toolCalls[idx])));
+        for (let k = 0; k < parallelIndices.length; k += 1) results[parallelIndices[k]] = parOut[k];
+      }
       if (opts.signal.aborted) return finish('cancelled');
+      for (const idx of serialIndices) {
+        results[idx] = await runTool(res.toolCalls[idx]);
+        if (opts.signal.aborted) return finish('cancelled');
+      }
+      // 本步执行结束后记录指纹（供后续步骤检测重复调用；截屏等带图观察型调用自动标记 hadImage 放行连续观察）
+      const nowAt = Date.now();
+      for (let i = 0; i < res.toolCalls.length; i += 1) {
+        const c = res.toolCalls[i];
+        const t = tools.get(c.name);
+        if (t && !t.repeatable) {
+          const sig = `${c.name}::${c.argsText.trim()}`;
+          const prev = recentCallStats.get(sig);
+          recentCallStats.set(sig, {
+            at: nowAt,
+            count: (prev?.count ?? 0) + 1,
+            hadImage: Boolean(results[i]?.image || prev?.hadImage),
+          });
+        }
+      }
       for (const r of results) {
         history.push({ role: 'tool', tool_call_id: r.id, content: r.content });
         // 工具带回的图片以一条用户消息的形式补给模型（多数服务不接受 tool 消息里直接放图）

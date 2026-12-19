@@ -17,6 +17,7 @@ import type { UserContent } from '../core/types.ts';
 import { ContextMeter } from './ContextMeter.tsx';
 import { SessionSettingsSheet } from './SessionSettingsSheet.tsx';
 import { SlashMenu } from './SlashMenu.tsx';
+import { VoiceHoldOverlay, type VoiceHoldZone } from './VoiceHoldOverlay.tsx';
 import { useSessionSwipe } from './useSessionSwipe.ts';
 import { Icon, IconButton, Sheet, Spinner } from './ui.tsx';
 
@@ -48,6 +49,10 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const settings = useStore(app.store, (s) => s.settings);
   const sessions = useStore(app.store, (s) => s.sessions);
   const speechPartial = useStore(app.store, (s) => s.speechPartial);
+  const voiceCommittedText = useStore(app.store, (s) => s.voiceCommittedText);
+  const voiceTailText = useStore(app.store, (s) => s.voiceTailText);
+  const voicePreviewStatus = useStore(app.store, (s) => s.voicePreviewStatus);
+  const voicePreviewNote = useStore(app.store, (s) => s.voicePreviewNote);
 
   const effectiveDraftId = adapter ? adapter.draftId : sessionId;
   const effectiveBusy = adapter ? adapter.busy : Boolean(activeTurn);
@@ -57,15 +62,37 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const [listening, setListening] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordSecs, setRecordSecs] = useState(0);
+  const [holdActive, setHoldActive] = useState(false);
+  const [holdFinishing, setHoldFinishing] = useState(false);
+  const [holdZone, setHoldZone] = useState<VoiceHoldZone>('fill');
   const [voiceHelp, setVoiceHelp] = useState<string | null>(null);
   const [busyFiles, setBusyFiles] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [phrasesOpen, setPhrasesOpen] = useState(false);
   const settingsOpen = useStore(app.store, (s) => s.sessionSettingsOpen);
   const [expandOpen, setExpandOpen] = useState(false);
 
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
+  const attachesRef = useRef(attaches);
+  attachesRef.current = attaches;
+
+  // 长按语音手势状态引用（区分 <180ms 轻点 与 >=180ms 长按说话 + 上拉取消/右滑直发）
+  const holdRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startedAt: number;
+    timer: number | undefined;
+    entered: boolean;
+    mode: 'api' | 'system' | null;
+    zone: VoiceHoldZone;
+    released: boolean;
+    systemResult: Promise<string> | null;
+  } | null>(null);
 
   // per-session / per-room 草稿恢复
   useEffect(() => {
@@ -238,25 +265,60 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   };
 
   useEffect(() => {
-    if (!recording) {
+    if (!recording && !holdActive) {
       setRecordSecs(0);
       return undefined;
     }
     const t0 = Date.now();
     const iv = window.setInterval(() => setRecordSecs(Math.floor((Date.now() - t0) / 1000)), 500);
     return () => window.clearInterval(iv);
-  }, [recording]);
+  }, [recording, holdActive]);
 
-  const stopAndTranscribe = async (): Promise<void> => {
+  const applyVoiceText = (heard: string, autoSend = false): void => {
+    const clean = heard.trim();
+    if (!clean) return;
+    const prev = textRef.current;
+    const merged = prev && !/\s$/.test(prev) ? `${prev} ${clean}` : `${prev}${clean}`;
+    if (autoSend) {
+      if (adapter) {
+        if (adapter.busy) {
+          updateText(merged);
+          return;
+        }
+        adapter.onSend(attachmentsToContent(merged, attachesRef.current));
+        updateText('');
+        setAttaches([]);
+        return;
+      }
+      if (activeTurn) {
+        app.enqueueText(merged, sessionId);
+        updateText('');
+        return;
+      }
+      void app.send(attachmentsToContent(merged, attachesRef.current));
+      updateText('');
+      setAttaches([]);
+      return;
+    }
+    updateText(merged);
+  };
+
+  const stopAndTranscribe = async (autoSend = false, keepOverlay = false): Promise<void> => {
     setRecording(false);
     setListening(true);
+    if (keepOverlay) setHoldFinishing(true);
     try {
       const heard = await app.stopVoiceRecordAndTranscribe();
-      if (heard) updateText(text && !/\s$/.test(text) ? `${text} ${heard}` : `${text}${heard}`);
+      if (heard) applyVoiceText(heard, autoSend);
     } catch (e) {
       app.toast(`语音识别失败：${app.errorText(e)}`, 'error');
     } finally {
       setListening(false);
+      if (keepOverlay) {
+        setHoldFinishing(false);
+        setHoldActive(false);
+        setHoldZone('fill');
+      }
     }
   };
 
@@ -289,7 +351,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
     setListening(true);
     try {
       const heard = await app.listen();
-      if (heard) updateText(text && !/\s$/.test(text) ? `${text} ${heard}` : `${text}${heard}`);
+      if (heard) applyVoiceText(heard, false);
     } catch (e) {
       const msg = app.errorText(e);
       if (/小米系统语音引擎|mibrain|引擎报错|没有.*语音识别|不支持|错误码/i.test(msg)) {
@@ -300,6 +362,229 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
     } finally {
       setListening(false);
     }
+  };
+
+  const abortHoldGesture = (): void => {
+    const h = holdRef.current;
+    if (!h) return;
+    window.clearTimeout(h.timer);
+    h.released = true;
+    holdRef.current = null;
+    setHoldActive(false);
+    setHoldZone('fill');
+    if (h.entered) {
+      if (h.mode === 'api') void cancelRecord();
+      else if (h.mode === 'system') void app.cancelSystemListen();
+    }
+  };
+
+  const updateHoldPosition = (clientX: number, clientY: number): void => {
+    const h = holdRef.current;
+    if (!h || !h.entered || h.released) return;
+    const dy = clientY - h.startY;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+    const splitX = vw * 0.55;
+    // 左上取消 / 右上发送（55% 屏宽分界 + ±10px 横向迟滞防抖 & 8px 纵向防回弹）
+    let nextZone: VoiceHoldZone = h.zone;
+    if (h.zone === 'fill') {
+      if (dy <= -54) {
+        nextZone = clientX < splitX ? 'cancel' : 'send';
+      }
+    } else if (dy > -46) {
+      nextZone = 'fill';
+    } else if (h.zone === 'cancel' && clientX >= splitX + 10) {
+      nextZone = 'send';
+    } else if (h.zone === 'send' && clientX < splitX - 10) {
+      nextZone = 'cancel';
+    }
+    if (nextZone !== h.zone) {
+      h.zone = nextZone;
+      setHoldZone(nextZone);
+      app.hapticTap(12);
+    }
+  };
+
+  const finishHoldGesture = (): void => {
+    const h = holdRef.current;
+    if (!h || h.released) return;
+    window.clearTimeout(h.timer);
+    h.released = true;
+    holdRef.current = null;
+
+    // < 140ms 短按：走原有点击录长段模式
+    if (!h.entered) {
+      void listen();
+      return;
+    }
+
+    const elapsed = Date.now() - h.startedAt;
+    const finalZone = h.zone;
+
+    if (finalZone === 'cancel') {
+      setHoldActive(false);
+      setHoldFinishing(false);
+      setHoldZone('fill');
+      if (h.mode === 'api') void cancelRecord();
+      else if (h.mode === 'system') void app.cancelSystemListen();
+      app.toast('已取消语音录入', 'info');
+      return;
+    }
+
+    if (elapsed < 420) {
+      setHoldActive(false);
+      setHoldFinishing(false);
+      setHoldZone('fill');
+      if (h.mode === 'api') void cancelRecord();
+      else if (h.mode === 'system') void app.cancelSystemListen();
+      app.toast('说话时间太短', 'info');
+      return;
+    }
+
+    const autoSend = finalZone === 'send';
+    if (h.mode === 'api') {
+      // 保留浮层进入精校过渡态，消除松手闪断
+      void stopAndTranscribe(autoSend, true);
+    } else if (h.mode === 'system') {
+      setHoldFinishing(true);
+      void app.stopSystemListen();
+      void h.systemResult
+        ?.then((heard) => {
+          if (heard) applyVoiceText(heard, autoSend);
+        })
+        .finally(() => {
+          setHoldFinishing(false);
+          setHoldActive(false);
+          setHoldZone('fill');
+        });
+    } else {
+      setHoldActive(false);
+      setHoldZone('fill');
+    }
+  };
+
+  const holdHandlersRef = useRef({ updateHoldPosition, finishHoldGesture, abortHoldGesture });
+  holdHandlersRef.current = { updateHoldPosition, finishHoldGesture, abortHoldGesture };
+
+  // 全局 window 级指针追踪：手指上拉离按钮很远或 WebView 丢 pointerCapture 时也 100% 稳定触发取消/松手
+  useEffect(() => {
+    const onWinMove = (ev: PointerEvent): void => {
+      if (!holdRef.current || holdRef.current.pointerId !== ev.pointerId) return;
+      holdHandlersRef.current.updateHoldPosition(ev.clientX, ev.clientY);
+    };
+    const onWinUp = (ev: PointerEvent): void => {
+      if (!holdRef.current || holdRef.current.pointerId !== ev.pointerId) return;
+      holdHandlersRef.current.finishHoldGesture();
+    };
+    const onWinCancel = (ev: PointerEvent): void => {
+      if (!holdRef.current || holdRef.current.pointerId !== ev.pointerId) return;
+      holdHandlersRef.current.abortHoldGesture();
+    };
+    const onVis = (): void => {
+      if (document.hidden && holdRef.current?.entered) holdHandlersRef.current.abortHoldGesture();
+    };
+    window.addEventListener('pointermove', onWinMove, { passive: true });
+    window.addEventListener('pointerup', onWinUp);
+    window.addEventListener('pointercancel', onWinCancel);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pointermove', onWinMove);
+      window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinCancel);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
+  const onMicPointerDown = (e: React.PointerEvent<HTMLButtonElement>): void => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (effectiveBusy || listening || recording) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    setVoiceHelp(null);
+    const state = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startedAt: Date.now(),
+      timer: undefined as number | undefined,
+      entered: false,
+      mode: null as 'api' | 'system' | null,
+      zone: 'fill' as VoiceHoldZone,
+      released: false,
+      systemResult: null as Promise<string> | null,
+    };
+    holdRef.current = state;
+
+    state.timer = window.setTimeout(() => {
+      if (!holdRef.current || holdRef.current !== state || state.released) return;
+      state.entered = true;
+      setHoldActive(true);
+      setHoldZone('fill');
+      app.hapticTap(16);
+
+      if (app.usesApiStt()) {
+        state.mode = 'api';
+        void app
+          .startVoiceRecord({ livePreview: true })
+          .then(() => {
+            if (state.released) {
+              void app.cancelVoiceRecord();
+              return;
+            }
+            setRecording(true);
+          })
+          .catch((err) => {
+            setHoldActive(false);
+            setRecording(false);
+            holdRef.current = null;
+            const msg = app.errorText(err);
+            if (/尚未填写 STT|接口地址/.test(msg)) setVoiceHelp(msg);
+            else app.toast(`无法录音：${msg}`, 'error');
+          });
+      } else {
+        state.mode = 'system';
+        setListening(true);
+        state.systemResult = app
+          .listen()
+          .then((heard) => heard)
+          .catch((err) => {
+            if (holdRef.current === state) {
+              setHoldActive(false);
+              setHoldZone('fill');
+              holdRef.current = null;
+            }
+            const msg = app.errorText(err);
+            if (!state.released && !/取消|CANCEL/i.test(msg)) {
+              if (/小米系统语音引擎|mibrain|引擎报错|没有.*语音识别|不支持|错误码/i.test(msg)) setVoiceHelp(msg);
+              else app.toast(`语音输入不可用：${msg}`, 'error');
+            }
+            return '';
+          })
+          .finally(() => {
+            setListening(false);
+          });
+      }
+    }, 140);
+  };
+
+  const onMicPointerMove = (e: React.PointerEvent<HTMLButtonElement>): void => {
+    if (!holdRef.current || !holdRef.current.entered) return;
+    e.stopPropagation();
+    updateHoldPosition(e.clientX, e.clientY);
+  };
+
+  const onMicPointerUp = (e: React.PointerEvent<HTMLButtonElement>): void => {
+    if (!holdRef.current) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    finishHoldGesture();
   };
 
   const removeAttach = (i: number): void => {
@@ -317,11 +602,25 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const canSend = !!(text.trim() || attaches.length);
   const slashActive = text.startsWith('/') && !text.includes('\n');
   const { swipe, swipeHandlers } = useSessionSwipe();
-  const activeSwipe = adapter?.disableSwipe ? null : swipe;
-  const activeSwipeHandlers = adapter?.disableSwipe ? {} : swipeHandlers;
+  const swipeBlocked = Boolean(adapter?.disableSwipe || holdActive || recording || listening);
+  const activeSwipe = swipeBlocked ? null : swipe;
+  const activeSwipeHandlers = swipeBlocked ? {} : swipeHandlers;
 
   return (
     <div className="pp-composer-wrap" {...activeSwipeHandlers}>
+      {holdActive && (
+        <VoiceHoldOverlay
+          zone={holdZone}
+          seconds={recordSecs}
+          committedText={voiceCommittedText}
+          tailText={voiceTailText}
+          partialText={speechPartial}
+          livePreviewEnabled={settings.stt.livePreview}
+          previewStatus={voicePreviewStatus}
+          previewNote={voicePreviewNote}
+          finishing={holdFinishing}
+        />
+      )}
       {activeSwipe && (
         <div className={`pp-swipe-pill${activeSwipe.ready ? ' is-ready' : ''}`}>
           <span>{activeSwipe.dir === 'prev' ? '← 上一条' : '下一条 →'}</span>
@@ -339,10 +638,12 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
           }}
         />
       )}
-      {recording && (
+      {recording && !holdActive && (
         <div className="pp-rec-bar" role="status">
           <span className="pp-rec-dot" aria-hidden="true" />
-          <span className="pp-grow">正在录音 · {recordSecs} 秒</span>
+          <span className="pp-grow pp-ellipsis">
+            {speechPartial ? `${speechPartial}（${recordSecs}s）` : `正在录音 · ${recordSecs} 秒`}
+          </span>
           <button type="button" className="pp-mini-btn" onClick={() => void cancelRecord()}>
             取消
           </button>
@@ -351,7 +652,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
           </button>
         </div>
       )}
-      {listening && !recording && (
+      {listening && !recording && !holdActive && (
         <div className="pp-rec-bar" role="status">
           <span className="pp-rec-dot" aria-hidden="true" />
           <span className="pp-grow pp-ellipsis">{speechPartial ? `听写中：${speechPartial}` : '正在聆听，请说话…'}</span>
@@ -381,7 +682,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
               className="pp-mini-btn on"
               onClick={() => {
                 setVoiceHelp(null);
-                app.openSettings('general');
+                app.openSettings('services');
               }}
             >
               配免费 STT（推荐）
@@ -437,6 +738,29 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
           <button type="button" role="menuitem" onClick={() => fileInput.current?.click()}>
             <Icon name="file" size={18} />
             文件
+          </button>
+          <div className="pp-menu-sep" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              setPhrasesOpen(true);
+            }}
+          >
+            <Icon name="message" size={18} />
+            快捷短语
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              setExpandOpen(true);
+            }}
+          >
+            <Icon name="maximize" size={18} />
+            全屏编写
           </button>
         </div>
       )}
@@ -502,11 +826,22 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
 
             <IconButton
               label={recording ? '结束录音并转写' : '语音输入'}
-              className={recording ? 'pp-mic-live' : undefined}
-              onClick={() => void listen()}
-              disabled={effectiveBusy || listening}
+              className={`pp-mic-btn${recording || holdActive ? ' pp-mic-live' : ''}`}
+              data-testid="composer-mic-btn"
+              title="长按说话（左上取消 / 右上发送 / 原地填入），轻点切换连续录音"
+              onTouchStart={(e) => e.stopPropagation()}
+              onTouchMove={(e) => e.stopPropagation()}
+              onPointerDown={onMicPointerDown}
+              onPointerMove={onMicPointerMove}
+              onPointerUp={onMicPointerUp}
+              onPointerCancel={abortHoldGesture}
+              onContextMenu={(e) => e.preventDefault()}
+              onClick={() => {
+                if (recording || listening) void listen();
+              }}
+              disabled={effectiveBusy || (listening && !holdActive)}
             >
-              {listening ? <Spinner size={18} /> : recording ? <Icon name="stop" size={18} /> : <Icon name="mic" size={19} />}
+              {listening && !holdActive ? <Spinner size={18} /> : recording || holdActive ? <Icon name="stop" size={18} /> : <Icon name="mic" size={19} />}
             </IconButton>
 
             {effectiveBusy && (!canSend || Boolean(adapter)) ? (
@@ -534,11 +869,47 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
       </div>
 
       {!adapter && settingsOpen && (
-        <SessionSettingsSheet
-          onClose={() => app.closeSessionSettings()}
-          onInsertPhrase={(p) => updateText(text.trim() ? `${text}\n${p}` : p)}
-          onOpenExpand={() => setExpandOpen(true)}
-        />
+        <SessionSettingsSheet onClose={() => app.closeSessionSettings()} />
+      )}
+
+      {phrasesOpen && (
+        <Sheet
+          title="快捷短语"
+          onClose={() => setPhrasesOpen(false)}
+          footer={
+            <button
+              type="button"
+              className="pp-btn pp-btn-soft"
+              onClick={() => {
+                setPhrasesOpen(false);
+                app.openSettings('prompts');
+              }}
+            >
+              管理短语
+            </button>
+          }
+        >
+          {settings.quickPhrases.length === 0 ? (
+            <div className="pp-card pp-muted pp-small">还没有快捷短语，点下方「管理短语」添加。</div>
+          ) : (
+            <div className="pp-tags-wrap">
+              {settings.quickPhrases.map((p, i) => (
+                <button
+                  key={`${p}-${i}`}
+                  type="button"
+                  className="pp-mini-btn"
+                  onClick={() => {
+                    updateText(text.trim() ? `${text}\n${p}` : p);
+                    setPhrasesOpen(false);
+                    window.requestAnimationFrame(() => areaRef.current?.focus());
+                  }}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          )}
+        </Sheet>
       )}
 
       {expandOpen && (

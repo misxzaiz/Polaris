@@ -4,13 +4,12 @@ import type { ToolDef } from '../core/loop.ts';
 import type { ToolCardData, ToolTrace } from '../core/types.ts';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
+import { EmbeddedPanelCard } from './EmbeddedPanelCard.tsx';
 import { extractJsonStringField, HtmlPreviewCard } from './HtmlPreviewCard.tsx';
 import { ImageLightbox } from './ImageLightbox.tsx';
 import { InteractiveCard } from './InteractiveCard.tsx';
 import { MediaCard } from './MediaCard.tsx';
-import { SandboxedAppFrame } from './SandboxedAppFrame.tsx';
 import { InteractiveMapCanvas } from './panels/MapTransitPanel.tsx';
-import { PluginPanelView } from './PanelHub.tsx';
 import { Icon, Spinner, type IconName } from './ui.tsx';
 
 class CardErrorBoundary extends Component<{ children: React.ReactNode }, { err: string | null }> {
@@ -73,70 +72,6 @@ function GalleryCard({ card }: { card: ToolCardData }): React.JSX.Element {
   );
 }
 
-function IframeCard({ card }: { card: ToolCardData }): React.JSX.Element {
-  const defaultH = useStore(app.store, (s) => s.settings.ui.defaultCardHeight);
-  const src = card.data.src ?? '';
-  const pluginId = card.data.pluginId;
-  const [height, setHeight] = useState(card.data.height ?? defaultH);
-  const [fullscreen, setFullscreen] = useState(false);
-
-  if (!card.data.html && !src.startsWith('/~plugins/')) {
-    return <div className="pp-note">仅允许加载同源本地插件视图</div>;
-  }
-  return (
-    <div className={`pp-dyn-card${fullscreen ? ' is-fullscreen' : ''}`}>
-      <div className="pp-dyn-card-head pp-row">
-        <span className="pp-grow">{card.title}</span>
-        {pluginId && (
-          <button type="button" className="pp-mini-btn" onClick={() => app.openPanelHub(`plugin:${pluginId}`)}>
-            工作台打开
-          </button>
-        )}
-        <button type="button" className="pp-mini-btn" onClick={() => setFullscreen((v) => !v)}>
-          <Icon name={fullscreen ? 'minimize' : 'maximize'} size={12} />
-        </button>
-      </div>
-      <SandboxedAppFrame
-        title={card.title}
-        html={card.data.html}
-        src={src || undefined}
-        pluginId={pluginId}
-        initialData={card.data.initialData}
-        height={fullscreen ? 'calc(100dvh - 54px)' : height}
-        className="pp-plugin-iframe"
-        onResize={(h) => setHeight(Math.max(160, Math.min(720, h)))}
-        onClose={() => setFullscreen(false)}
-      />
-    </div>
-  );
-}
-
-function PanelEmbedCard({ card }: { card: ToolCardData }): React.JSX.Element {
-  const panelId = card.data.panelId ?? 'map';
-  const plugins = useStore(app.store, (s) => s.plugins);
-  const plugin = panelId.startsWith('plugin:') ? plugins.find((p) => p.id === panelId.slice('plugin:'.length)) : null;
-
-  return (
-    <div className="pp-dyn-card">
-      <div className="pp-dyn-card-head pp-row">
-        <span className="pp-grow">{card.title}</span>
-        <button type="button" className="pp-mini-btn on" onClick={() => app.openPanelHub(panelId)}>
-          在工作台展开
-        </button>
-      </div>
-      <div style={{ padding: 8 }}>
-        {panelId === 'map' ? (
-          <InteractiveMapCanvas height={220} />
-        ) : plugin ? (
-          <PluginPanelView plugin={plugin} height={card.data.height ?? 260} />
-        ) : (
-          <div className="pp-muted pp-small">点击右上角「在工作台展开」查看完整交互面板。</div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function ActionsCard({ card }: { card: ToolCardData }): React.JSX.Element {
   const actions = card.data.actions ?? [];
   return (
@@ -169,7 +104,7 @@ export function CardRenderer({ card, onAsk }: { card: ToolCardData; onAsk?: (tex
       {card.kind === 'map' && <MapCard card={card} onAsk={onAsk} />}
       {card.kind === 'kv' && <KvCard card={card} />}
       {(card.kind === 'gallery' || card.kind === 'image') && <GalleryCard card={card} />}
-      {card.kind === 'iframe' && <IframeCard card={card} />}
+      {(card.kind === 'iframe' || card.kind === 'panel') && <EmbeddedPanelCard card={card} />}
       {card.kind === 'html' && (
         <HtmlPreviewCard
           title={card.title}
@@ -180,7 +115,6 @@ export function CardRenderer({ card, onAsk }: { card: ToolCardData; onAsk?: (tex
           initialData={card.data.initialData}
         />
       )}
-      {card.kind === 'panel' && <PanelEmbedCard card={card} />}
       {card.kind === 'actions' && <ActionsCard card={card} />}
     </CardErrorBoundary>
   );
@@ -326,9 +260,44 @@ function statusText(t: ToolTrace): string {
   return t.durationMs !== undefined ? `${(t.durationMs / 1000).toFixed(1)} 秒` : '完成';
 }
 
+function DiffResultView({ text }: { text: string }) {
+  const lines = text.split('\n');
+  return (
+    <pre className="pp-pre pp-pre-result pp-diff-pre">
+      {lines.map((line, idx) => {
+        const cls =
+          line.startsWith('+') && !line.startsWith('+++')
+            ? 'pp-diff-add'
+            : line.startsWith('-') && !line.startsWith('---')
+              ? 'pp-diff-del'
+              : line.startsWith('@@')
+                ? 'pp-diff-hunk'
+                : '';
+        return (
+          <span key={idx} className={`pp-diff-line${cls ? ` ${cls}` : ''}`}>
+            {line}
+            {idx < lines.length - 1 ? '\n' : ''}
+          </span>
+        );
+      })}
+    </pre>
+  );
+}
+
+function extractJobId(trace: ToolTrace): string | null {
+  if (trace.name === 'computer_job' && typeof trace.args.jobId === 'string') return trace.args.jobId;
+  if (trace.name === 'computer_exec' && trace.args.background === true && trace.result) {
+    const m = /\b(job_[a-f0-9]+)\b/.exec(trace.result);
+    return m ? m[1] : null;
+  }
+  return null;
+}
+
 export function ToolCard({ trace, tool, onAsk }: { trace: ToolTrace; tool?: ToolDef; onAsk?: (text: string) => void }) {
   const previewLimit = useStore(app.store, (s) => s.settings.ui.toolOutputPreviewChars);
   const [open, setOpen] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
+  const [stoppingJob, setStoppingJob] = useState(false);
   useEffect(() => {
     setOpen(trace.status === 'running' && trace.name !== 'render_html' && trace.name !== 'interactive');
   }, [trace.status, trace.name]);
@@ -337,6 +306,16 @@ export function ToolCard({ trace, tool, onAsk }: { trace: ToolTrace; tool?: Tool
   const summary = summaryOf(trace, tool);
   const mono = trace.name.startsWith('computer_');
   const img = trace.image ? `data:${trace.image.mime};base64,${trace.image.data}` : null;
+  const isDiffResult =
+    trace.status === 'done' &&
+    !!trace.result &&
+    (trace.name === 'computer_edit' || (trace.name === 'computer_git' && trace.args.action === 'diff'));
+  const editBadge =
+    trace.name === 'computer_edit' && trace.result
+      ? /\+(\d+)\s*\/\s*-(\d+)/.exec(trace.result)
+      : null;
+  const bgJobId = extractJobId(trace);
+  const canStopJob = !!bgJobId && trace.result && !/已终止|\[done\]|\[failed\]|\[stopped\]/.test(trace.result);
 
   const streamingHtml =
     trace.name === 'render_html' && trace.status === 'running' && !trace.card && trace.argsText
@@ -352,7 +331,15 @@ export function ToolCard({ trace, tool, onAsk }: { trace: ToolTrace; tool?: Tool
           <Icon name={CAP_ICONS[tool?.capability ?? ''] ?? 'spark'} size={16} />
         </span>
         <span className="pp-tool-main">
-          <span className="pp-tool-label">{label}</span>
+          <span className="pp-tool-label">
+            {label}
+            {editBadge && (
+              <span className="pp-diff-badge">
+                <span className="pp-diff-add-num">+{editBadge[1]}</span>
+                <span className="pp-diff-del-num">-{editBadge[2]}</span>
+              </span>
+            )}
+          </span>
           {summary && <span className={`pp-tool-summary${mono ? ' is-mono' : ''}`}>{summary}</span>}
         </span>
         <span className="pp-tool-status">
@@ -376,19 +363,57 @@ export function ToolCard({ trace, tool, onAsk }: { trace: ToolTrace; tool?: Tool
 
       {open && (
         <div className="pp-tool-detail">
-          {img && <img className="pp-tool-img" src={img} alt="工具返回的图片" />}
+          {img && (
+            <button type="button" className="pp-tool-img-btn" onClick={() => setZoomed(true)} title="点击放大查看桌面截图">
+              <img className="pp-tool-img" src={img} alt="工具返回的图片" />
+            </button>
+          )}
           <ArgsBlock args={trace.args} />
           {trace.result && (
             <>
               <div className="pp-detail-head">
                 <span className="pp-args-label">输出</span>
-                <OutputCopy text={trace.result} />
+                <div className="pp-detail-actions">
+                  {canStopJob && bgJobId && (
+                    <button
+                      type="button"
+                      className="pp-mini-btn"
+                      disabled={stoppingJob}
+                      onClick={() => {
+                        setStoppingJob(true);
+                        void app.stopComputerJob(bgJobId).finally(() => setStoppingJob(false));
+                      }}
+                    >
+                      {stoppingJob ? '停止中…' : '停止任务'}
+                    </button>
+                  )}
+                  <OutputCopy text={trace.result} />
+                </div>
               </div>
-              <pre className="pp-pre pp-pre-result">
-                {trace.result.length > previewLimit ? `${trace.result.slice(0, previewLimit)}\n…（共 ${trace.result.length} 字）` : trace.result}
-              </pre>
+              {isDiffResult ? (
+                <DiffResultView
+                  text={
+                    trace.result.length > previewLimit
+                      ? `${trace.result.slice(0, previewLimit)}\n…（共 ${trace.result.length} 字）`
+                      : trace.result
+                  }
+                />
+              ) : (
+                <pre className="pp-pre pp-pre-result">
+                  {trace.result.length > previewLimit ? `${trace.result.slice(0, previewLimit)}\n…（共 ${trace.result.length} 字）` : trace.result}
+                </pre>
+              )}
             </>
           )}
+        </div>
+      )}
+
+      {zoomed && img && (
+        <div className="pp-tool-lightbox" role="dialog" aria-label="图片放大预览" onClick={() => setZoomed(false)}>
+          <img src={img} alt="放大预览" onClick={(e) => e.stopPropagation()} />
+          <button type="button" className="pp-tool-lightbox-close" onClick={() => setZoomed(false)}>
+            关闭
+          </button>
         </div>
       )}
     </div>

@@ -13,6 +13,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -94,6 +95,19 @@
             </intent-filter>
         </activity>
 
+        <!-- 跨 App 划词翻译入口：在任意其他 App 选中文字点「Polaris 翻译」直接弹窗译出 -->
+        <activity-alias
+            android:name=".TranslateProcessTextAlias"
+            android:exported="true"
+            android:label="Polaris 翻译"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- 拍照时给相机应用写入照片用的私有出口（只暴露 cache 下的指定目录） -->
         <provider
             android:name=".CameraFileProvider"
@@ -110,11 +124,11 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <!-- 前台保活服务：支持切后台继续运行流式任务与自动化 -->
+        <!-- 前台保活服务：支持切后台继续运行流式任务、语音连续播放与无限模式 -->
         <service
             android:name=".PolarisKeepAliveService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|mediaPlayback" />
 
         <!-- 跨应用宣传录屏前台服务（支持 MediaProjection + 可选麦克风旁白） -->
         <service

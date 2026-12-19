@@ -8,7 +8,7 @@ export type IconName =
   | 'trash' | 'edit' | 'mic' | 'clip' | 'image' | 'refresh' | 'more' | 'monitor' | 'link' | 'search'
   | 'alert' | 'download' | 'upload' | 'spark' | 'eye' | 'eyeOff' | 'message' | 'clipboard' | 'bell'
   | 'pin' | 'volume' | 'globe' | 'clock' | 'phone' | 'cpu' | 'back' | 'folder' | 'file' | 'camera'
-  | 'apps' | 'map' | 'code' | 'maximize' | 'minimize' | 'newChat' | 'sliders' | 'play';
+  | 'apps' | 'map' | 'code' | 'maximize' | 'minimize' | 'newChat' | 'sliders' | 'play' | 'toTop';
 
 const P: Record<IconName, ReactElement> = {
   menu: <path d="M4 6h16M4 12h16M4 18h16" />,
@@ -34,6 +34,7 @@ const P: Record<IconName, ReactElement> = {
   x: <path d="M6 6l12 12M18 6L6 18" />,
   chevron: <path d="M9 6l6 6-6 6" />,
   down: <path d="M6 9l6 6 6-6" />,
+  toTop: <path d="M5 5h14M12 19V9M7.5 13.5L12 9l4.5 4.5" />,
   trash: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />,
   edit: <path d="M4 20h4L20 8l-4-4L4 16v4z" />,
   mic: <path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3" />,

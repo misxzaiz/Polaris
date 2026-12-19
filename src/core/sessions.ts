@@ -3,6 +3,7 @@
  * 真正落盘的实现见 sessions-idb.ts（浏览器 IndexedDB）。
  */
 import type { ArtifactDoc, FilePart, GalleryItemDoc, GalleryPersonaDoc, ImagePart, Msg, SessionDoc, SessionMeta, TextPart, UserContent, WireContentPart, WireMessage } from './types.ts';
+import type { MemoryItem, MemoryScopeMeta } from './memory/types.ts';
 
 export interface SessionRepo {
   list(): Promise<SessionMeta[]>;
@@ -27,6 +28,12 @@ export interface SessionRepo {
   pluginKvSet?(pluginId: string, key: string, value: unknown): Promise<void>;
   pluginKvDel?(pluginId: string, key: string): Promise<void>;
   pluginKvKeys?(pluginId: string): Promise<string[]>;
+  listMemories?(scope?: string): Promise<MemoryItem[]>;
+  putMemory?(item: MemoryItem): Promise<void>;
+  deleteMemory?(id: string): Promise<void>;
+  getMemoryMeta?(scope: string): Promise<MemoryScopeMeta | null>;
+  listMemoryMetas?(): Promise<MemoryScopeMeta[]>;
+  putMemoryMeta?(meta: MemoryScopeMeta): Promise<void>;
 }
 
 export function newId(prefix = ''): string {
@@ -56,6 +63,7 @@ export function toMeta(d: SessionDoc): SessionMeta {
     ...(d.modelRef ? { modelRef: { ...d.modelRef } } : {}),
     ...(d.pinned ? { pinned: true } : {}),
     ...(d.studyMode ? { studyMode: true } : {}),
+    ...(d.workMode && d.workMode !== 'general' ? { workMode: d.workMode } : {}),
   };
 }
 
@@ -175,6 +183,8 @@ export class MemoryRepo implements SessionRepo {
   private galleryPersonas = new Map<string, GalleryPersonaDoc>();
   private pluginFiles = new Map<string, Record<string, string>>();
   private pluginKv = new Map<string, unknown>();
+  private memories = new Map<string, MemoryItem>();
+  private memoryMetas = new Map<string, MemoryScopeMeta>();
 
   async list(): Promise<SessionMeta[]> {
     return [...this.docs.values()]
@@ -245,6 +255,25 @@ export class MemoryRepo implements SessionRepo {
     const prefix = `${pluginId}:`;
     return [...this.pluginKv.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
   }
+  async listMemories(scope?: string): Promise<MemoryItem[]> {
+    const all = [...this.memories.values()];
+    return scope ? all.filter((m) => m.scope === scope) : all;
+  }
+  async putMemory(item: MemoryItem): Promise<void> {
+    this.memories.set(item.id, item);
+  }
+  async deleteMemory(id: string): Promise<void> {
+    this.memories.delete(id);
+  }
+  async getMemoryMeta(scope: string): Promise<MemoryScopeMeta | null> {
+    return this.memoryMetas.get(scope) ?? null;
+  }
+  async listMemoryMetas(): Promise<MemoryScopeMeta[]> {
+    return [...this.memoryMetas.values()];
+  }
+  async putMemoryMeta(meta: MemoryScopeMeta): Promise<void> {
+    this.memoryMetas.set(meta.scope, meta);
+  }
 }
 
 const DEFAULT_FILE_TEXT_LIMIT = 8000;
@@ -301,6 +330,130 @@ export interface ContextOptions {
   /** 非破坏摘要压缩：若存在，则用该摘要替换 coveredUntilMsgId（含）之前的所有历史消息 */
   compactSummary?: string;
   coveredUntilMsgId?: string;
+  /** 合并进最后一条 user 消息开头的当轮动态前缀（如当前时刻 + 动态记忆），不改写 system 缓存且不产生连续 user */
+  turnPrefix?: string;
+}
+
+/** 估算单条 Msg 实际发往模型的有效字符数（排除 reasoning、base64 原图与 UI 元数据，避免过早截断）。 */
+export function estimateMsgWireChars(m: Msg, fileTextLimit = DEFAULT_FILE_TEXT_LIMIT, keepImage = false): number {
+  let chars = 16;
+  if (m.role === 'user') {
+    if (typeof m.content === 'string') {
+      chars += m.content.length;
+    } else if (Array.isArray(m.content)) {
+      for (const p of m.content) {
+        if (p.type === 'text') chars += p.text.length;
+        else if (p.type === 'image') chars += keepImage ? 1800 : 80;
+        else chars += Math.min(fileTextLimit, p.text?.length ?? 0) + (p.name?.length ?? 0) + 40;
+      }
+    }
+    return chars;
+  }
+  const blocks = Array.isArray(m.blocks) && m.blocks.length ? m.blocks : null;
+  if (blocks) {
+    for (const b of blocks) {
+      if (b.type === 'text') chars += b.text.length;
+      else if (b.type === 'tool' && b.trace.status !== 'running') {
+        chars += (b.trace.name?.length ?? 0) + (b.trace.result?.length ?? 0) + 32;
+        try {
+          chars += JSON.stringify(b.trace.args ?? {}).length;
+        } catch {
+          chars += 64;
+        }
+      }
+    }
+    return chars;
+  }
+  if (typeof m.content === 'string') chars += m.content.length;
+  for (const t of m.tools ?? []) {
+    if (t.status === 'running') continue;
+    chars += (t.name?.length ?? 0) + (t.result?.length ?? 0) + 32;
+    try {
+      chars += JSON.stringify(t.args ?? {}).length;
+    } catch {
+      chars += 64;
+    }
+  }
+  return chars;
+}
+
+/** 把文本前缀安全合并进一条 user WireMessage（兼容纯文本与多模态数组，避免产生连续 user 消息）。 */
+export function prependToUserWire(msg: WireMessage, prefix: string): WireMessage {
+  const clean = prefix.trim();
+  if (!clean) return msg;
+  if (typeof msg.content === 'string') {
+    return { ...msg, content: `${clean}\n\n${msg.content}` };
+  }
+  if (Array.isArray(msg.content)) {
+    return { ...msg, content: [{ type: 'text', text: `${clean}\n` }, ...msg.content] };
+  }
+  return { ...msg, content: clean };
+}
+
+/** 将一批 Msg 展开为 WireMessage[]（供主对话与精确边界压缩共用，消除 Msg/Wire 不对齐）。 */
+export function msgsToWire(msgs: Msg[], fileTextLimit = DEFAULT_FILE_TEXT_LIMIT, keepImages = false): WireMessage[] {
+  const out: WireMessage[] = [];
+  for (const raw of msgs) {
+    const m = !keepImages && raw.role === 'user' && hasImages(raw.content)
+      ? { ...raw, content: stripImages(raw.content) }
+      : raw;
+    if (m.role === 'user') {
+      out.push({ role: 'user', content: toWire(m.content, fileTextLimit) });
+      continue;
+    }
+    const blocks = Array.isArray(m.blocks) && m.blocks.length ? m.blocks : null;
+    if (blocks) {
+      let pendingText = '';
+      let pendingCalls: Array<{ id: string; name: string; args: Record<string, unknown>; result: string }> = [];
+      const flushStep = (): void => {
+        if (pendingCalls.length) {
+          out.push({
+            role: 'assistant',
+            content: pendingText.trim() ? pendingText : null,
+            tool_calls: pendingCalls.map((t) => ({
+              id: t.id,
+              type: 'function',
+              function: { name: t.name, arguments: JSON.stringify(t.args) },
+            })),
+          });
+          for (const t of pendingCalls) out.push({ role: 'tool', tool_call_id: t.id, content: t.result });
+          pendingText = '';
+          pendingCalls = [];
+        } else if (pendingText.trim()) {
+          out.push({ role: 'assistant', content: pendingText });
+          pendingText = '';
+        }
+      };
+      for (const b of blocks) {
+        if (b.type === 'text') {
+          if (pendingCalls.length) flushStep();
+          pendingText += b.text;
+        } else if (b.type === 'tool') {
+          if (b.trace.status === 'running') continue;
+          pendingCalls.push({
+            id: b.trace.id,
+            name: b.trace.name,
+            args: b.trace.args,
+            result: b.trace.result ?? '',
+          });
+        }
+      }
+      flushStep();
+      continue;
+    }
+    const calls = (m.tools ?? []).filter((t) => t.status !== 'running');
+    if (calls.length) {
+      out.push({
+        role: 'assistant',
+        content: typeof m.content === 'string' && m.content ? m.content : null,
+        tool_calls: calls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } })),
+      });
+      for (const t of calls) out.push({ role: 'tool', tool_call_id: t.id, content: t.result ?? '' });
+    } else if (typeof m.content === 'string' && m.content) {
+      out.push({ role: 'assistant', content: m.content });
+    }
+  }
+  return out;
 }
 
 export function buildContext(msgs: Msg[], o: ContextOptions): WireMessage[] {
@@ -320,11 +473,23 @@ export function buildContext(msgs: Msg[], o: ContextOptions): WireMessage[] {
     }
   }
 
+  // 预计算哪些 user 消息保留原图，以准确估算有效字符数（不再把 base64 与 reasoning 算进去）
+  const imgKeepMask = new Array<boolean>(effectiveMsgs.length).fill(false);
+  let imgAllowance = o.images === false ? 0 : (o.imageTurns ?? 3);
+  for (let i = effectiveMsgs.length - 1; i >= 0; i--) {
+    if (effectiveMsgs[i].role === 'user' && hasImages(effectiveMsgs[i].content)) {
+      if (imgAllowance > 0) {
+        imgKeepMask[i] = true;
+        imgAllowance -= 1;
+      }
+    }
+  }
+  const costs = effectiveMsgs.map((m, i) => estimateMsgWireChars(m, fileTextLimit, imgKeepMask[i]));
+
   let start = 0;
 
   if (o.steppedTrim && effectiveMsgs.length > 2) {
-    const sysCost = o.system.length + injectedSummary.length;
-    const costs = effectiveMsgs.map((m) => JSON.stringify(m).length);
+    const sysCost = o.system.length + injectedSummary.length + (o.turnPrefix?.length ?? 0);
     const total = sysCost + costs.reduce((a, b) => a + b, 0);
     const triggerBudget = Math.max(1024, Math.floor(maxChars * triggerRatio));
     if (total > triggerBudget) {
@@ -341,9 +506,9 @@ export function buildContext(msgs: Msg[], o: ContextOptions): WireMessage[] {
       }
     }
   } else {
-    let used = injectedSummary.length;
+    let used = injectedSummary.length + (o.turnPrefix?.length ?? 0);
     for (let i = effectiveMsgs.length - 1; i >= 0; i--) {
-      used += JSON.stringify(effectiveMsgs[i]).length;
+      used += costs[i];
       if (used > maxChars && i < effectiveMsgs.length - 1) {
         start = i + 1;
         break;
@@ -352,35 +517,37 @@ export function buildContext(msgs: Msg[], o: ContextOptions): WireMessage[] {
   }
   while (start < effectiveMsgs.length && effectiveMsgs[start].role !== 'user') start++;
 
-  const picked = effectiveMsgs.slice(start);
-  let imgBudget = o.images === false ? 0 : (o.imageTurns ?? 3);
-  for (let i = picked.length - 1; i >= 0; i--) {
-    const m = picked[i];
-    if (m.role === 'user' && hasImages(m.content)) {
-      if (imgBudget <= 0) picked[i] = { ...m, content: stripImages(m.content) };
-      else imgBudget -= 1;
+  const picked = effectiveMsgs.slice(start).map((m, idx) => {
+    const keepImg = imgKeepMask[start + idx];
+    if (m.role === 'user' && hasImages(m.content) && !keepImg) {
+      return { ...m, content: stripImages(m.content) };
     }
-  }
+    return m;
+  });
 
   const out: WireMessage[] = [];
   if (o.system.trim()) out.push({ role: 'system', content: o.system });
-  if (injectedSummary) out.push({ role: 'user', content: `[历史对话摘要]\n${injectedSummary}` });
-  for (const m of picked) {
-    if (m.role === 'user') {
-      out.push({ role: 'user', content: toWire(m.content, fileTextLimit) });
-      continue;
-    }
-    const calls = (m.tools ?? []).filter((t) => t.status !== 'running');
-    if (calls.length) {
-      out.push({
-        role: 'assistant',
-        content: typeof m.content === 'string' && m.content ? m.content : null,
-        tool_calls: calls.map((t) => ({ id: t.id, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } })),
-      });
-      for (const t of calls) out.push({ role: 'tool', tool_call_id: t.id, content: t.result ?? '' });
-    } else if (typeof m.content === 'string' && m.content) {
-      out.push({ role: 'assistant', content: m.content });
+
+  const bodyWire = msgsToWire(picked, fileTextLimit, true);
+
+  // 将 [历史对话摘要] 合并进第一条 user 消息（避免在严格交替协议下出现连续两条 user）
+  if (injectedSummary) {
+    const sumHeader = `[历史对话摘要]\n${injectedSummary}`;
+    if (bodyWire.length > 0 && bodyWire[0].role === 'user') {
+      bodyWire[0] = prependToUserWire(bodyWire[0], sumHeader);
+    } else {
+      bodyWire.unshift({ role: 'user', content: sumHeader });
     }
   }
+
+  // 将当轮动态前缀（精确时间 + 本轮动态记忆）合并进最后一条 user 消息，保 system 缓存且不造连续 user
+  if (o.turnPrefix?.trim() && bodyWire.length > 0) {
+    const lastIdx = bodyWire.length - 1;
+    if (bodyWire[lastIdx].role === 'user') {
+      bodyWire[lastIdx] = prependToUserWire(bodyWire[lastIdx], o.turnPrefix);
+    }
+  }
+
+  out.push(...bodyWire);
   return out;
 }

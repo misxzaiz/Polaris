@@ -80,7 +80,7 @@ test('并发流式隔离：会话 A 流式输出中切看会话 B，不串会话
       ]);
     }
     return sseResponse([
-      { data: `data: {"choices":[{"delta":{"content":"回复:${lastUser}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":10,"total_tokens":60}}\n\n` },
+      { data: `data: ${JSON.stringify({ choices: [{ delta: { content: `回复:${lastUser}` }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 } })}\n\n` },
       { data: 'data: [DONE]\n\n' },
     ]);
   };
@@ -118,7 +118,10 @@ test('并发流式隔离：会话 A 流式输出中切看会话 B，不串会话
     // 在 A 仍在后台流式期间，直接在 B 发消息并发运行！
     await ctrl.send('B并发问题');
     const savedB = await repo.get(docB.id);
-    assert.ok(savedB.messages.some((m) => m.role === 'assistant' && m.content === '回复:B并发问题'), '会话 B 应能在 A 流式期间独立完成对话');
+    assert.ok(
+      savedB.messages.some((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.startsWith('回复:') && m.content.includes('B并发问题')),
+      '会话 B 应能在 A 流式期间独立完成对话',
+    );
     assert.ok(savedB.messages.some((m) => m.usage?.promptTokens === 50), 'usage 应回落到 Msg');
 
     // 放行 A，并等 A 完成及其排队追问自动发回 A（绝不串到当前正看的 B）

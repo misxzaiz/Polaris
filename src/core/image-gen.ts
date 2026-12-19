@@ -87,7 +87,8 @@ export async function generateImages(
     headers,
     body: JSON.stringify(body),
     signal: req.signal,
-    timeoutMs: cfg.timeoutMs ?? 0,
+    // 默认 120 秒兜底，防止生图上游半开连接永久挂死；用户配置了正数超时时按用户配置执行
+    timeoutMs: cfg.timeoutMs && cfg.timeoutMs > 0 ? cfg.timeoutMs : 120_000,
   });
   const raw = await resp.text();
   if (!resp.ok) {

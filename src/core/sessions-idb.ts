@@ -1,7 +1,8 @@
 /**
- * 会话、HTML 应用架、本地画廊图库/形象图库、插件静态文件与插件私有 KV 的 IndexedDB 实现（v3 无损升级）。
+ * 会话、HTML 应用架、本地画廊图库/形象图库、插件静态文件、插件私有 KV 与结构化长期记忆的 IndexedDB 实现（v4 无损升级）。
  */
 import type { ArtifactDoc, GalleryItemDoc, GalleryPersonaDoc, SessionDoc, SessionMeta } from './types.ts';
+import type { MemoryItem, MemoryScopeMeta } from './memory/types.ts';
 import { toMeta, type SessionRepo } from './sessions.ts';
 
 const STORE = 'sessions';
@@ -11,6 +12,8 @@ const PLUGIN_FILES = 'plugin_files';
 const PLUGIN_KV = 'plugin_kv';
 const GALLERY_ITEMS = 'gallery_items';
 const GALLERY_PERSONAS = 'gallery_personas';
+const MEMORIES = 'memories';
+const MEMORY_META = 'memory_meta';
 
 export class IdbRepo implements SessionRepo {
   private db: IDBDatabase;
@@ -22,7 +25,7 @@ export class IdbRepo implements SessionRepo {
     return new Promise((resolve, reject) => {
       let req: IDBOpenDBRequest;
       try {
-        req = indexedDB.open(name, 3);
+        req = indexedDB.open(name, 4);
       } catch (e) {
         reject(e instanceof Error ? e : new Error(String(e)));
         return;
@@ -36,6 +39,15 @@ export class IdbRepo implements SessionRepo {
         if (!db.objectStoreNames.contains(PLUGIN_KV)) db.createObjectStore(PLUGIN_KV, { keyPath: 'k' });
         if (!db.objectStoreNames.contains(GALLERY_ITEMS)) db.createObjectStore(GALLERY_ITEMS, { keyPath: 'id' });
         if (!db.objectStoreNames.contains(GALLERY_PERSONAS)) db.createObjectStore(GALLERY_PERSONAS, { keyPath: 'id' });
+        if (!db.objectStoreNames.contains(MEMORIES)) {
+          const ms = db.createObjectStore(MEMORIES, { keyPath: 'id' });
+          ms.createIndex('by_scope', 'scope', { unique: false });
+          ms.createIndex('by_status', 'status', { unique: false });
+          ms.createIndex('by_updatedAt', 'updatedAt', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(MEMORY_META)) {
+          db.createObjectStore(MEMORY_META, { keyPath: 'scope' });
+        }
       };
       req.onsuccess = () => resolve(new IdbRepo(req.result));
       req.onerror = () => reject(req.error ?? new Error('数据库打开失败'));
@@ -45,11 +57,19 @@ export class IdbRepo implements SessionRepo {
 
   private run<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest): Promise<T> {
     return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const done = (ok: boolean, val: unknown): void => {
+        if (settled) return;
+        settled = true;
+        if (ok) resolve(val as T);
+        else reject(val);
+      };
       const t = this.db.transaction(store, mode);
       const r = fn(t.objectStore(store));
-      r.onsuccess = () => resolve(r.result as T);
-      r.onerror = () => reject(r.error ?? new Error('数据库操作失败'));
-      t.onerror = () => reject(t.error ?? new Error('数据库事务失败'));
+      r.onsuccess = () => done(true, r.result);
+      r.onerror = () => done(false, r.error ?? new Error('数据库操作失败'));
+      t.onerror = () => done(false, t.error ?? new Error('数据库事务失败'));
+      t.onabort = () => done(false, t.error ?? new Error('数据库事务被中止'));
     });
   }
 
@@ -153,8 +173,52 @@ export class IdbRepo implements SessionRepo {
 
   async pluginKvKeys(pluginId: string): Promise<string[]> {
     const prefix = `${pluginId}:`;
-    const rows = await this.run<Array<{ k: string }>>(PLUGIN_KV, 'readonly', (s) => s.getAll());
-    return rows.filter((r) => r.k.startsWith(prefix)).map((r) => r.k.slice(prefix.length));
+    try {
+      const range = typeof IDBKeyRange !== 'undefined' ? IDBKeyRange.bound(prefix, `${prefix}\uffff`) : undefined;
+      const keys = await this.run<IDBValidKey[]>(PLUGIN_KV, 'readonly', (s) =>
+        typeof s.getAllKeys === 'function' ? s.getAllKeys(range) : s.getAll(),
+      );
+      return keys
+        .map((k) => {
+          if (typeof k === 'string') return k;
+          const obj = k as unknown as { k?: unknown };
+          return typeof obj?.k === 'string' ? obj.k : '';
+        })
+        .filter((k) => k.startsWith(prefix))
+        .map((k) => k.slice(prefix.length));
+    } catch {
+      const rows = await this.run<Array<{ k: string }>>(PLUGIN_KV, 'readonly', (s) => s.getAll());
+      return rows.filter((r) => r.k.startsWith(prefix)).map((r) => r.k.slice(prefix.length));
+    }
+  }
+
+  // ---------- 结构化长期记忆（v4） ----------
+
+  async listMemories(scope?: string): Promise<MemoryItem[]> {
+    if (scope) {
+      return this.run<MemoryItem[]>(MEMORIES, 'readonly', (s) => s.index('by_scope').getAll(scope));
+    }
+    return this.run<MemoryItem[]>(MEMORIES, 'readonly', (s) => s.getAll());
+  }
+
+  async putMemory(item: MemoryItem): Promise<void> {
+    await this.run(MEMORIES, 'readwrite', (s) => s.put(item));
+  }
+
+  async deleteMemory(id: string): Promise<void> {
+    await this.run(MEMORIES, 'readwrite', (s) => s.delete(id));
+  }
+
+  async getMemoryMeta(scope: string): Promise<MemoryScopeMeta | null> {
+    return (await this.run<MemoryScopeMeta | undefined>(MEMORY_META, 'readonly', (s) => s.get(scope))) ?? null;
+  }
+
+  async listMemoryMetas(): Promise<MemoryScopeMeta[]> {
+    return this.run<MemoryScopeMeta[]>(MEMORY_META, 'readonly', (s) => s.getAll());
+  }
+
+  async putMemoryMeta(meta: MemoryScopeMeta): Promise<void> {
+    await this.run(MEMORY_META, 'readwrite', (s) => s.put(meta));
   }
 
   async kvGet<T>(key: string): Promise<T | undefined> {

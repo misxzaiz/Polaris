@@ -39,7 +39,7 @@ const raw = (p, init = {}) => fetch(base + p, init);
 test('鉴权：没有令牌或令牌错都进不来，但会标明自己是伴生服务', async () => {
   const r = await raw('/api/ping');
   assert.equal(r.status, 401);
-  assert.equal(r.headers.get('x-polaris-companion'), '0.1.0');
+  assert.equal(r.headers.get('x-polaris-companion'), '0.2.0');
   assert.equal((await r.json()).error, 'unauthorized');
   const bad = createComputerClient(() => ({ baseUrl: base, token: 'wrong_token_000000' }), relay);
   await assert.rejects(() => bad.ping(), (e) => e instanceof ComputerError && e.code === 'auth' && /令牌不正确/.test(e.message));
@@ -49,10 +49,15 @@ test('握手：ping 返回电脑名、系统、能力与可访问目录', async 
   const info = await client.ping();
   assert.equal(info.name, '测试机');
   assert.ok(info.os);
-  assert.equal(info.version, '0.1.0');
+  assert.equal(info.version, '0.2.0');
   assert.equal(info.caps.exec, true);
   assert.equal(info.caps.write, true);
+  assert.equal(info.caps.edit, true);
+  assert.equal(info.caps.search, true);
+  assert.equal(info.caps.git, true);
+  assert.equal(info.caps.jobs, true);
   assert.equal(info.caps.screenshot, false);
+  assert.equal(info.caps.gui, false);
   assert.deepEqual(info.roots, [path.resolve(dir)]);
   assert.ok(['bash', 'powershell', 'cmd', 'sh'].includes(info.shell));
 });
@@ -151,7 +156,17 @@ test('开关：关闭执行/写入/截屏后明确拒绝；浏览器预检放行
     const w = await fetch(`${url}/api/fs/write`, { method: 'POST', headers: h, body: JSON.stringify({ path: path.join(dir, 'no.txt'), content: 'x' }) });
     assert.equal(w.status, 403);
     const ping = await (await fetch(`${url}/api/ping`, { headers: h })).json();
-    assert.deepEqual(ping.caps, { exec: false, read: true, write: false, screenshot: false });
+    assert.deepEqual(ping.caps, {
+      exec: false,
+      read: true,
+      write: false,
+      edit: false,
+      search: true,
+      git: true,
+      jobs: false,
+      screenshot: false,
+      gui: false,
+    });
   } finally {
     await off.stop();
   }

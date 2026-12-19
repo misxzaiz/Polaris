@@ -138,7 +138,12 @@ export function PersonalHubPanel(): React.JSX.Element {
 
       {tab === 'sync' ? (
         <div className="pp-card pp-stack">
-          <div className="pp-muted pp-small">配置你的 Supabase 项目地址与 Anon Key，可把云端书签同步到手机离线查看。</div>
+          <div className="pp-row">
+            <div className="pp-muted pp-small pp-grow">配置你的 Supabase 项目地址与 Anon Key，可把云端书签同步到手机离线查看。</div>
+            <button type="button" className="pp-mini-btn" onClick={() => app.openSettings('services')}>
+              全部密钥
+            </button>
+          </div>
           <Field label="Supabase Project URL">
             <input className="pp-input pp-input-block" value={sbUrl} onChange={(e) => setSbUrl(e.target.value)} placeholder="https://xxxx.supabase.co" />
           </Field>

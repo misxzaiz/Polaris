@@ -11,8 +11,21 @@ import { clampCtxPolicy, DEFAULT_CTX_POLICY } from './context-compact.ts';
 import { newId } from './sessions.ts';
 import { DEFAULT_STUDY_SETTINGS, type StudySettings, type StudyStyle } from './study.ts';
 import { DEFAULT_WEB_SEARCH, type WebSearchConfig, type WebSearchProvider } from './web-search.ts';
+import { clampMemoryConfig, DEFAULT_MEMORY_CONFIG, type MemoryConfig } from './memory/types.ts';
+import {
+  DEFAULT_TTS,
+  DEFAULT_TTS_PROVIDERS,
+  type TtsAudioFormat,
+  type TtsCodeBlockPolicy,
+  type TtsConfig,
+  type TtsHighlightMode,
+  type TtsOrbMode,
+  type TtsProviderConfig,
+  type TtsProviderType,
+} from './tts.ts';
+import type { AutoFlowPresetId, AutoFlowTriggerMode } from './auto-flow.ts';
 
-export { DEFAULT_WEB_SEARCH, type WebSearchConfig, type WebSearchProvider };
+export { DEFAULT_WEB_SEARCH, type WebSearchConfig, type WebSearchProvider, DEFAULT_MEMORY_CONFIG, type MemoryConfig, DEFAULT_TTS, type TtsConfig, type TtsProviderConfig };
 
 export type ProviderProtocol = 'auto' | 'openai' | 'anthropic';
 export type AutonomyMode = 'strict' | 'balanced' | 'yolo';
@@ -107,10 +120,25 @@ export interface GalleryDockConfig {
 
 export interface NovelConfig {
   enabled: boolean;
+  /** 场景预设：interview(无限面试题) / novel(小说) / podcast(播客) / language(外语) / custom(自定义) */
+  presetId: AutoFlowPresetId;
+  /** 续跑触发方式：watermark(语音水位线驱动) / timer(定时后台) / manual(手动/耳机步进) */
+  triggerMode: AutoFlowTriggerMode;
   maxRounds: number;
   delayMs: number;
+  /** 语音水位线阈值：剩余未播消息数 <= watermarkMessages 或最后一条剩余句数 <= watermarkSentences */
+  watermarkMessages: number;
+  watermarkSentences: number;
+  /** 单轮完成自动预热首句语音进缓存 */
+  prewarmTts: boolean;
+  /** 附加场景系统指令（留空自动取预设默认） */
+  systemPrompt: string;
   cues: string[];
   sceneTag: boolean;
+  /** 周期防失忆/防重题摘要开关与间隔 */
+  summaryEnabled: boolean;
+  summaryEvery: number;
+  summaryPrompt: string;
 }
 
 /** 运行时循环与上下文预算参数（原写死魔法值统一配置化） */
@@ -189,6 +217,37 @@ export const DEFAULT_FOLLOWUP_CONFIG: FollowupConfig = {
   template: '',
 };
 
+export type TranslateEngineMode = 'auto' | 'llm' | 'baidu';
+export type TranslatePageMode = 'bilingual' | 'replace';
+
+/** 多语翻译偏好配置（默认目标语言、引擎、专用快模型、整页模式与划词开关） */
+export interface TranslateConfig {
+  /** 默认目标语言：auto=中英自动互译，或 zh/en/jp/kor/fra/de/spa/ru */
+  defaultTarget: string;
+  /** 翻译引擎：auto=已配百度优先百度否则大模型 / llm=仅大模型 / baidu=仅百度 */
+  engine: TranslateEngineMode;
+  /** 可选专用翻译快模型供应商 ID（留空则跟随当前会话/默认模型） */
+  providerId: string;
+  /** 可选专用翻译快模型 ID */
+  modelId: string;
+  /** 网页整页翻译展示方式：bilingual=双语对照 / replace=替换为译文 */
+  pageMode: TranslatePageMode;
+  /** 是否开启 App 内划词自动浮出「译」胶囊 */
+  selectionPopup: boolean;
+  /** 划词与整页翻译默认跳过代码块 */
+  skipCode: boolean;
+}
+
+export const DEFAULT_TRANSLATE_CONFIG: TranslateConfig = {
+  defaultTarget: 'auto',
+  engine: 'auto',
+  providerId: '',
+  modelId: '',
+  pageMode: 'bilingual',
+  selectionPopup: true,
+  skipCode: true,
+};
+
 /** 语音转文字（STT）配置：国产 Android 无 Google 语音服务或网页版时，录音直发 OpenAI 兼容 /audio/transcriptions */
 export interface SttConfig {
   mode: 'auto' | 'api' | 'system';
@@ -196,6 +255,8 @@ export interface SttConfig {
   apiKey: string;
   model: string;
   language: string;
+  /** 录音时是否按片段实时预览转写文字（默认开，弱网或按次计费可关闭） */
+  livePreview: boolean;
 }
 
 /** 地图与公交/地铁出行配置 */
@@ -340,15 +401,21 @@ export interface Settings {
   attachments: AttachmentConfig;
   map: MapConfig;
   stt: SttConfig;
+  /** 语音朗读与外部 TTS 服务配置 */
+  tts: TtsConfig;
   vision: VisionConfig;
   /** 联网搜索配置（显式选择搜索引擎与可选 API Key） */
   webSearch: WebSearchConfig;
   /** 回复后继续对话建议配置 */
   followup: FollowupConfig;
+  /** 多语翻译偏好配置 */
+  translate: TranslateConfig;
   ui: UiConfig;
   appearance: AppearanceConfig;
   /** 引导式可视化学习模式配置 */
   study: StudySettings;
+  /** 结构化长期记忆与后台反思/汇编配置 */
+  memory: MemoryConfig;
 }
 
 export const DEFAULT_SYSTEM_PROMPT = `你是 Polaris Phone，运行在用户手机上的 AI 助手，由用户个人配置。
@@ -394,10 +461,19 @@ export const DEFAULT_GALLERY_DOCK: GalleryDockConfig = {
 
 export const DEFAULT_NOVEL: NovelConfig = {
   enabled: false,
+  presetId: 'interview',
+  triggerMode: 'watermark',
   maxRounds: 0,
   delayMs: 1200,
-  cues: ['继续', '继续写下去，不要总结收尾', '接着写，情节继续推进'],
-  sceneTag: true,
+  watermarkMessages: 1,
+  watermarkSentences: 3,
+  prewarmTts: true,
+  systemPrompt: '',
+  cues: ['下一题，换一个高频考点，避免与前面重复', '继续下一道面试题，稍微提升一点深度和追问角度', '出一道实战场景题并口语化拆解思路'],
+  sceneTag: false,
+  summaryEnabled: true,
+  summaryEvery: 3,
+  summaryPrompt: '',
 };
 
 export const DEFAULT_RUNTIME: RuntimeConfig = {
@@ -443,6 +519,7 @@ export const DEFAULT_STT: SttConfig = {
   apiKey: '',
   model: 'FunAudioLLM/SenseVoiceSmall',
   language: 'zh',
+  livePreview: true,
 };
 
 export const DEFAULT_MAP: MapConfig = {
@@ -463,7 +540,7 @@ export const DEFAULT_ORBS: OrbsConfig = {
   clicks: {},
 };
 
-export const DEFAULT_VISIBLE_PANELS: string[] = ['pet', 'browser', 'recorder', 'phone', 'map', 'gallery', 'apps'];
+export const DEFAULT_VISIBLE_PANELS: string[] = ['map', 'gallery', 'ledger', 'apps'];
 
 export const DEFAULT_UI_CHROME: UiChromeConfig = {
   preset: 'minimal',
@@ -495,7 +572,7 @@ export function chromeForPreset(preset: UiChromePreset): { chrome: UiChromeConfi
         fullscreen: true,
       },
       orbsEnabled: true,
-      visiblePanels: ['study', 'map', 'gallery', 'ledger', 'apps', 'translate', 'token-ledger', 'suggestions', 'personal-hub'],
+      visiblePanels: ['map', 'gallery', 'ledger', 'apps', 'translate', 'browser', 'phone', 'personal-hub', 'pet'],
     };
   }
   if (preset === 'standard') {
@@ -513,7 +590,7 @@ export function chromeForPreset(preset: UiChromePreset): { chrome: UiChromeConfi
         fullscreen: true,
       },
       orbsEnabled: false,
-      visiblePanels: ['map', 'gallery', 'apps', 'study', 'ledger', 'translate'],
+      visiblePanels: ['map', 'gallery', 'ledger', 'apps', 'translate', 'browser'],
     };
   }
   return {
@@ -574,12 +651,15 @@ export const DEFAULT_SETTINGS: Settings = {
   attachments: { ...DEFAULT_ATTACHMENTS },
   map: { ...DEFAULT_MAP },
   stt: { ...DEFAULT_STT },
+  tts: { ...DEFAULT_TTS, providers: DEFAULT_TTS_PROVIDERS.map((p) => ({ ...p })), customReplacements: [], roleVoices: {} },
   vision: { ...DEFAULT_VISION_CONFIG },
   webSearch: { ...DEFAULT_WEB_SEARCH },
   followup: { ...DEFAULT_FOLLOWUP_CONFIG },
+  translate: { ...DEFAULT_TRANSLATE_CONFIG },
   ui: { ...DEFAULT_UI },
   appearance: { ...DEFAULT_APPEARANCE },
   study: { ...DEFAULT_STUDY_SETTINGS },
+  memory: { ...DEFAULT_MEMORY_CONFIG },
 };
 
 export const SETTINGS_KEY = 'polaris-phone.settings.v1';
@@ -810,15 +890,38 @@ export function normalizeSettings(raw: unknown): Settings {
   };
 
   const nv = rec(r.novel);
+  const validFlowPresets: AutoFlowPresetId[] = ['interview', 'novel', 'podcast', 'language', 'custom'];
+  const validFlowTriggers: AutoFlowTriggerMode[] = ['watermark', 'timer', 'manual'];
+  // 旧版无 presetId 字段时，保留用户旧小说流习惯（若曾开启或改过 cues，默认迁移为 novel + timer）
+  const isLegacyNovel = nv.presetId === undefined && (nv.enabled === true || Array.isArray(nv.cues));
+  const presetId: AutoFlowPresetId = validFlowPresets.includes(nv.presetId as AutoFlowPresetId)
+    ? (nv.presetId as AutoFlowPresetId)
+    : isLegacyNovel
+      ? 'novel'
+      : DEFAULT_NOVEL.presetId;
+  const triggerMode: AutoFlowTriggerMode = validFlowTriggers.includes(nv.triggerMode as AutoFlowTriggerMode)
+    ? (nv.triggerMode as AutoFlowTriggerMode)
+    : isLegacyNovel
+      ? 'timer'
+      : DEFAULT_NOVEL.triggerMode;
   const novelCues = Array.isArray(nv.cues)
     ? (nv.cues as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim()).slice(0, 30)
     : [...DEFAULT_NOVEL.cues];
   const novel: NovelConfig = {
     enabled: bool(nv.enabled, false),
+    presetId,
+    triggerMode,
     maxRounds: Math.round(clamp(num(nv.maxRounds, 0), 0, 500)),
-    delayMs: Math.round(clamp(num(nv.delayMs, 1200), 300, 30_000)),
+    delayMs: Math.round(clamp(num(nv.delayMs, 1200), 300, 60_000)),
+    watermarkMessages: Math.round(clamp(num(nv.watermarkMessages, DEFAULT_NOVEL.watermarkMessages), 0, 5)),
+    watermarkSentences: Math.round(clamp(num(nv.watermarkSentences, DEFAULT_NOVEL.watermarkSentences), 1, 20)),
+    prewarmTts: bool(nv.prewarmTts, DEFAULT_NOVEL.prewarmTts),
+    systemPrompt: sstr(nv.systemPrompt).slice(0, 2000),
     cues: novelCues.length ? novelCues : [...DEFAULT_NOVEL.cues],
-    sceneTag: bool(nv.sceneTag, true),
+    sceneTag: bool(nv.sceneTag, presetId === 'novel'),
+    summaryEnabled: bool(nv.summaryEnabled, DEFAULT_NOVEL.summaryEnabled),
+    summaryEvery: Math.round(clamp(num(nv.summaryEvery, DEFAULT_NOVEL.summaryEvery), 2, 30)),
+    summaryPrompt: sstr(nv.summaryPrompt).slice(0, 800),
   };
 
   const rt = rec(r.runtime);
@@ -882,6 +985,91 @@ export function normalizeSettings(raw: unknown): Settings {
     apiKey: sstr(st.apiKey).trim(),
     model: str(st.model, DEFAULT_STT.model).trim() || DEFAULT_STT.model,
     language: str(st.language, DEFAULT_STT.language).trim() || DEFAULT_STT.language,
+    livePreview: bool(st.livePreview, DEFAULT_STT.livePreview),
+  };
+
+  const tt = rec(r.tts);
+  const validTtsTypes: TtsProviderType[] = ['native', 'openai', 'mimo', 'custom', 'browser'];
+  const validTtsFmts: TtsAudioFormat[] = ['mp3', 'opus', 'wav', 'aac'];
+  const validCodePolicies: TtsCodeBlockPolicy[] = ['announce', 'skip', 'read'];
+  const validHlModes: TtsHighlightMode[] = ['sentence', 'block', 'off'];
+  const rawTtsProviders = Array.isArray(tt.providers) && tt.providers.length > 0
+    ? (tt.providers as unknown[])
+        .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x))
+        .slice(0, 20)
+        .map((p): TtsProviderConfig => {
+          const type: TtsProviderType = validTtsTypes.includes(p.type as TtsProviderType) ? (p.type as TtsProviderType) : 'openai';
+          const format: TtsAudioFormat = validTtsFmts.includes(p.format as TtsAudioFormat)
+            ? (p.format as TtsAudioFormat)
+            : (type === 'mimo' ? 'wav' : 'mp3');
+          return {
+            id: str(p.id).trim().slice(0, 60) || newId('tts'),
+            name: str(p.name).trim().slice(0, 60) || '语音源',
+            type,
+            baseUrl: str(p.baseUrl).trim(),
+            apiKey: sstr(p.apiKey).trim(),
+            model: str(p.model).trim().slice(0, 120),
+            voice: str(p.voice).trim().slice(0, 160),
+            format,
+            ...(type === 'custom' ? {
+              method: str(p.method, 'POST').toUpperCase(),
+              headers: normalizeHeaders(p.headers),
+              bodyTemplate: sstr(p.bodyTemplate) || '{"text":"{{text}}","voice":"{{voice}}"}',
+              responseType: p.responseType === 'json-base64' ? 'json-base64' as const : 'binary' as const,
+              responsePath: str(p.responsePath, 'audio').trim().slice(0, 120),
+            } : {}),
+          };
+        })
+    : DEFAULT_TTS_PROVIDERS.map((p) => ({ ...p }));
+  const activeTtsId = str(tt.activeProviderId, DEFAULT_TTS.activeProviderId).trim();
+  const ttsReplacements = Array.isArray(tt.customReplacements)
+    ? (tt.customReplacements as unknown[])
+        .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+        .map((x) => ({ pattern: str(x.pattern).trim().slice(0, 80), replace: sstr(x.replace).slice(0, 80) }))
+        .filter((x) => !!x.pattern)
+        .slice(0, 40)
+    : [];
+  const roleVoices: TtsConfig['roleVoices'] = {};
+  for (const [k, v] of Object.entries(rec(tt.roleVoices))) {
+    if (!k || !v || typeof v !== 'object') continue;
+    const o = v as Record<string, unknown>;
+    roleVoices[k] = {
+      ...(str(o.providerId).trim() ? { providerId: str(o.providerId).trim() } : {}),
+      ...(str(o.voice).trim() ? { voice: str(o.voice).trim() } : {}),
+      ...(typeof o.rate === 'number' && Number.isFinite(o.rate) ? { rate: clamp(o.rate, 0.5, 2.5) } : {}),
+    };
+  }
+  const tts: TtsConfig = {
+    activeProviderId: rawTtsProviders.some((p) => p.id === activeTtsId) || activeTtsId === 'browser'
+      ? activeTtsId
+      : rawTtsProviders[0]?.id ?? 'native',
+    providers: rawTtsProviders,
+    rate: clamp(num(tt.rate, DEFAULT_TTS.rate), 0.5, 2.5),
+    pitch: clamp(num(tt.pitch, DEFAULT_TTS.pitch), 0.5, 2.0),
+    volume: clamp(num(tt.volume, DEFAULT_TTS.volume), 0, 1),
+    sentencePauseMs: Math.round(clamp(num(tt.sentencePauseMs, DEFAULT_TTS.sentencePauseMs), 0, 2500)),
+    paragraphPauseMs: Math.round(clamp(num(tt.paragraphPauseMs, DEFAULT_TTS.paragraphPauseMs), 0, 4000)),
+    prefetchDepth: Math.round(clamp(num(tt.prefetchDepth, DEFAULT_TTS.prefetchDepth), 1, 5)),
+    style: sstr(tt.style).slice(0, 300),
+    includeUser: bool(tt.includeUser, DEFAULT_TTS.includeUser),
+    userVoice: str(tt.userVoice).trim().slice(0, 160),
+    codeBlockPolicy: validCodePolicies.includes(tt.codeBlockPolicy as TtsCodeBlockPolicy)
+      ? (tt.codeBlockPolicy as TtsCodeBlockPolicy)
+      : DEFAULT_TTS.codeBlockPolicy,
+    skipTables: bool(tt.skipTables, DEFAULT_TTS.skipTables),
+    skipSceneTags: bool(tt.skipSceneTags, DEFAULT_TTS.skipSceneTags),
+    customReplacements: ttsReplacements,
+    highlightMode: validHlModes.includes(tt.highlightMode as TtsHighlightMode)
+      ? (tt.highlightMode as TtsHighlightMode)
+      : DEFAULT_TTS.highlightMode,
+    autoScroll: bool(tt.autoScroll, DEFAULT_TTS.autoScroll),
+    continuous: bool(tt.continuous, DEFAULT_TTS.continuous),
+    tapToPlay: bool(tt.tapToPlay, DEFAULT_TTS.tapToPlay),
+    autoPlayNewTurns: bool(tt.autoPlayNewTurns, DEFAULT_TTS.autoPlayNewTurns),
+    sleepMinutes: Math.round(clamp(num(tt.sleepMinutes, DEFAULT_TTS.sleepMinutes), 0, 240)),
+    sleepRounds: Math.round(clamp(num(tt.sleepRounds, DEFAULT_TTS.sleepRounds), 0, 100)),
+    orbMode: tt.orbMode === 'always' || tt.orbMode === 'off' ? (tt.orbMode as TtsOrbMode) : 'auto',
+    roleVoices,
   };
 
   const u = rec(r.ui);
@@ -1013,6 +1201,21 @@ export function normalizeSettings(raw: unknown): Settings {
     template: typeof fu.template === 'string' ? fu.template.slice(0, 4000) : '',
   };
 
+  const tr = rec(r.translate);
+  const validTrLangs = new Set(['auto', 'zh', 'en', 'jp', 'kor', 'fra', 'de', 'spa', 'ru']);
+  const rawTrTarget = str(tr.defaultTarget, DEFAULT_TRANSLATE_CONFIG.defaultTarget).trim();
+  const rawTrEngine = str(tr.engine, DEFAULT_TRANSLATE_CONFIG.engine).trim();
+  const rawTrPageMode = str(tr.pageMode, DEFAULT_TRANSLATE_CONFIG.pageMode).trim();
+  const translate: TranslateConfig = {
+    defaultTarget: validTrLangs.has(rawTrTarget) ? rawTrTarget : DEFAULT_TRANSLATE_CONFIG.defaultTarget,
+    engine: rawTrEngine === 'llm' || rawTrEngine === 'baidu' ? rawTrEngine : 'auto',
+    providerId: str(tr.providerId).trim(),
+    modelId: str(tr.modelId).trim(),
+    pageMode: rawTrPageMode === 'replace' ? 'replace' : 'bilingual',
+    selectionPopup: bool(tr.selectionPopup, DEFAULT_TRANSLATE_CONFIG.selectionPopup),
+    skipCode: bool(tr.skipCode, DEFAULT_TRANSLATE_CONFIG.skipCode),
+  };
+
   return {
     v: 1,
     providers,
@@ -1048,12 +1251,15 @@ export function normalizeSettings(raw: unknown): Settings {
     attachments,
     map,
     stt,
+    tts,
     vision,
     webSearch,
     followup,
+    translate,
     ui,
     appearance,
     study,
+    memory: clampMemoryConfig(rec(r.memory) as Partial<MemoryConfig>),
   };
 }
 

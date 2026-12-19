@@ -86,9 +86,10 @@ export function PluginsPage(): React.JSX.Element {
   const pluginById = new Map(plugins.map((p) => [p.id, p] as const));
 
   const install = (m: unknown): void => {
+    const rawStr = typeof m === 'string' ? m : JSON.stringify(m);
     const parsed = typeof m === 'string' ? (() => { try { return JSON.parse(m); } catch { return null; } })() : m;
     if (parsed && typeof parsed === 'object' && (parsed as { format?: string }).format === 'polaris-phone-plugin-bundle') {
-      void app.importPluginBundle(parsed).then((r) => {
+      void app.importPluginBundle(rawStr).then((r) => {
         setMsg(r.ok ? { kind: 'ok', text: `已导入插件包「${r.manifest?.name}」v${r.manifest?.version}` } : { kind: 'bad', text: r.error ?? '导入失败' });
         if (r.ok) setPaste('');
       });
@@ -99,17 +100,17 @@ export function PluginsPage(): React.JSX.Element {
     if (r.ok) setPaste('');
   };
 
-  const exportOne = async (id: string): Promise<void> => {
+  const exportOne = async (id: string, includeData = false): Promise<void> => {
     try {
-      const bundleText = await app.exportPluginBundle(id);
+      const bundleText = await app.exportPluginBundle(id, { includeData });
       const blob = new Blob([bundleText], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${id}.polaris-plugin.json`;
+      a.download = `${id}${includeData ? '-with-data' : ''}.polaris-plugin.json`;
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setMsg({ kind: 'ok', text: `已导出插件包 ${id}.polaris-plugin.json` });
+      setMsg({ kind: 'ok', text: `已导出插件包 ${id}${includeData ? '（含数据备份）' : ''}` });
     } catch (e) {
       setMsg({ kind: 'bad', text: app.errorText(e) });
     }
@@ -182,15 +183,22 @@ export function PluginsPage(): React.JSX.Element {
       {pluginCaps.length === 0 && <div className="pp-card pp-muted">还没有安装外部插件。地图与 HTML 预览已升级为内建工作台面板，点主屏右上角即可打开。</div>}
       {pluginCaps.map((c) => {
         const man = pluginById.get(c.id);
+        const disabled = man?.enabled === false;
         return (
           <div key={c.id} className="pp-card pp-stack">
             <div className="pp-row">
               <div className="pp-grow pp-min0">
-                <div className="pp-card-title pp-ellipsis">{c.title}</div>
-                <div className="pp-muted pp-small">{c.desc}</div>
+                <div className="pp-card-title pp-ellipsis">
+                  {man?.emoji ? `${man.emoji} ` : ''}
+                  {c.title}
+                </div>
+                <div className="pp-muted pp-small">
+                  {c.desc}
+                  {man?.source === 'import' ? ' · 外部导入' : ''}
+                </div>
               </div>
-              <Pill tone={capStatus[c.id]?.available === false ? 'warn' : 'ok'}>
-                {capStatus[c.id]?.available === false ? '不可用' : '已启用'}
+              <Pill tone={disabled || capStatus[c.id]?.available === false ? 'warn' : 'ok'}>
+                {disabled ? '已停用' : capStatus[c.id]?.available === false ? '不可用' : '已启用'}
               </Pill>
             </div>
             <div className="pp-row pp-wrap-row">
@@ -199,11 +207,27 @@ export function PluginsPage(): React.JSX.Element {
                   打开面板
                 </Button>
               )}
-              <Button small variant="soft" onClick={() => void exportOne(c.id)}>
+              <Button small variant="soft" onClick={() => app.setPluginEnabled(c.id, disabled)}>
+                {disabled ? '启用' : '停用'}
+              </Button>
+              <Button small variant="soft" onClick={() => void exportOne(c.id, false)}>
                 导出包
               </Button>
+              <Button small variant="soft" onClick={() => void exportOne(c.id, true)}>
+                含数据备份
+              </Button>
               <span className="pp-grow" />
-              <IconButton label={`卸载插件 ${c.title}`} onClick={() => app.uninstallPlugin(c.id)}>
+              <IconButton
+                label={`卸载插件 ${c.title}`}
+                onClick={async () => {
+                  const ok = await app.openSandboxConfirm({
+                    title: `卸载插件「${c.title}」？`,
+                    message: '卸载将移除插件界面与工具，本地数据默认保留（重装同 ID 可恢复）。',
+                    confirmLabel: '卸载',
+                  });
+                  if (ok) app.uninstallPlugin(c.id);
+                }}
+              >
                 <Icon name="trash" size={16} />
               </IconButton>
             </div>
@@ -216,13 +240,18 @@ export function PluginsPage(): React.JSX.Element {
                 ))}
               </div>
             )}
-            {c.tools.length > 0 && (
+            {(man?.tools?.length ?? 0) > 0 && (
               <div className="pp-tools-chips">
-                {c.tools.map((t) => (
-                  <span key={t.name} className="pp-chip">
-                    <span className="pp-chip-text">{t.label}</span>
-                  </span>
-                ))}
+                {(man?.tools ?? []).map((t) => {
+                  const kindTag = t.storage ? '数据' : t.panelAction ? '面板' : t.openView ? '视图' : 'HTTP';
+                  return (
+                    <span key={t.name} className="pp-chip">
+                      <span className="pp-chip-text">
+                        [{kindTag}] {t.label}
+                      </span>
+                    </span>
+                  );
+                })}
               </div>
             )}
           </div>

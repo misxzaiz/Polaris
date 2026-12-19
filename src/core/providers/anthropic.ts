@@ -25,10 +25,57 @@ function brief(s: string, n = 400): string {
   return t.length > n ? `${t.slice(0, n)}…` : t;
 }
 
-/** OpenAI 风格 tools → Anthropic tools */
-function toAnthropicTools(tools?: ToolSpec[]): Raw[] | undefined {
+/** OpenAI 风格 tools → Anthropic tools（末尾工具加 ephemeral 缓存断点以复用工具 Schema 前缀） */
+function toAnthropicTools(tools?: ToolSpec[], withCacheControl = true): Raw[] | undefined {
   if (!tools?.length) return undefined;
-  return tools.map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters }));
+  return tools.map((t, i) => ({
+    name: t.function.name,
+    description: t.function.description,
+    input_schema: t.function.parameters,
+    ...(withCacheControl && i === tools.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}),
+  }));
+}
+
+/** 为 Anthropic 消息历史倒数第二条添加缓存断点（不污染当前轮最新 user 输入） */
+function applyHistoryCacheBreakpoint(msgs: Raw[]): Raw[] {
+  if (msgs.length < 3) return msgs;
+  const targetIdx = msgs.length - 2;
+  return msgs.map((m, idx) => {
+    if (idx !== targetIdx || !Array.isArray(m.content) || m.content.length === 0) return m;
+    const blocks = (m.content as Raw[]).map((b, bi, arr) =>
+      bi === arr.length - 1 ? { ...b, cache_control: { type: 'ephemeral' } } : b,
+    );
+    return { ...m, content: blocks };
+  });
+}
+
+function stripCacheControlFromBody(body: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...body };
+  if (Array.isArray(next.system)) {
+    next.system = (next.system as Raw[]).map((b) => {
+      const { cache_control: _cc, ...rest } = b;
+      return rest;
+    });
+  }
+  if (Array.isArray(next.tools)) {
+    next.tools = (next.tools as Raw[]).map((t) => {
+      const { cache_control: _cc, ...rest } = t;
+      return rest;
+    });
+  }
+  if (Array.isArray(next.messages)) {
+    next.messages = (next.messages as Raw[]).map((m) => {
+      if (!Array.isArray(m.content)) return m;
+      return {
+        ...m,
+        content: (m.content as Raw[]).map((b) => {
+          const { cache_control: _cc, ...rest } = b;
+          return rest;
+        }),
+      };
+    });
+  }
+  return next;
 }
 
 /** WireMessage[] → Anthropic messages（system 抽出；tool 消息并入下一条 user 的 tool_result；图片转 source） */
@@ -194,13 +241,19 @@ export async function chat(
     ...(cfg.apiKey ? { 'x-api-key': cfg.apiKey } : {}),
     ...(cfg.headers ?? {}),
   };
+  const toolsChars = opts.tools?.length ? JSON.stringify(opts.tools).length : 0;
+  const cacheWorthyPrefix = (system?.length ?? 0) + toolsChars >= 1024;
+  const systemPayload =
+    system && cacheWorthyPrefix
+      ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }]
+      : system || undefined;
   const body: Record<string, unknown> = {
     model: cfg.model,
     max_tokens: cfg.maxTokens ?? 8192,
     stream: true,
-    messages: msgs,
-    ...(system ? { system } : {}),
-    ...(opts.tools?.length ? { tools: toAnthropicTools(opts.tools)! } : {}),
+    messages: cacheWorthyPrefix ? applyHistoryCacheBreakpoint(msgs) : msgs,
+    ...(systemPayload ? { system: systemPayload } : {}),
+    ...(opts.tools?.length ? { tools: toAnthropicTools(opts.tools, cacheWorthyPrefix)! } : {}),
     ...(cfg.temperature !== undefined ? { temperature: cfg.temperature } : {}),
     ...(cfg.topP !== undefined ? { top_p: cfg.topP } : {}),
     ...(cfg.extraBody ?? {}),
@@ -224,9 +277,12 @@ export async function chat(
     } catch {
       /* 忽略 */
     }
-    if ((res.status === 400 || res.status === 422) && 'thinking' in body && /thinking|budget_tokens|reasoning/i.test(text)) {
-      const retryBody = { ...body };
-      delete retryBody.thinking;
+    const thinkingErr = (res.status === 400 || res.status === 422) && 'thinking' in body && /thinking|budget_tokens|reasoning/i.test(text);
+    const cacheErr = (res.status === 400 || res.status === 422) && /cache_control|ephemeral/i.test(text);
+    if (thinkingErr || cacheErr) {
+      let retryBody: Record<string, unknown> = { ...body };
+      if (thinkingErr) delete retryBody.thinking;
+      if (cacheErr) retryBody = stripCacheControlFromBody(retryBody);
       res = await transport({ url, method: 'POST', headers, body: JSON.stringify(retryBody), signal: opts.signal, timeoutMs: opts.timeoutMs ?? 0 });
       if (!res.ok) {
         let retryText = '';

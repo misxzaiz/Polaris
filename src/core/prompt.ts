@@ -1,9 +1,9 @@
 /**
  * 系统提示词：用户可编辑的固定部分 + 每次发送时现算的环境部分
- * （当前时间、设备、可用能力、电脑是否连接）。
+ * （Prompt Cache 友好日期、设备、可用能力、电脑上下文与项目规范）。
  */
 import type { DeviceInfo } from './bridge.ts';
-import type { ComputerInfo } from './computer.ts';
+import type { ComputerInfo, ComputerProjectDoc } from './computer.ts';
 import type { Settings } from './settings.ts';
 import { timezoneLabel } from './capabilities.ts';
 
@@ -13,14 +13,44 @@ export interface PromptContext {
   /** 本次交给模型的能力标题 */
   caps: string[];
   computer: ComputerInfo | null;
-  /** 用户保存的长期偏好，逐条注入 */
+  /** 用户保存的长期偏好（旧数组兜底；优先使用 memoryStatic 静态层） */
   memory: string[];
+  /** 新版动静分离记忆引擎产出的静态记忆层（Tier1 置顶规则 + Tier2 画像总览，放 system 尾部保 Prompt Cache） */
+  memoryStatic?: string;
   /** 可选额外行为指令（如小说流场景配图标记指令） */
   extraSystem?: string;
+  /** 会话工作模式：computer 时收敛系统提示词聚焦电脑工作，减少手机无关工具噪音 */
+  workMode?: 'general' | 'computer';
+  /** 会话覆盖的默认电脑工作区别名 */
+  activeWorkspace?: string;
+  /** 从电脑工作区自动发现的项目规范（AGENTS.md / CLAUDE.md） */
+  computerDocs?: ComputerProjectDoc[];
 }
 
 export function formatNow(d: Date): string {
   return `${new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full', timeStyle: 'short' }).format(d)}（${timezoneLabel(d)}）`;
+}
+
+/** 稳定到“天”的日期串（放入 system prompt，整天保持前缀不变以最大化 Prompt Cache 命中率） */
+export function formatDateOnly(d: Date): string {
+  return `${new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full' }).format(d)}（${timezoneLabel(d)}）`;
+}
+
+/** 精确到分钟的当前时间短注（可附在当轮尾部而不破坏 system prompt 缓存） */
+export function buildTurnTimeNote(d: Date): string {
+  const hm = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+  return `[当前时刻：${hm}]`;
+}
+
+function shellDesc(shell: string): string {
+  const map: Record<string, string> = {
+    bash: 'Git Bash / bash（使用 POSIX 语法，如 ls/grep/sed，路径可用正斜杠）',
+    powershell: 'Windows PowerShell（PowerShell 语法）',
+    pwsh: 'PowerShell 7',
+    cmd: 'Windows CMD',
+    sh: 'POSIX sh',
+  };
+  return map[shell] ?? shell;
 }
 
 function deviceLine(d: DeviceInfo | null): string {
@@ -44,6 +74,7 @@ function activeTagTexts(settings: Settings): string[] {
 export function buildSystemPrompt(settings: Settings, ctx: PromptContext): string {
   const tags = activeTagTexts(settings);
   const mode = settings.promptMode ?? 'full';
+  const isComputerFocus = ctx.workMode === 'computer';
 
   // bare 极简模式：零内置系统提示词，只拼接用户点亮的多标签提示词与可选行为指令（适配短上下文小模型）
   if (mode === 'bare') {
@@ -52,16 +83,19 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
     return parts.join('\n\n');
   }
 
-  // compact 精简模式：极简核心说明 + 多标签提示词 + 精简记忆（上限走可配置项）
+  // compact 精简模式：极简核心说明 + 多标签提示词 + 精简记忆（优先新版静态层；兜底旧数组时改为最新优先）
   if (mode === 'compact') {
     const maxMem = settings.runtime?.compactMemoryChars ?? 600;
     const parts: string[] = ['你是简洁高效的手机 AI 助手，请直接给出准确、凝练的回复。'];
     if (tags.length) parts.push(tags.join('\n\n'));
     if (ctx.extraSystem?.trim()) parts.push(ctx.extraSystem.trim());
-    if (ctx.memory.length) {
+    if (ctx.memoryStatic?.trim()) {
+      parts.push(ctx.memoryStatic.trim());
+    } else if (ctx.memory.length) {
       const memLines: string[] = [];
       let used = 0;
-      for (const m of ctx.memory) {
+      for (let i = ctx.memory.length - 1; i >= 0; i--) {
+        const m = ctx.memory[i];
         if (used + m.length > maxMem) break;
         memLines.push(`- ${m}`);
         used += m.length;
@@ -76,48 +110,90 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
     ...(tags.length ? ['', ...tags] : []),
     '',
     '[运行环境]',
-    `- 现在时间：${formatNow(ctx.now)}`,
+    `- 今天日期：${formatDateOnly(ctx.now)}`,
     `- 设备：${deviceLine(ctx.device)}`,
     `- 可用能力：${ctx.caps.length ? ctx.caps.join('、') : '无（只能对话）'}`,
   ];
+
   if (ctx.computer) {
+    const c = ctx.computer.caps;
     const caps = [
-      ctx.computer.caps.exec && '执行命令',
-      ctx.computer.caps.read && '读取文件',
-      ctx.computer.caps.write && '写入文件',
-      ctx.computer.caps.screenshot && '截屏',
+      c.exec && '执行命令',
+      c.read && '读取文件',
+      c.write && '写入文件',
+      c.edit && '精准编辑',
+      c.search && '代码检索',
+      c.git && 'Git',
+      c.jobs && '后台任务',
+      c.screenshot && '截屏',
+      c.gui && '桌面GUI',
     ].filter(Boolean);
     lines.push(
-      `- 电脑：已连接「${ctx.computer.name}」（${ctx.computer.os}，可用：${caps.join('、') || '仅连接'}）。这是一项可选能力，用 computer_* 工具操作它；如果它中途失效，如实告诉用户，其它事情照常处理。`,
+      `- 电脑：已连接「${ctx.computer.name}」（${ctx.computer.os}，默认 shell：${shellDesc(ctx.computer.shell)}，可用：${caps.join('、') || '仅连接'}）。用 computer_* 工具操作它；若中途断开，如实告知用户。`,
     );
+    if (ctx.computer.roots?.length) {
+      lines.push(`- 电脑允许读写目录（roots）：${ctx.computer.roots.join('；')}。`);
+    }
     const ws = Object.entries(settings.computer.workspaces);
+    const def = ctx.activeWorkspace && settings.computer.workspaces[ctx.activeWorkspace]
+      ? ctx.activeWorkspace
+      : settings.computer.defaultWorkspace;
     if (ws.length) {
-      const def = settings.computer.defaultWorkspace;
       lines.push(
         `- 电脑工作区：${ws.map(([n, p]) => `${n}${n === def ? '（默认）' : ''}=${p}`).join('；')}。路径参数可用「工作区名:相对路径」（如 ${ws[0][0]}:xxx）或绝对路径；执行命令不带 cwd 时默认在${def ? `「${def}」` : '电脑端默认目录'}。`,
       );
     }
+    const workflowHints = [
+      '先定位再修改：查找文件/符号优先用 computer_search(mode="glob"/"grep")，看大文件用 computer_read(offset, limit) 按行分页读；',
+      c.edit
+        ? '改已有文件必须优先用 computer_edit 做局部精准替换（少用整文件覆写 computer_write）；'
+        : '修改文件后务必核对结果；',
+      c.git ? '了解代码改动与历史用只读免审的 computer_git；' : '',
+      c.jobs
+        ? '启动 dev server / watch / 长跑服务用 computer_exec(background=true) 再以 computer_job(wait/output/stop) 跟踪，避免命令超时卡死；'
+        : '',
+      c.gui
+        ? '操作图形软件优先先 computer_gui(action="windows") + computer_screenshot(showCursor=true)，再用 computer_gui(action="act", actions=[...], screenshotAfter=true) 批量连招单轮闭环；'
+        : '',
+      '改完代码或执行关键改动后，用测试/检查命令验证再向用户汇报真实结果。',
+    ].filter(Boolean);
+    lines.push(`- 电脑 Agent 工作纪律：${workflowHints.join('')}`);
   } else {
-    lines.push('- 电脑：未连接。涉及电脑操作时，告诉用户需要先在电脑上运行伴生服务并在「能力 → 电脑」里连接；不要假装已经执行。');
+    lines.push('- 电脑：未连接。涉及电脑操作时，告诉用户需要先在电脑上运行伴生服务并在「设置 → 电脑伴生连接」里连接；不要假装已经执行。');
   }
-  if (settings.map?.amapWebKey && settings.map.provider !== 'osm') {
+
+  // 电脑专注模式下精简手机无关工具指引，避免注意力被无关段落稀释
+  if (!isComputerFocus) {
+    if (settings.map?.amapWebKey && settings.map.provider !== 'osm') {
+      lines.push(
+        `- 地图与出行：高德 Web 服务已启用${settings.map.transitCity ? `（默认城市：${settings.map.transitCity}）` : ''}。查地点/周边用 map_search，GPS 坐标反查中文地址用 map_regeo，路线/地铁公交用 map_route（可直接传中文起终点），查天气用 map_weather。注意手机 location_get 是 WGS84 坐标，高德返回坐标是 GCJ02。`,
+      );
+    } else {
+      lines.push('- 地图与出行：未配置高德 Web 服务 Key（若地图搜索失败，可提醒用户在「设置 → 外部服务与密钥」或「工作台 → 地图 → 配置」填入高德 Web 服务 Key）。');
+    }
     lines.push(
-      `- 地图与出行：高德 Web 服务已启用${settings.map.transitCity ? `（默认城市：${settings.map.transitCity}）` : ''}。查地点/周边用 map_search，GPS 坐标反查中文地址用 map_regeo，路线/地铁公交用 map_route（可直接传中文起终点），查天气用 map_weather。注意手机 location_get 是 WGS84 坐标，高德返回坐标是 GCJ02。`,
+      '- App 自主热调整：你拥有全量自控能力（app_state / app_act / config_patch / config_rollback / panel_list / panel_state / panel_act）。当用户觉得界面太花、想开关悬浮球/卡片/角标、换主题/字体/自定义 CSS、增减工作台面板、切换页面、压缩上下文、新建/切换/导出会话、新增自定义 / 斜杠命令或操控任意面板时，直接调用对应工具热生效（自动保存快照，随时可回滚），无需让用户自己去翻设置。',
+    );
+    lines.push(
+      '- 内置轻浏览器与手机操作效率指引：需要逛现代网页、查动态 SPA/搜索/填表/多步操作时优先用 browser_open（默认 PC 电脑桌面模式 1280px 完整布局；纯后台查资料用 background:true 离屏静默运行不打扰用户），善用 browser_act(action="batch") 单轮合并填表+点击+等待、browser_act(action="find"/"extract"/"tap_at"/"tabs") 完成任意操作；操作手机其他 App 时优先 phone_automate 的 tree（带 [ref] 编号）+ click_ref/input_ref + batch 复合连招；若本机已激活内置免 Shizuku 提权引擎或 Shizuku，可调用 vd_status / vd_launch / vd_tree / vd_screenshot / vd_tap 在独立虚拟副屏后台并行操作（若遇安全黑屏立即调 handoff 切回主屏）；高频重复流程完成后可用 action_macro(record_from_last / run) 存为技能宏秒级回放。',
+    );
+    lines.push(
+      '- 全网信息收集与聊天室主动消息：收集网上最新动态时，善用组合拳——先用 hot_radar 一键扫 10 路全网实时榜单（政策/热榜/好玩/科技/财经），再用 web_search 精准追查关键词，用 web_fetch_batch 并发精读多篇原文交叉核实；遇 JS/SPA 动态页面用 browser_open(background:true) 离屏提取；涉及同城生活/周末好去处结合 map_search 与 map_weather。用户要调整聊天室关注话题、动态情报源（含 browser_watch）、巡检节奏或角色时，直接调用 chatroom_* 工具族热生效。',
     );
   } else {
-    lines.push('- 地图与出行：未配置高德 Web 服务 Key（若地图搜索失败，可提醒用户在「工作台 → 地图 → 底图配置」填入高德 Web 服务 Key）。');
+    lines.push('- 当前处于「电脑专注模式」：优先高效完成电脑开发、文件处理、命令行运维与桌面任务，无需主动提及其他手机娱乐/生活工具。');
   }
-  lines.push(
-    '- App 自主热调整：你拥有全量自控能力（app_state / app_act / config_patch / config_rollback / panel_list / panel_state / panel_act）。当用户觉得界面太花、想开关悬浮球/卡片/角标、换主题/字体/自定义 CSS、增减工作台面板、切换页面、压缩上下文、新建/切换/导出会话、新增自定义 / 斜杠命令或操控任意面板时，直接调用对应工具热生效（自动保存快照，随时可回滚），无需让用户自己去翻设置。',
-  );
-  lines.push(
-    '- 内置轻浏览器与手机操作效率指引：需要逛现代网页、查动态 SPA/搜索/填表/多步操作时优先用 browser_open（默认 PC 电脑桌面模式 1280px 完整布局；纯后台查资料用 background:true 离屏静默运行不打扰用户），善用 browser_act(action="batch") 单轮合并填表+点击+等待、browser_act(action="find"/"extract"/"tap_at"/"tabs") 完成任意操作；操作手机其他 App 时优先 phone_automate 的 tree（带 [ref] 编号）+ click_ref/input_ref + batch 复合连招；若本机已激活内置免 Shizuku 提权引擎或 Shizuku，可调用 vd_status / vd_launch / vd_tree / vd_screenshot / vd_tap 在独立虚拟副屏后台并行操作（若遇安全黑屏立即调 handoff 切回主屏）；高频重复流程完成后可用 action_macro(record_from_last / run) 存为技能宏秒级回放。',
-  );
-  lines.push(
-    '- 全网信息收集与聊天室主动消息：收集网上最新动态时，善用组合拳——先用 hot_radar 一键扫 10 路全网实时榜单（政策/热榜/好玩/科技/财经），再用 web_search 精准追查关键词，用 web_fetch_batch 并发精读多篇原文交叉核实；遇 JS/SPA 动态页面用 browser_open(background:true) 离屏提取；涉及同城生活/周末好去处结合 map_search 与 map_weather。用户要调整聊天室关注话题、动态情报源（含 browser_watch）、巡检节奏或角色时，直接调用 chatroom_* 工具族热生效。',
-  );
-  if (ctx.memory.length) {
-    lines.push('', '[用户告诉过你的事]', ...ctx.memory.map((m) => `- ${m}`));
+
+  if (ctx.computerDocs?.length) {
+    lines.push('', '[电脑项目规范（自动发现）]');
+    for (const d of ctx.computerDocs) {
+      lines.push(`### ${d.name} (${d.path})`, d.content.trim());
+    }
+  }
+  if (ctx.memoryStatic?.trim()) {
+    lines.push('', ctx.memoryStatic.trim());
+  } else if (ctx.memory.length) {
+    lines.push('', '[用户告诉过你的事]', ...ctx.memory.slice(-30).reverse().map((m) => `- ${m}`));
   }
   if (ctx.extraSystem?.trim()) {
     lines.push('', ctx.extraSystem.trim());

@@ -404,11 +404,13 @@ try {
     await P.waitFor(() => document.querySelector('.pp-composer textarea')?.value.endsWith('text-selected-somewhere'));
   });
 
-  await step('返回键：先关设置页、再关抽屉，不会直接退出应用', async () => {
+  await step('返回键：逐级关设置子页→设置首页→抽屉，不会直接退出应用', async () => {
     await flows.openSettings(P, '能力');
     key('KEYCODE_BACK');
+    await P.waitFor('[data-testid="settings-home"]');
+    key('KEYCODE_BACK');
     await P.waitFor(S.composer);
-    assert.ok(!(await P.evaluate(() => !!document.querySelector('.pp-tab'))), '返回键应关掉设置页');
+    assert.ok(!(await P.evaluate(() => !!document.querySelector('[data-testid="settings-screen"]'))), '返回键应关掉设置页');
     await clickUntil(P, S.drawerButton, () => !!document.querySelector('.pp-drawer'));
     await P.waitFor(S.drawer);
     key('KEYCODE_BACK');

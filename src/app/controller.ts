@@ -8,23 +8,76 @@
  */
 import { createStore, type Store } from './store.ts';
 import { BridgeError, detectBridge, describeError, type DeviceInfo, type EventCursor, type HostEvent, type NativeBridge, type RelayRequest } from '../core/bridge.ts';
-import { buildCapabilities, makeApprovalPolicy, type Capability, type CapStatus } from '../core/capabilities.ts';
+import {
+  buildCapabilities,
+  extractCommandPrefix,
+  isComputerToolSupported,
+  makeApprovalPolicy,
+  type Capability,
+  type CapStatus,
+} from '../core/capabilities.ts';
 import { panelRuntime } from '../core/panel-runtime.ts';
 import { buildExtendedCapabilities, type ConfigSnapshot } from '../core/self-ops.ts';
-import { isPrivateUrl, isTrustedLocalHost, pluginToCapability, validateManifest, type PluginManifest } from '../core/plugins.ts';
-import { createComputerClient, validateComputerAddress, type ComputerClient, type ComputerInfo } from '../core/computer.ts';
+import {
+  isPrivateUrl,
+  isTrustedLocalHost,
+  pluginToCapability,
+  validateManifest,
+  type PluginManifest,
+  type PluginPermission,
+  type StorageToolSpec,
+} from '../core/plugins.ts';
+import {
+  createComputerClient,
+  validateComputerAddress,
+  type ComputerClient,
+  type ComputerInfo,
+  type ComputerProjectDoc,
+} from '../core/computer.ts';
 import { runAgentLoop, toToolSpec, type LoopResult, type ToolDef } from '../core/loop.ts';
-import { buildSystemPrompt } from '../core/prompt.ts';
+import { buildSystemPrompt, buildTurnTimeNote } from '../core/prompt.ts';
 import { chat as chatOpenai, listModels, ModelError } from '../core/providers/openai.ts';
 import { chat as chatAnthropic } from '../core/providers/anthropic.ts';
+import {
+  buildAutoFlowExtraSystem,
+  cleanSummaryText,
+  getAutoFlowPreset,
+  pickFlowCue,
+  shouldTriggerFlowByWatermark,
+  type AutoFlowPhase,
+  type AutoFlowPresetId,
+  type AutoFlowTriggerMode,
+} from '../core/auto-flow.ts';
+import { synthesizeExternalTts, type TtsProviderConfig } from '../core/tts.ts';
+import { PhoneVoicePlayer, type VoicePlayerSnapshot } from './voicePlayer.ts';
 import {
   clampCtxPolicy,
   compactWireMessages,
   estimateWirePayload,
   learnTokPerChar,
+  selectMsgCompactCut,
+  serializeWireMessage,
+  summarizeWireSlice,
 } from '../core/context-compact.ts';
+import {
+  GLOBAL_MEMORY_SCOPE,
+  InMemoryMemoryRepo,
+  MemoryDreamer,
+  MemoryStore,
+  assembleForConsumer,
+  assembleMemory,
+  type AssembledMemory,
+  type MemoryConsumer,
+  type MemoryExportPayload,
+  type MemoryItem,
+  type MemoryRepo,
+  type MemorySnapshot,
+  type SaveMemoryInput,
+  type SaveMemoryResult,
+} from '../core/memory/index.ts';
 import { generateImages } from '../core/image-gen.ts';
-import { base64ToBytes, transcribeAudio } from '../core/stt.ts';
+import { base64ToBytes, downsampleToPcm16, encodePcm16ToWav, transcribeAudio } from '../core/stt.ts';
+import { VoiceStreamSession, type VoiceAudioSlice } from '../core/voice-stream.ts';
 import {
   LEDGER_NS,
   addBillToKv,
@@ -38,7 +91,18 @@ import {
   toCsv,
 } from '../core/ledger.ts';
 import { TOKEN_LEDGER_NS, loadMonthTokenSummary, recordTokenUsage } from '../core/token-ledger.ts';
-import { TRANSLATE_NS, buildTranslateTool, runTranslate } from '../core/translate.ts';
+import {
+  TRANSLATE_NS,
+  buildTranslateTool,
+  runTranslate,
+  runTranslateBatch,
+  splitReadableBlocks,
+  type BatchTranslateItem,
+  type BatchTranslateResult,
+  type TranslateDeps,
+  type TranslateHistoryItem,
+} from '../core/translate.ts';
+import { htmlToText } from '../core/htmltext.ts';
 import { SUGGESTIONS_NS, buildSuggestionsTool, loadSuggestionPool, saveSuggestionPool } from '../core/suggestions.ts';
 import {
   FOLLOWUP_MAX_TOKENS,
@@ -209,7 +273,7 @@ import {
   type UiChromePreset,
 } from '../core/settings.ts';
 import type { ModelCapabilities, ModelConfig } from '../core/model-catalog.ts';
-import { buildContext, createSession, hasImages, newId, sessionToMarkdown, titleFrom, type SessionRepo } from '../core/sessions.ts';
+import { buildContext, createSession, hasImages, msgsToWire, newId, sessionToMarkdown, titleFrom, type SessionRepo } from '../core/sessions.ts';
 import type {
   ArtifactDoc,
   CompactRecord,
@@ -261,6 +325,13 @@ export interface NovelRunState {
   running: boolean;
   done: number;
   left: number;
+  presetId: AutoFlowPresetId;
+  presetName: string;
+  triggerMode: AutoFlowTriggerMode;
+  phase: AutoFlowPhase;
+  paused: boolean;
+  interjectPaused: boolean;
+  lastError?: string;
 }
 
 /** 单会话上下文透视状态 */
@@ -284,7 +355,20 @@ export interface SessionCtxInsight {
 
 export interface SharePayload {
   text?: string;
+  mode?: 'translate';
   files?: Array<{ name: string; url: string; mime: string; size: number }>;
+}
+
+export interface QuickTranslateState {
+  id: number;
+  text: string;
+  to: string;
+  dst: string;
+  engine?: 'llm' | 'baidu';
+  resolvedTo?: string;
+  loading: boolean;
+  error: string;
+  source?: 'selection' | 'browser' | 'share' | 'manual';
 }
 
 export interface Incoming {
@@ -293,9 +377,69 @@ export interface Incoming {
   attaches: Attach[];
 }
 
-export type Section = 'models' | 'capabilities' | 'plugins' | 'computer' | 'general' | 'data' | 'about';
+export type Section =
+  | 'home'
+  | 'models'
+  | 'prompts'
+  | 'behavior'
+  | 'capabilities'
+  | 'services'
+  | 'computer'
+  | 'plugins'
+  | 'appearance'
+  | 'data'
+  | 'advanced'
+  | 'about'
+  | 'general';
 
-const IDLE_NOVEL: NovelRunState = { running: false, done: 0, left: 0 };
+export const ALL_SECTIONS: readonly Section[] = [
+  'home',
+  'models',
+  'prompts',
+  'behavior',
+  'capabilities',
+  'services',
+  'computer',
+  'plugins',
+  'appearance',
+  'data',
+  'advanced',
+  'about',
+  'general',
+];
+
+export type SessionSettingsTab = 'model' | 'session' | 'prompt' | 'exec' | 'queue';
+
+const IDLE_NOVEL: NovelRunState = {
+  running: false,
+  done: 0,
+  left: 0,
+  presetId: 'interview',
+  presetName: '无限面试题',
+  triggerMode: 'watermark',
+  phase: 'idle',
+  paused: false,
+  interjectPaused: false,
+};
+
+const IDLE_VOICE: VoicePlayerSnapshot = {
+  playing: false,
+  paused: false,
+  waiting: false,
+  loading: false,
+  following: true,
+  sessionId: null,
+  messageId: null,
+  unitIndex: 0,
+  totalUnits: 0,
+  remainingMessages: 0,
+  remainingSentences: 0,
+  currentText: '',
+  error: '',
+  interjecting: false,
+  sleepRemainingSec: 0,
+  sleepRoundsLeft: 0,
+};
 const SAFE_SANDBOX_HOST_TOOLS = new Set([
   'time_now',
   'device_info',
@@ -430,14 +574,30 @@ export interface AppState {
   drawerOpen: boolean;
   page: 'chat' | 'chatroom' | 'settings';
   section: Section;
+  settingsDirect: boolean;
   panelHubOpen: boolean;
+  panelHubView: 'home' | 'panel';
+  panelHubDirect: boolean;
   activePanelId: string;
   panelProps: Record<string, unknown> | null;
   sessionSettingsOpen: boolean;
-  sessionSettingsTab: 'model' | 'prompt' | 'exec' | 'queue';
+  sessionSettingsTab: SessionSettingsTab;
   contextMeterOpen: boolean;
   artifacts: ArtifactDoc[];
   plugins: PluginManifest[];
+  /** 每个插件热更新序号（供已挂载的 SandboxedAppFrame 自动无感刷新） */
+  pluginRevisions: Record<string, number>;
+  /** 宿主自研轻量确认/输入弹层（替代难看的原生 window.confirm/prompt 与权限确认） */
+  sandboxDialog: {
+    id: string;
+    kind: 'confirm' | 'prompt';
+    title: string;
+    message?: string;
+    placeholder?: string;
+    confirmLabel?: string;
+    cancelLabel?: string;
+    resolve: (val: boolean | string | null) => void;
+  } | null;
   snapshots: ConfigSnapshot[];
   /** 本地直连画图模型的画廊状态（零电脑依赖） */
   galleryItems: GalleryItemDoc[];
@@ -456,8 +616,10 @@ export interface AppState {
   incoming: Incoming | null;
   warning: string | null;
   memory: string[];
+  memorySnapshot: MemorySnapshot;
   novelBySession: Record<string, NovelRunState>;
   novelState: NovelRunState;
+  voice: VoicePlayerSnapshot;
   queuedBySession: Record<string, string[]>;
   queuedTexts: string[];
   /** 共视可玩带学模式：是否处于专注分屏 + 当前会话演播台状态 */
@@ -469,6 +631,10 @@ export interface AppState {
   lastNfcTag: { uid: string; text: string; at: number } | null;
   crossAppTask: CrossAppTaskState | null;
   speechPartial: string;
+  voiceCommittedText: string;
+  voiceTailText: string;
+  voicePreviewStatus: 'idle' | 'listening' | 'transcribing' | 'error';
+  voicePreviewNote: string;
   /** 内置轻浏览器（网页预览壳与原生引擎协同状态） */
   webBrowser: WebBrowserState;
   /** 宣传级跨应用录屏演播配置、实时状态与作品列表 */
@@ -497,6 +663,12 @@ export interface AppState {
   chatroomConfigOpen: boolean;
   /** 按会话隔离的回复后继续对话建议（瞬态 UI，不落会话档案） */
   followups: Record<string, FollowupState>;
+  /** 当前会话工作模式（general=全能默认，computer=电脑专注模式） */
+  activeWorkMode: 'general' | 'computer';
+  /** 当前会话优先使用的电脑工作区别名 */
+  activeComputerWorkspace: string;
+  /** 统一快捷翻译浮卡状态（划词 / 跨 App 划词 / 轻浏览器选区共用） */
+  quickTranslate: QuickTranslateState | null;
 }
 
 const LAST_KEY = 'polaris-phone.last-session';
@@ -551,8 +723,11 @@ export class AppController {
     bridgeKind: 'web',
     drawerOpen: false,
     page: 'chat',
-    section: 'models',
+    section: 'home',
+    settingsDirect: false,
     panelHubOpen: false,
+    panelHubView: 'home',
+    panelHubDirect: false,
     activePanelId: 'map',
     panelProps: null,
     sessionSettingsOpen: false,
@@ -560,6 +735,8 @@ export class AppController {
     contextMeterOpen: false,
     artifacts: [],
     plugins: [],
+    pluginRevisions: {},
+    sandboxDialog: null,
     snapshots: [],
     galleryItems: [],
     galleryPersonas: [],
@@ -575,8 +752,10 @@ export class AppController {
     incoming: null,
     warning: null,
     memory: [],
+    memorySnapshot: { items: [], metas: {}, migratedLegacy: false },
     novelBySession: {},
     novelState: IDLE_NOVEL,
+    voice: IDLE_VOICE,
     queuedBySession: {},
     queuedTexts: [],
     studyActive: false,
@@ -586,6 +765,10 @@ export class AppController {
     lastNfcTag: null,
     crossAppTask: null,
     speechPartial: '',
+    voiceCommittedText: '',
+    voiceTailText: '',
+    voicePreviewStatus: 'idle',
+    voicePreviewNote: '',
     webBrowser: { ...EMPTY_WEB_BROWSER },
     recorderPrefs: { ...DEFAULT_RECORDER_PREFS },
     recorderState: { ...EMPTY_RECORDER_STATE },
@@ -609,6 +792,9 @@ export class AppController {
     chatroomProactiveStatus: '',
     chatroomConfigOpen: false,
     followups: {},
+    activeWorkMode: 'general',
+    activeComputerWorkspace: '',
+    quickTranslate: null,
   });
 
   private petRecentActions: string[] = [];
@@ -626,8 +812,21 @@ export class AppController {
   private bridge: NativeBridge | null = null;
   private computer: ComputerClient | null = null;
   private aborts = new Map<string, AbortController>();
-  private approvalResolves = new Map<string, (allow: boolean) => void>();
+  private approvalQueues = new Map<
+    string,
+    Array<{
+      resolve: (allow: boolean) => void;
+      approval: NonNullable<TurnState['approval']>;
+      mirrorOverlay: () => void;
+    }>
+  >();
+  private approvalsSuppressedSessions = new Set<string>();
+  private chatroomApprovalsSuppressed = false;
+  private sessionCmdPrefixAllow = new Map<string, Set<string>>();
+  private computerDocsCache = new Map<string, { at: number; docs: ComputerProjectDoc[] }>();
   private interactiveResolves = new Map<string, (answer: Record<string, unknown>) => void>();
+  private colLocks = new Map<string, Promise<unknown>>();
+  private grantedPluginPerms = new Set<string>();
   private pendingInteractives = new Map<string, { sessionId: string; payload: InteractiveCardPayload }>();
   private activeCrossAppSessionId: string | null = null;
   private overlayChatSessionId: string | null = null;
@@ -643,11 +842,49 @@ export class AppController {
   private flushTimers = new Map<string, number>();
   private pendingBuffers = new Map<string, { text: string; reasoning: string }>();
   private novelTimers = new Map<string, number>();
+  private flowSummariesBySession = new Map<string, string[]>();
+  private keepAliveReasons = new Set<string>();
+  private voiceScrollLocked = false;
+  private lastWatermarkReport = new Map<string, { playing: boolean; remainingMessages: number; remainingSentences: number }>();
+  private _voicePlayer: PhoneVoicePlayer | null = null;
+
+  private get voicePlayer(): PhoneVoicePlayer {
+    if (!this._voicePlayer) {
+      const vp = new PhoneVoicePlayer({
+        getBridge: () => this.bridge,
+        getTtsConfig: () => this.state.settings.tts,
+        getSessionMessages: (sid) => (sid === this.state.sessionId ? this.state.messages : []),
+        getSessionTitle: (sid) => this.state.sessions.find((s) => s.id === sid)?.title || 'Polaris 对话',
+        isSessionStreaming: (sid) => !!this.state.turns[sid],
+        isAutoFlowActive: (sid) => {
+          const ns = this.state.novelBySession[sid];
+          return !!(ns && ns.running && !ns.paused && !ns.interjectPaused);
+        },
+        onKeepAliveChange: (active, meta) => {
+          this.setKeepAliveReason(
+            'voice',
+            active,
+            meta ? { title: meta.title, text: meta.text, state: meta.playing ? 'running' : 'paused', mode: 'media' } : undefined,
+          );
+        },
+        onWatermark: (info) => this.handleVoiceWatermark(info),
+        onStepNext: (sid) => this.stepAutoFlow(sid),
+        onInterjectChange: (sid, paused) => this.setAutoFlowInterject(sid, paused),
+        onScrollLockChange: (locked) => {
+          this.voiceScrollLocked = locked;
+        },
+      });
+      vp.subscribe((snap) => {
+        this.store.set({ voice: snap });
+      });
+      this._voicePlayer = vp;
+    }
+    return this._voicePlayer;
+  }
   private galleryTimer: number | undefined;
   private galleryLastTick = 0;
   private gallerySceneQueue: Array<{ scene: string; rawPrompt?: string; usePersona?: boolean }> = [];
   private galleryDraining = false;
-  private approvalsSuppressed = false;
   private pollTimer: number | undefined;
   private toastTimer: number | undefined;
   private reconnectTimer: number | undefined;
@@ -656,6 +893,10 @@ export class AppController {
   private capsBusy = 0;
   private capsRefreshedAt = 0;
   private capsSeq = 0;
+  private memoryStore: MemoryStore = new MemoryStore(new InMemoryMemoryRepo());
+  private memoryDreamer: MemoryDreamer | null = null;
+  private memoryUnsub: (() => void) | null = null;
+  private reflectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   get state(): AppState {
     return this.store.get();
@@ -667,9 +908,16 @@ export class AppController {
     this.repo = repo;
     this.kv = kv;
     const settings = loadSettings(kv);
-    const memory = this.loadMemory();
+    const legacyMemory = this.loadMemory();
     const snapshots = this.loadSnapshots();
     this.bridge = await detectBridge();
+    this.setupMemoryEngine(repo);
+    await this.memoryStore.init().catch(() => undefined);
+    if (legacyMemory.length > 0) {
+      await this.memoryStore.migrateLegacyStrings(legacyMemory).catch(() => 0);
+    }
+    const syncedMemory = this.memoryStore.getLegacyStrings();
+    const memorySnapshot = this.memoryStore.getSnapshot();
     this.computer = createComputerClient(
       () => {
         const c = this.state.settings.computer;
@@ -680,7 +928,7 @@ export class AppController {
         return this.bridge.relay(req);
       },
     );
-    this.store.set({ settings, memory, snapshots, bridgeKind: this.bridge.kind });
+    this.store.set({ settings, memory: syncedMemory, memorySnapshot, snapshots, bridgeKind: this.bridge.kind });
     const plugins = this.loadPlugins();
     const caps = this.assembleCapabilities(plugins);
     this.store.set({ plugins, caps });
@@ -936,14 +1184,10 @@ export class AppController {
         if (action === 'run') {
           const text = String(params.text || '').trim();
           if (!text) throw new Error('run 需要 text');
-          return await runTranslate(
-            {
-              kv,
-              relay: (req) => this.relay(req),
-              aiComplete: async (prompt, system) => (await this.pluginAiComplete({ prompt, system, maxTokens: 1500 })).text,
-            },
-            { text, from: String(params.from || 'auto'), to: String(params.to || 'auto') },
-          );
+          return await this.translateText(text, {
+            from: typeof params.from === 'string' ? params.from : 'auto',
+            to: typeof params.to === 'string' ? params.to : undefined,
+          });
         }
         if (action === 'history') {
           const h = await kv.get('history');
@@ -1202,6 +1446,7 @@ export class AppController {
       bridge: this.bridge,
       settings: () => this.state.settings,
       computer,
+      tempKv: this.tempKv(),
     });
     const extended = buildExtendedCapabilities({
       bridge: this.bridge,
@@ -1257,6 +1502,22 @@ export class AppController {
         ...BUILTIN_PANELS.map((p) => ({ id: p.id, title: p.title, kind: 'builtin' as const })),
         ...this.state.plugins.filter((p) => !!p.uiPath).map((p) => ({ id: `plugin:${p.id}`, title: p.name, kind: 'plugin' as const })),
       ],
+      memoryToolsHost: {
+        store: this.memoryStore,
+        getConfig: () => this.state.settings.memory,
+        getActiveScope: () => this.activeMemoryScope(),
+        getActiveSessionId: () => this.state.sessionId,
+        listAllSessionDocs: async () => {
+          if (!this.repo) return [];
+          const metas = await this.repo.list();
+          const docs = await Promise.all(metas.slice(0, 60).map((m) => this.repo!.get(m.id)));
+          return docs.filter((d): d is SessionDoc => Boolean(d));
+        },
+        listPersonalHubHints: (query) => this.searchPersonalHubHints(query),
+        onMemoryMutated: (scope) => {
+          void this.memoryDreamer?.maybeCompile(scope, false);
+        },
+      },
     });
     const makeNsKv = (ns: string) => ({
       get: (k: string) => this.pluginKvGet(ns, k),
@@ -1274,14 +1535,8 @@ export class AppController {
       {
         id: 'translate',
         title: '多语翻译',
-        desc: '支持大模型免 Key 直译与百度翻译 API 互译，保存 50 条历史',
-        tools: [
-          buildTranslateTool({
-            kv: makeNsKv(TRANSLATE_NS),
-            relay: (req) => this.relay(req),
-            aiComplete: async (prompt, system) => (await this.pluginAiComplete({ prompt, system, maxTokens: 1500 })).text,
-          }),
-        ],
+        desc: '支持大模型免 Key 直译与百度翻译 API 互译、划词翻译与整页双语翻译，保存 50 条历史',
+        tools: [buildTranslateTool(this.getTranslateDeps())],
         status: async () => ({ available: true, detail: '大模型/百度双引擎就绪' }),
       },
       {
@@ -1435,7 +1690,11 @@ export class AppController {
           getCurrentSessionId: () => this.state.sessionId,
           readSafFile: this.supports('saf.read')
             ? async (relPath) => {
-                const r = await this.bridge!.native<{ name?: string; mime?: string; text?: string; base64?: string }>('saf.read', { path: relPath });
+                const r = await this.bridge!.native<{ name?: string; mime?: string; text?: string; base64?: string }>('saf.read', {
+                  name: relPath,
+                  path: relPath,
+                  binary: true,
+                });
                 return {
                   name: r?.name || relPath.split('/').pop() || 'file',
                   mime: r?.mime || 'application/octet-stream',
@@ -1447,6 +1706,9 @@ export class AppController {
           readComputerFile: this.computer
             ? async (cPath) => {
                 const f = await this.computer!.read(cPath, 4 * 1024 * 1024);
+                if (f.truncated) {
+                  throw new Error(`电脑文件「${f.path.split(/[\\/]/).pop() || cPath}」超过 4MB 传输上限，无法完整读取解析`);
+                }
                 return {
                   name: f.path.split(/[\\/]/).pop() || 'file',
                   ...(f.encoding === 'base64' ? { data: f.content } : { text: f.content }),
@@ -1869,12 +2131,21 @@ export class AppController {
     const toolsAllowed = resolved?.model.capabilities.tools !== false;
     const activeTools = this.activeTools(vision, toolsAllowed);
     const toolSpecs = activeTools.map(toToolSpec);
+    const insightScope = this.activeMemoryScope();
+    const insightAssembled = assembleMemory(this.state.memorySnapshot.items, this.state.memorySnapshot.metas, {
+      scope: insightScope,
+      inheritGlobalRules: insightScope !== GLOBAL_MEMORY_SCOPE,
+      mode: settings.promptMode,
+      maxChars: settings.promptMode === 'compact' ? settings.runtime.compactMemoryChars : undefined,
+      config: settings.memory,
+    });
     const system = buildSystemPrompt(settings, {
       now: new Date(),
       device: this.state.device,
       caps: this.state.caps.filter((c) => capEnabled(settings, c.id) && this.state.capStatus[c.id]?.available !== false).map((c) => c.title),
       computer: this.state.capStatus.computer?.info ?? null,
       memory: this.state.memory,
+      memoryStatic: insightAssembled.staticText,
     });
     const wire = buildContext(msgs, {
       system,
@@ -1973,11 +2244,12 @@ export class AppController {
     const doc = await this.repo.get(sessionId);
     if (!doc) return;
     doc.ctxPolicy = clampCtxPolicy({ ...(doc.ctxPolicy ?? this.state.settings.ctxPolicy), ...patch });
+    if (doc.compact?.exhausted) doc.compact.exhausted = false;
     await this.repo.put(doc);
     this.refreshSessionInsight(doc);
   }
 
-  /** 手动或自动触发上下文摘要压缩（非破坏：界面消息完整保留，发给模型时以摘要替代早期区间） */
+  /** 手动或自动触发上下文摘要压缩（非破坏：界面消息完整保留，严格按 Msg 边界对齐展开再摘要） */
   async compactSession(sessionId: string): Promise<{ ok: boolean; error?: string; tokensBefore?: number; tokensAfter?: number }> {
     if (!this.repo || !this.bridge) return { ok: false, error: '未就绪' };
     const doc = await this.repo.get(sessionId);
@@ -1993,35 +2265,47 @@ export class AppController {
     }));
 
     try {
-      // 确定被压缩的源消息边界（保留最近 keepRecent 条原始 Msg）
+      // 1) 按 UI Msg 维度精确选取压缩切分点（保证尾部首条为 user，永不错位丢 assistant）
       const startIdx = doc.compact?.coveredUntilMsgId
         ? Math.max(0, doc.messages.findIndex((m) => m.id === doc.compact!.coveredUntilMsgId) + 1)
         : 0;
       const activeSlice = doc.messages.slice(startIdx);
-      const keepN = Math.max(2, policy.keepRecent);
-      if (activeSlice.length - keepN < 2) {
-        throw new Error(`当前活跃消息仅 ${activeSlice.length} 条，不足以压缩（保留最近 ${keepN} 条）`);
+      const cutInfo = selectMsgCompactCut(activeSlice, policy.keepRecent);
+      if (!cutInfo) {
+        throw new Error(`当前活跃消息仅 ${activeSlice.length} 条，不足以压缩（保留最近 ${Math.max(2, policy.keepRecent)} 条）`);
       }
-      const cutInSlice = activeSlice.length - keepN;
-      const coveredUntilMsgId = activeSlice[cutInSlice - 1].id;
+      const { cut, coveredUntilMsgId } = cutInfo;
 
-      const wire = buildContext(doc.messages, {
-        system: '',
-        maxChars: Math.max(120_000, windowTokens * 3),
-        images: false,
-        compactSummary: doc.compact?.summary,
-        coveredUntilMsgId: doc.compact?.coveredUntilMsgId,
-      });
+      // 2) 仅将 [已有摘要] + [0, cut) 精确展开成 WireMessage[] 送摘要
+      const toSummarizeWire = msgsToWire(activeSlice.slice(0, cut), this.state.settings.runtime.fileTextLimit, false);
+      if (doc.compact?.summary) {
+        toSummarizeWire.unshift({ role: 'user', content: `[历史对话摘要]\n${doc.compact.summary}` });
+      }
+      const tailWire = msgsToWire(activeSlice.slice(cut), this.state.settings.runtime.fileTextLimit, false);
+      const tokensBefore = estimateWirePayload([...toSummarizeWire, ...tailWire], [], doc.tokPerChar ?? 0.45).tokens;
+
+      // 3) Pre-Compact 抢救反思：把即将被压缩的对话提前沉淀为长期记忆（异步不阻塞）
+      if (this.state.settings.memory.enabled && this.state.settings.memory.reflectOn && this.memoryDreamer) {
+        const transcript = toSummarizeWire.map(serializeWireMessage).join('\n').slice(0, 3200);
+        void this.memoryDreamer.reflect({
+          userText: '',
+          assistantText: '',
+          transcript,
+          scope: this.activeMemoryScope(),
+          sessionId,
+          force: true,
+        });
+      }
 
       const runner = chatFor(resolved.provider, resolved.model);
       const baseCfg = toModelConfig(resolved.provider, resolved.model, 'off');
-      const outcome = await compactWireMessages(
-        wire,
+      const outcome = await summarizeWireSlice(
+        toSummarizeWire,
         windowTokens,
-        keepN,
         async ({ system, user, maxTokens }) => {
+          const t0 = Date.now();
           const r = await runner(
-            { ...baseCfg, maxTokens },
+            { ...baseCfg, maxTokens: Math.max(maxTokens, resolved.model.capabilities.thinking ? 4096 : 2048) },
             (req) => this.bridge!.relay(req),
             [
               { role: 'system', content: system },
@@ -2029,6 +2313,9 @@ export class AppController {
             ],
             { timeoutMs: 90_000 },
           );
+          if (r.usage && ((r.usage.promptTokens ?? 0) > 0 || (r.usage.completionTokens ?? 0) > 0)) {
+            void this.recordBgTokenUsage(r.usage, resolved.model.id, Date.now() - t0);
+          }
           return { text: r.text, truncated: r.finishReason === 'length' || r.finishReason === 'max_tokens' };
         },
         doc.tokPerChar ?? 0.45,
@@ -2038,11 +2325,17 @@ export class AppController {
         throw new Error(outcome.error || '压缩失败');
       }
 
+      const tokensAfter = estimateWirePayload(
+        [{ role: 'user', content: `[历史对话摘要]\n${outcome.summary}` }, ...tailWire],
+        [],
+        doc.tokPerChar ?? 0.45,
+      ).tokens;
+
       const rec: CompactRecord = {
         at: Date.now(),
-        removedMessages: outcome.removedMessages ?? cutInSlice,
-        tokensBefore: outcome.tokensBefore ?? curInsight.usedTokens,
-        tokensAfter: outcome.tokensAfter ?? 0,
+        removedMessages: cut,
+        tokensBefore: tokensBefore || curInsight.usedTokens,
+        tokensAfter,
         summary: outcome.summary,
       };
       doc.compact = {
@@ -2083,6 +2376,8 @@ export class AppController {
         novelState: IDLE_NOVEL,
         studyActive: false,
         studyState: null,
+        activeWorkMode: 'general',
+        activeComputerWorkspace: '',
         drawerOpen: false,
         page: 'chat',
         turns: s.turns,
@@ -2102,10 +2397,59 @@ export class AppController {
       novelState: s.novelBySession[id] ?? IDLE_NOVEL,
       studyActive: !!doc.studyMode,
       studyState: loadedStudy,
+      activeWorkMode: doc.workMode === 'computer' ? 'computer' : 'general',
+      activeComputerWorkspace: doc.computerWorkspace ?? '',
       ctxBySession: { ...s.ctxBySession, [id]: insight },
       drawerOpen: false,
       page: 'chat',
     }));
+  }
+
+  /** 切换当前或指定会话的工作模式（常规全能 / 电脑专注模式） */
+  async setSessionWorkMode(mode: 'general' | 'computer', sessionId?: string | null): Promise<void> {
+    const sid = sessionId !== undefined ? sessionId : this.state.sessionId;
+    if (sid === this.state.sessionId) {
+      this.store.set({ activeWorkMode: mode });
+    }
+    if (sid && this.repo) {
+      const doc = await this.repo.get(sid);
+      if (doc) {
+        doc.workMode = mode;
+        doc.updatedAt = Date.now();
+        await this.repo.put(doc);
+        await this.syncList();
+      }
+    }
+  }
+
+  /** 切换当前或指定会话优先使用的电脑工作区 */
+  async setSessionComputerWorkspace(alias: string, sessionId?: string | null): Promise<void> {
+    const clean = alias.trim();
+    const sid = sessionId !== undefined ? sessionId : this.state.sessionId;
+    if (sid === this.state.sessionId) {
+      this.store.set({ activeComputerWorkspace: clean });
+    }
+    if (sid && this.repo) {
+      const doc = await this.repo.get(sid);
+      if (doc) {
+        doc.computerWorkspace = clean || undefined;
+        doc.updatedAt = Date.now();
+        await this.repo.put(doc);
+      }
+    }
+  }
+
+  /** 一键终止电脑端某个后台任务（供工具卡直接操作） */
+  async stopComputerJob(jobId: string): Promise<boolean> {
+    if (!this.computer?.jobStop || !jobId) return false;
+    try {
+      await this.computer.jobStop(jobId);
+      this.toast(`已终止电脑后台任务 ${jobId}`, 'info');
+      return true;
+    } catch (e) {
+      this.toast(`终止失败：${this.errorText(e)}`, 'error');
+      return false;
+    }
   }
 
   newSession(): void {
@@ -2175,8 +2519,137 @@ export class AppController {
     await this.send(updatedContent, { resend: true, sessionId });
   }
 
-  /** 更新热部署插件的静态源码文件（支持在工作台可视化编辑并热生效） */
+  /** 保存指定插件当前 manifest + files 的回滚快照（最近 5 版，存隔离命名空间 __plugin_backups） */
+  async savePluginBackup(pluginId: string, reason = '更新前备份'): Promise<void> {
+    const manifest = this.loadPlugins().find((p) => p.id === pluginId);
+    if (!manifest) return;
+    const files = await this.getPluginFiles(pluginId);
+    const raw = await this.pluginKvGet('__plugin_backups', pluginId);
+    const list: Array<{ at: number; reason: string; manifest: PluginManifest; files: Record<string, string> }> = Array.isArray(raw)
+      ? (raw as Array<{ at: number; reason: string; manifest: PluginManifest; files: Record<string, string> }>)
+      : [];
+    const next = [{ at: Date.now(), reason, manifest, files }, ...list].slice(0, 5);
+    if (this.repo?.pluginKvSet) await this.repo.pluginKvSet('__plugin_backups', pluginId, next);
+  }
+
+  /** 查看指定插件可回滚的历史版本 */
+  async listPluginBackups(pluginId: string): Promise<Array<{ at: number; reason: string; version: string }>> {
+    const raw = await this.pluginKvGet('__plugin_backups', pluginId);
+    if (!Array.isArray(raw)) return [];
+    return (raw as Array<{ at?: number; reason?: string; manifest?: PluginManifest }>).map((x) => ({
+      at: Number(x.at) || 0,
+      reason: String(x.reason || '历史快照'),
+      version: String(x.manifest?.version || '1.0.0'),
+    }));
+  }
+
+  /** 一键回退指定插件到历史版本（恢复 manifest + files，不动用户私有数据） */
+  async rollbackPlugin(pluginId: string, index = 0): Promise<{ ok: boolean; manifest?: PluginManifest; error?: string }> {
+    const raw = await this.pluginKvGet('__plugin_backups', pluginId);
+    const list = Array.isArray(raw)
+      ? (raw as Array<{ at: number; reason: string; manifest: PluginManifest; files: Record<string, string> }>)
+      : [];
+    const snap = list[index];
+    if (!snap?.manifest) return { ok: false, error: '暂无可回退的历史版本' };
+    if (snap.files && Object.keys(snap.files).length > 0) {
+      if (this.bridge && this.bridge.kind === 'shell') {
+        await this.bridge.native('plugin.save', { id: pluginId, files: snap.files }).catch(() => {});
+      }
+      if (this.repo?.savePluginFiles) {
+        await this.repo.savePluginFiles(pluginId, snap.files).catch(() => {});
+      }
+    }
+    const rest = list.filter((_, i) => i !== index);
+    if (this.repo?.pluginKvSet) await this.repo.pluginKvSet('__plugin_backups', pluginId, rest);
+    const all = this.loadPlugins().filter((p) => p.id !== pluginId);
+    all.push(snap.manifest);
+    this.savePlugins(all);
+    this.store.set({ plugins: all });
+    this.bumpPluginRevision(pluginId);
+    this.rebuildCaps();
+    return { ok: true, manifest: snap.manifest };
+  }
+
+  /** 精准局部修改插件文件（避免改一行样式重写整份 HTML 丢功能，改前自动备份） */
+  async editPluginFile(
+    pluginId: string,
+    fileName: string,
+    oldText: string,
+    newText: string,
+    replaceAll = false,
+  ): Promise<{ ok: boolean; bytes?: number; replacements?: number; error?: string }> {
+    const existing = await this.getPluginFiles(pluginId);
+    const src = existing[fileName];
+    if (typeof src !== 'string') return { ok: false, error: `插件「${pluginId}」中找不到文件「${fileName}」` };
+    if (!oldText) return { ok: false, error: 'oldText 不能为空' };
+    // 兼容 CRLF/LF
+    const normSrc = src.replace(/\r\n/g, '\n');
+    const normOld = oldText.replace(/\r\n/g, '\n');
+    const normNew = newText.replace(/\r\n/g, '\n');
+    if (!normSrc.includes(normOld)) {
+      return { ok: false, error: `在 ${fileName} 中未找到匹配片段，请先用 plugin.read_file 核对原文` };
+    }
+    let nextContent: string;
+    let replacements = 0;
+    if (replaceAll) {
+      const parts = normSrc.split(normOld);
+      replacements = parts.length - 1;
+      nextContent = parts.join(normNew);
+    } else {
+      const idx = normSrc.indexOf(normOld);
+      replacements = 1;
+      nextContent = normSrc.slice(0, idx) + normNew + normSrc.slice(idx + normOld.length);
+    }
+    await this.savePluginBackup(pluginId, `局部修改 ${fileName}`);
+    const nextFiles = { ...existing, [fileName]: nextContent };
+    if (this.bridge && this.bridge.kind === 'shell') {
+      await this.bridge.native('plugin.save', { id: pluginId, files: nextFiles }).catch(() => {});
+    }
+    if (this.repo?.savePluginFiles) {
+      await this.repo.savePluginFiles(pluginId, nextFiles).catch(() => {});
+    }
+    this.bumpPluginRevision(pluginId);
+    return { ok: true, bytes: nextContent.length, replacements };
+  }
+
+  /** 启用或停用指定插件（停用时保留代码与数据，暂停工具注入给 AI） */
+  setPluginEnabled(pluginId: string, enabled: boolean): boolean {
+    const list = this.loadPlugins();
+    let found = false;
+    const next = list.map((p) => {
+      if (p.id !== pluginId) return p;
+      found = true;
+      return { ...p, enabled };
+    });
+    if (!found) return false;
+    this.savePlugins(next);
+    this.store.set({ plugins: next });
+    this.rebuildCaps();
+    this.toast(enabled ? '已启用插件' : '已停用该插件的 AI 工具（界面与数据已保留）', 'info');
+    return true;
+  }
+
+  /** 校验外部导入插件的权限声明（本机 AI 自建插件免打扰；外部导入插件未声明权限时首次轻确认） */
+  async checkPluginPermission(pluginId: string | undefined, perm: PluginPermission, label: string): Promise<boolean> {
+    if (!pluginId) return true;
+    const plugin = this.state.plugins.find((p) => p.id === pluginId);
+    if (!plugin || plugin.source !== 'import') return true;
+    if (plugin.permissions?.includes(perm)) return true;
+    const key = `${pluginId}:${perm}`;
+    if (this.grantedPluginPerms.has(key)) return true;
+    const ok = await this.openSandboxConfirm({
+      title: `插件「${plugin.name}」申请权限`,
+      message: `该外部导入插件未提前声明「${perm}」权限，正在请求：${label}。\n是否允许本次会话使用？`,
+      confirmLabel: '允许',
+      cancelLabel: '拒绝',
+    });
+    if (ok) this.grantedPluginPerms.add(key);
+    return ok;
+  }
+
+  /** 更新热部署插件的静态源码文件（支持在工作台可视化编辑并热生效，改前自动备份） */
   async updatePluginFile(pluginId: string, fileName: string, content: string): Promise<void> {
+    await this.savePluginBackup(pluginId, `更新 ${fileName}`);
     const existing = await this.getPluginFiles(pluginId);
     const nextFiles = { ...existing, [fileName]: content };
     if (this.bridge && this.bridge.kind === 'shell') {
@@ -2185,6 +2658,55 @@ export class AppController {
     if (this.repo?.savePluginFiles) {
       await this.repo.savePluginFiles(pluginId, nextFiles).catch(() => {});
     }
+    this.bumpPluginRevision(pluginId);
+  }
+
+  /** 触发指定插件的所有已挂载 iframe 自动热刷 */
+  bumpPluginRevision(pluginId: string): void {
+    const cur = this.state.pluginRevisions;
+    this.store.set({ pluginRevisions: { ...cur, [pluginId]: (cur[pluginId] ?? 0) + 1 } });
+  }
+
+  /** 宿主自研轻量确认框（替代原生 window.confirm，兼容 Android WebView） */
+  openSandboxConfirm(opts: { title: string; message?: string; confirmLabel?: string; cancelLabel?: string }): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.store.set({
+        sandboxDialog: {
+          id: `dlg_${Date.now().toString(36)}`,
+          kind: 'confirm',
+          title: opts.title,
+          message: opts.message,
+          confirmLabel: opts.confirmLabel ?? '确认',
+          cancelLabel: opts.cancelLabel ?? '取消',
+          resolve: (v) => resolve(Boolean(v)),
+        },
+      });
+    });
+  }
+
+  /** 宿主自研轻量输入框（替代原生 window.prompt，兼容 Android WebView） */
+  openSandboxPrompt(opts: { title: string; message?: string; placeholder?: string }): Promise<string | null> {
+    return new Promise((resolve) => {
+      this.store.set({
+        sandboxDialog: {
+          id: `dlg_${Date.now().toString(36)}`,
+          kind: 'prompt',
+          title: opts.title,
+          message: opts.message,
+          placeholder: opts.placeholder ?? '',
+          confirmLabel: '确定',
+          cancelLabel: '取消',
+          resolve: (v) => resolve(typeof v === 'string' ? v : null),
+        },
+      });
+    });
+  }
+
+  resolveSandboxDialog(result: boolean | string | null): void {
+    const dlg = this.state.sandboxDialog;
+    if (!dlg) return;
+    this.store.set({ sandboxDialog: null });
+    dlg.resolve(result);
   }
 
   async renameSession(id: string, title: string): Promise<void> {
@@ -2216,6 +2738,7 @@ export class AppController {
       delete doc.modelRef;
       delete doc.providerId;
     }
+    if (doc.compact?.exhausted) doc.compact.exhausted = false;
     await this.repo.put(doc);
     this.refreshSessionInsight(doc);
     await this.syncList();
@@ -2308,6 +2831,12 @@ export class AppController {
       if (isCurrentView && this.state.studyActive) {
         doc.studyMode = true;
       }
+      if (isCurrentView && this.state.activeWorkMode === 'computer') {
+        doc.workMode = 'computer';
+      }
+      if (isCurrentView && this.state.activeComputerWorkspace) {
+        doc.computerWorkspace = this.state.activeComputerWorkspace;
+      }
     } else if (isCurrentView && this.state.studyActive && !doc.studyMode) {
       doc.studyMode = true;
     }
@@ -2376,6 +2905,7 @@ export class AppController {
         window.clearTimeout(t);
         this.novelTimers.delete(sid);
       }
+      this.lastWatermarkReport.delete(sid);
       this.store.set((s) => {
         const nextMap = { ...s.novelBySession };
         delete nextMap[sid];
@@ -2387,17 +2917,221 @@ export class AppController {
     } else {
       for (const t of this.novelTimers.values()) window.clearTimeout(t);
       this.novelTimers.clear();
+      this.lastWatermarkReport.clear();
       this.store.set({ novelBySession: {}, novelState: IDLE_NOVEL });
+    }
+    const anyRunning = Object.values(this.state.novelBySession).some((n) => n.running);
+    if (!anyRunning) this.setKeepAliveReason('autoFlow', false);
+  }
+
+  /** 为指定会话开启/配置通用无限模式（严格按 sessionId 隔离） */
+  startAutoFlow(sessionId?: string | null, opts?: { initialPrompt?: string }): void {
+    const sid = sessionId ?? this.state.sessionId;
+    if (!sid) return;
+    const nv = this.state.settings.novel;
+    const preset = getAutoFlowPreset(nv.presetId);
+    const maxRounds = nv.maxRounds > 0 ? nv.maxRounds : Infinity;
+    const nextNs: NovelRunState = {
+      running: true,
+      done: 0,
+      left: maxRounds,
+      presetId: preset.id,
+      presetName: preset.name,
+      triggerMode: nv.triggerMode,
+      phase: nv.triggerMode === 'watermark' ? 'waiting_watermark' : nv.triggerMode === 'manual' ? 'waiting_manual' : 'armed',
+      paused: false,
+      interjectPaused: false,
+    };
+    this.store.set((s) => ({
+      novelBySession: { ...s.novelBySession, [sid]: nextNs },
+      ...(s.sessionId === sid ? { novelState: nextNs } : {}),
+    }));
+    this.setKeepAliveReason('autoFlow', true, {
+      title: `无限模式 · ${preset.name}`,
+      text: nv.triggerMode === 'watermark' ? '语音水位线按需续跑中' : '后台自动续跑中',
+      state: 'running',
+      mode: 'media',
+    });
+    if (opts?.initialPrompt?.trim()) {
+      void this.send(opts.initialPrompt.trim(), { sessionId: sid });
     }
   }
 
-  private activeTools(vision: boolean, toolsAllowed: boolean): ToolDef[] {
+  toggleAutoFlowPause(sessionId?: string | null): void {
+    const sid = sessionId ?? this.state.sessionId;
+    if (!sid) return;
+    const cur = this.state.novelBySession[sid];
+    if (!cur?.running) return;
+    const nextPaused = !cur.paused;
+    if (nextPaused) {
+      const t = this.novelTimers.get(sid);
+      if (t !== undefined) { window.clearTimeout(t); this.novelTimers.delete(sid); }
+    }
+    const nextNs: NovelRunState = {
+      ...cur,
+      paused: nextPaused,
+      phase: nextPaused ? 'paused' : cur.triggerMode === 'watermark' ? 'waiting_watermark' : cur.triggerMode === 'manual' ? 'waiting_manual' : 'waiting_delay',
+    };
+    this.store.set((s) => ({
+      novelBySession: { ...s.novelBySession, [sid]: nextNs },
+      ...(s.sessionId === sid ? { novelState: nextNs } : {}),
+    }));
+    if (!nextPaused && cur.triggerMode === 'timer' && !this.state.turns[sid]) {
+      this.stepAutoFlow(sid);
+    }
+  }
+
+  stepAutoFlow(sessionId?: string | null): void {
+    const sid = sessionId ?? this.state.sessionId;
+    if (!sid) return;
+    const cur = this.state.novelBySession[sid];
+    if (!cur?.running || cur.paused || cur.interjectPaused || this.state.turns[sid]) return;
+    const t = this.novelTimers.get(sid);
+    if (t !== undefined) { window.clearTimeout(t); this.novelTimers.delete(sid); }
+    const nv = this.state.settings.novel;
+    const preset = getAutoFlowPreset(cur.presetId);
+    const cues = nv.cues.length ? nv.cues : preset.cues;
+    const cue = pickFlowCue(cues, cur.done + 1);
+    const nextNs: NovelRunState = { ...cur, phase: 'running_turn', lastError: undefined };
+    this.store.set((s) => ({
+      novelBySession: { ...s.novelBySession, [sid]: nextNs },
+      ...(s.sessionId === sid ? { novelState: nextNs } : {}),
+    }));
+    void this.send(cue, { sessionId: sid });
+  }
+
+  private setAutoFlowInterject(sid: string, paused: boolean): void {
+    const cur = this.state.novelBySession[sid];
+    if (!cur?.running) return;
+    if (paused) {
+      const t = this.novelTimers.get(sid);
+      if (t !== undefined) { window.clearTimeout(t); this.novelTimers.delete(sid); }
+    }
+    const nextNs: NovelRunState = {
+      ...cur,
+      interjectPaused: paused,
+      phase: paused ? 'interject_paused' : cur.triggerMode === 'watermark' ? 'waiting_watermark' : cur.triggerMode === 'manual' ? 'waiting_manual' : 'waiting_delay',
+    };
+    this.store.set((s) => ({
+      novelBySession: { ...s.novelBySession, [sid]: nextNs },
+      ...(s.sessionId === sid ? { novelState: nextNs } : {}),
+    }));
+  }
+
+  private handleVoiceWatermark(info: { sessionId: string; messageId: string; remainingMessages: number; remainingSentences: number; playing: boolean }): void {
+    const sid = info.sessionId;
+    this.lastWatermarkReport.set(sid, {
+      playing: info.playing,
+      remainingMessages: info.remainingMessages,
+      remainingSentences: info.remainingSentences,
+    });
+    const cur = this.state.novelBySession[sid];
+    if (!cur || !cur.running || cur.paused || cur.interjectPaused || this.state.turns[sid]) return;
+    const nv = this.state.settings.novel;
+    if (
+      shouldTriggerFlowByWatermark(info, {
+        triggerMode: cur.triggerMode,
+        phase: cur.phase,
+        watermarkMessages: nv.watermarkMessages,
+        watermarkSentences: nv.watermarkSentences,
+      })
+    ) {
+      this.stepAutoFlow(sid);
+    }
+  }
+
+  /** 周期防失忆/防重题摘要（严格给足 maxTokens 2048/4096 防思考预算截断，并清洗 <think>） */
+  private async generateAutoFlowSummary(sid: string, excerpt: string, presetId: AutoFlowPresetId): Promise<void> {
+    if (!this.bridge || !excerpt.trim()) return;
+    const nv = this.state.settings.novel;
+    const preset = getAutoFlowPreset(presetId);
+    const meta = this.state.sessions.find((s) => s.id === sid);
+    const resolved = resolveActiveModel(this.state.settings, meta?.modelRef, meta?.providerId);
+    if (!resolved) return;
+    const sys = nv.summaryPrompt.trim() || preset.summaryPrompt;
+    const maxTokens = resolved.model.capabilities.thinking ? 4096 : 2048;
+    const wire = [
+      { role: 'system' as const, content: sys },
+      { role: 'user' as const, content: excerpt.slice(0, 3200) },
+    ];
+    try {
+      const cfg = {
+        baseUrl: resolved.provider.baseUrl,
+        apiKey: resolved.provider.apiKey,
+        model: resolved.model.id,
+        chatPath: resolved.provider.chatPath,
+        headers: resolved.provider.headers,
+        extraBody: resolved.provider.extraBody,
+        maxTokens,
+      };
+      const isAnthropic =
+        resolved.model.protocol === 'anthropic' ||
+        (resolved.model.protocol === 'inherit' && resolved.provider.protocol === 'anthropic');
+      const transport = (r: RelayRequest) => this.bridge!.relay(r);
+      const res = isAnthropic
+        ? await chatAnthropic(cfg, transport, wire, {})
+        : await chatOpenai(cfg, transport, wire, {});
+      const summary = cleanSummaryText(res.text || excerpt.slice(0, 180));
+      if (!summary) return;
+      const list = this.flowSummariesBySession.get(sid) ?? [];
+      list.push(summary);
+      this.flowSummariesBySession.set(sid, list.slice(-10));
+    } catch {
+      const fallback = cleanSummaryText(excerpt.slice(0, 180));
+      if (fallback) {
+        const list = this.flowSummariesBySession.get(sid) ?? [];
+        list.push(fallback);
+        this.flowSummariesBySession.set(sid, list.slice(-10));
+      }
+    }
+  }
+
+  /** 电脑专注模式下保留的能力白名单：收敛无关手机工具 Schema，显著提升电脑任务准确率与缓存命中率 */
+  private static readonly COMPUTER_FOCUS_CAPS = new Set([
+    'computer',
+    'interactive',
+    'web',
+    'temp_files',
+    'media',
+    'vision',
+    'time',
+    'clipboard',
+  ]);
+
+  private activeTools(vision: boolean, toolsAllowed: boolean, workMode: 'general' | 'computer' = 'general'): ToolDef[] {
     const { caps, capStatus, settings } = this.state;
     if (settings.promptMode === 'bare' || !toolsAllowed) return [];
+    const compCaps = capStatus.computer?.info?.caps;
     return caps
-      .filter((c) => capEnabled(settings, c.id) && capStatus[c.id]?.available !== false)
+      .filter((c) => {
+        if (!capEnabled(settings, c.id) || capStatus[c.id]?.available === false) return false;
+        if (workMode === 'computer' && !AppController.COMPUTER_FOCUS_CAPS.has(c.id)) return false;
+        return true;
+      })
       .flatMap((c) => c.tools)
-      .filter((t) => vision || t.name !== 'computer_screenshot');
+      .filter((t) => isComputerToolSupported(t.name, compCaps, vision));
+  }
+
+  private async fetchComputerDocs(cwd?: string): Promise<ComputerProjectDoc[]> {
+    if (!this.computer?.context || !this.state.capStatus.computer?.available) return [];
+    const key = cwd || '__default__';
+    const hit = this.computerDocsCache.get(key);
+    if (hit && Date.now() - hit.at < 60_000) return hit.docs;
+    try {
+      const ctx = await this.computer.context(cwd);
+      const docs = Array.isArray(ctx?.docs) ? ctx.docs : [];
+      this.computerDocsCache.set(key, { at: Date.now(), docs });
+      return docs;
+    } catch {
+      return [];
+    }
+  }
+
+  private isSessionCmdPrefixAllowed(sid: string, cmd: string): boolean {
+    const set = this.sessionCmdPrefixAllow.get(sid);
+    if (!set?.size) return false;
+    const prefix = extractCommandPrefix(cmd);
+    return !!prefix && set.has(prefix);
   }
 
   private setSessionTurn(sid: string, updater: (prev: TurnState | undefined) => TurnState | null): void {
@@ -2423,6 +3157,12 @@ export class AppController {
     if (!this.bridge || !this.repo) return;
     const bridge = this.bridge;
     const sid = doc.id;
+    // 新一轮对话开始时取消上一轮挂起的防抖反思，避免连续追问时反复打扰
+    const pendingReflect = this.reflectTimers.get(sid);
+    if (pendingReflect !== undefined) {
+      clearTimeout(pendingReflect);
+      this.reflectTimers.delete(sid);
+    }
     const ac = new AbortController();
     this.aborts.set(sid, ac);
     this.pendingBuffers.set(sid, { text: '', reasoning: '' });
@@ -2508,13 +3248,30 @@ export class AppController {
     const { settings, device, capStatus, memory } = this.state;
     const vision = !!model.capabilities.vision;
     const toolsAllowed = model.capabilities.tools !== false;
-    const toolsList = this.activeTools(vision, toolsAllowed);
+    const workMode: 'general' | 'computer' =
+      doc.workMode === 'computer' || (sid === this.state.sessionId && this.state.activeWorkMode === 'computer')
+        ? 'computer'
+        : 'general';
+    const activeWorkspace = doc.computerWorkspace || (sid === this.state.sessionId ? this.state.activeComputerWorkspace : '') || settings.computer.defaultWorkspace;
+    const toolsList = this.activeTools(vision, toolsAllowed, workMode);
     const toolSpecs = toolsList.map(toToolSpec);
-    const novelSceneHint = settings.novel.enabled && settings.novel.sceneTag
-      ? '【场景配图】你在写小说流，每当切换到新场景时另起一行输出 [[场景图:简短画面描述]]，然后继续写故事不要停。'
+    const activeWsPath = activeWorkspace ? settings.computer.workspaces[activeWorkspace] : undefined;
+    const computerDocs = capStatus.computer?.available ? await this.fetchComputerDocs(activeWsPath) : [];
+    const activeFlowForSid = this.state.novelBySession[sid];
+    const flowArmedOnSid = !!(activeFlowForSid?.running && !activeFlowForSid.interjectPaused)
+      || (settings.novel.enabled && sid === this.state.sessionId);
+    const novelSceneHint = flowArmedOnSid && workMode !== 'computer'
+      ? buildAutoFlowExtraSystem(
+          {
+            presetId: activeFlowForSid?.presetId ?? settings.novel.presetId,
+            systemPrompt: settings.novel.systemPrompt,
+            sceneTag: settings.novel.sceneTag,
+          },
+          this.flowSummariesBySession.get(sid) ?? [],
+        )
       : '';
     let studyHint = '';
-    const studyActive = !!doc.studyMode || (sid === this.state.sessionId && this.state.studyActive);
+    const studyActive = workMode !== 'computer' && (!!doc.studyMode || (sid === this.state.sessionId && this.state.studyActive));
     if (studyActive && capEnabled(settings, 'study')) {
       const [st, customTemplates] = await Promise.all([
         sid === this.state.sessionId && this.state.studyState?.sessionId === sid
@@ -2525,7 +3282,7 @@ export class AppController {
       studyHint = buildStudySystemPrompt(st, settings.study, settings.promptMode, customTemplates);
     }
     const petHint =
-      this.state.petBundle?.prefs.enabled && capEnabled(settings, 'pet')
+      workMode !== 'computer' && this.state.petBundle?.prefs.enabled && capEnabled(settings, 'pet')
         ? buildPetSystemPrompt(this.state.petBundle, this.petRecentActions)
         : '';
     const inlineFollowup = shouldUseInlineFollowup({
@@ -2540,13 +3297,38 @@ export class AppController {
         })
       : '';
     const extraSystem = [novelSceneHint, studyHint, petHint, followupHint].filter(Boolean).join('\n\n') || undefined;
+    const visibleCaps = this.state.caps
+      .filter((c) => {
+        if (!capEnabled(settings, c.id) || capStatus[c.id]?.available === false) return false;
+        if (workMode === 'computer' && !AppController.COMPUTER_FOCUS_CAPS.has(c.id)) return false;
+        return true;
+      })
+      .map((c) => c.title);
+    const lastUserForHint = [...doc.messages].reverse().find((m) => m.role === 'user');
+    const promptHintText = lastUserForHint ? contentToPlainText(lastUserForHint.content).slice(0, 1200) : '';
+    const turnMemScope = this.activeMemoryScope();
+    const assembledMem = assembleMemory(this.state.memorySnapshot.items, this.state.memorySnapshot.metas, {
+      scope: turnMemScope,
+      inheritGlobalRules: turnMemScope !== GLOBAL_MEMORY_SCOPE,
+      promptHint: promptHintText,
+      mode: settings.promptMode,
+      maxChars: settings.promptMode === 'compact' ? settings.runtime.compactMemoryChars : undefined,
+      config: settings.memory,
+    });
+    if (assembledMem.recalledIds.length > 0) {
+      void this.memoryStore.touchHits(assembledMem.recalledIds, settings.memory.episodeTtlDays).catch(() => undefined);
+    }
     const system = buildSystemPrompt(settings, {
       now: new Date(),
       device,
-      caps: this.state.caps.filter((c) => capEnabled(settings, c.id) && capStatus[c.id]?.available !== false).map((c) => c.title),
+      caps: visibleCaps,
       computer: capStatus.computer?.info ?? null,
       memory,
+      memoryStatic: assembledMem.staticText,
       extraSystem,
+      workMode,
+      activeWorkspace: activeWorkspace || undefined,
+      computerDocs,
     });
 
     // 以模型真实 maxInputTokens 为主预算（不再用 80000 字符硬卡大模型），仅 bare/compact 模式按小模型上限裁剪
@@ -2556,6 +3338,12 @@ export class AppController {
       : settings.promptMode === 'compact'
         ? Math.min(modelCharBudget, settings.runtime.compactContextChars)
         : modelCharBudget;
+
+    // 动静分离 + 消除连续 user 消息：把精确到分钟的时间注和本轮动态记忆合并进最后一条 user 前缀，零击穿 system Prompt Cache
+    const turnPrefixParts: string[] = [];
+    if (settings.promptMode === 'full') turnPrefixParts.push(buildTurnTimeNote(new Date()));
+    if (assembledMem.dynamicText) turnPrefixParts.push(assembledMem.dynamicText);
+    const turnPrefix = turnPrefixParts.join('\n\n') || undefined;
 
     const messages = buildContext(doc.messages, {
       system,
@@ -2568,13 +3356,18 @@ export class AppController {
       steppedTrimTargetRatio: settings.runtime.steppedTrimTargetRatio,
       compactSummary: doc.compact?.summary,
       coveredUntilMsgId: doc.compact?.coveredUntilMsgId,
+      turnPrefix,
     });
     const wireEst = estimateWirePayload(messages, toolSpecs, doc.tokPerChar ?? 0.45);
     const cfg = toModelConfig(provider, model, effort);
     const live = (): boolean => this.aborts.get(sid) === ac;
 
     let result: LoopResult;
-    const approvalPolicy = makeApprovalPolicy(() => this.state.settings, () => this.approvalsSuppressed || settings.longRun);
+    const approvalPolicy = makeApprovalPolicy(
+      () => this.state.settings,
+      () => this.approvalsSuppressedSessions.has(sid) || settings.longRun,
+      { isCmdPrefixAllowed: (cmd) => this.isSessionCmdPrefixAllowed(sid, cmd) },
+    );
     const reqTimeoutMs = settings.requestTimeoutSec > 0 ? settings.requestTimeoutSec * 1000 : 0;
     let lastRealPromptTokens = 0;
     if (this.overlayChatSessionId === '__pending__') this.overlayChatSessionId = sid;
@@ -2641,11 +3434,83 @@ export class AppController {
     }
 
     try {
-      const baseMaxSteps = settings.longRun ? Math.max(settings.runtime.longRunMinSteps, settings.maxSteps) : settings.maxSteps;
+      const hasComputerTools = toolsList.some((t) => t.capability === 'computer');
+      const adaptiveFloor = (workMode === 'computer' || hasComputerTools) && settings.maxSteps === 12 ? 30 : settings.maxSteps;
+      const baseMaxSteps = settings.longRun ? Math.max(settings.runtime.longRunMinSteps, adaptiveFloor) : adaptiveFloor;
       const effectiveMaxSteps =
         typeof maxStepsOverride === 'number' && Number.isFinite(maxStepsOverride) && maxStepsOverride > 0
           ? Math.max(baseMaxSteps, Math.min(60, Math.round(maxStepsOverride)))
           : baseMaxSteps;
+      let inLoopCompactExhausted = false;
+      const compactHistory = async (hist: typeof messages, lastPromptTok: number): Promise<boolean> => {
+        if (!policy.autoCompact || inLoopCompactExhausted) return false;
+        const estTok = lastPromptTok > 0
+          ? Math.max(lastPromptTok, estimateWirePayload(hist, toolSpecs, doc.tokPerChar ?? 0.45).tokens)
+          : estimateWirePayload(hist, toolSpecs, doc.tokPerChar ?? 0.45).tokens;
+        if (estTok < Math.floor(windowTokens * policy.threshold)) return false;
+        const summaryCfg = toModelConfig(provider, model, model.capabilities.thinking ? 'off' : null);
+        const runner = chatFor(provider, model);
+        const out = await compactWireMessages(
+          hist,
+          windowTokens,
+          policy.keepRecent,
+          async ({ system: cSys, user: cUser, maxTokens: cMax }) => {
+            const t0 = Date.now();
+            const r = await runner(
+              { ...summaryCfg, maxTokens: Math.max(cMax, model.capabilities.thinking ? 4096 : 2048) },
+              (req) => bridge.relay(req),
+              [
+                { role: 'system', content: cSys },
+                { role: 'user', content: cUser },
+              ],
+              { signal: ac.signal, timeoutMs: reqTimeoutMs },
+            );
+            if (r.usage && ((r.usage.promptTokens ?? 0) > 0 || (r.usage.completionTokens ?? 0) > 0)) {
+              void this.recordBgTokenUsage(r.usage, model.id, Date.now() - t0);
+            }
+            return { text: r.text, truncated: r.finishReason === 'length' || r.finishReason === 'max_tokens' };
+          },
+          doc.tokPerChar ?? 0.45,
+        );
+        // mid-loop 压缩落盘：避免下一轮丢弃本次摘要重复烧 token
+        if (out.ok && out.summary && this.repo) {
+          try {
+            const curDoc = await this.repo.get(sid);
+            if (curDoc) {
+              const prevStart = curDoc.compact?.coveredUntilMsgId
+                ? Math.max(0, curDoc.messages.findIndex((m) => m.id === curDoc.compact!.coveredUntilMsgId) + 1)
+                : 0;
+              const prevSlice = curDoc.messages.slice(prevStart);
+              const cut = selectMsgCompactCut(prevSlice, policy.keepRecent);
+              const coveredId = cut?.coveredUntilMsgId ?? curDoc.compact?.coveredUntilMsgId ?? prevSlice[0]?.id ?? '';
+              if (coveredId) {
+                const rec: CompactRecord = {
+                  at: Date.now(),
+                  removedMessages: out.removedMessages ?? 0,
+                  tokensBefore: out.tokensBefore ?? estTok,
+                  tokensAfter: out.tokensAfter ?? 0,
+                  summary: out.summary,
+                };
+                curDoc.compact = {
+                  summary: out.summary,
+                  coveredUntilMsgId: coveredId,
+                  records: [...(curDoc.compact?.records ?? []), rec].slice(-8),
+                  exhausted: false,
+                  roundsSinceCompact: 0,
+                };
+                await this.repo.put(curDoc);
+                this.refreshSessionInsight(curDoc);
+              }
+            }
+          } catch {
+            /* 落盘失败不影响当前轮继续 */
+          }
+        }
+        if (!out.ok || (out.tokensAfter ?? estTok) >= Math.floor(windowTokens * policy.threshold)) {
+          inLoopCompactExhausted = true;
+        }
+        return out.ok;
+      };
       result = await runAgentLoop({
         messages,
         tools: toolsList,
@@ -2655,6 +3520,7 @@ export class AppController {
           maxResultChars: settings.runtime.maxResultChars,
           toolTimeoutMs: reqTimeoutMs,
           summarizeOnMaxSteps: true,
+          compactHistory,
           needsApproval: approvalPolicy,
         },
         hooks: {
@@ -2859,46 +3725,47 @@ export class AppController {
           approve: (trace, tool) =>
             new Promise<boolean>((resolve) => {
               flush();
-              this.approvalResolves.set(sid, resolve);
               const summary = tool.summary?.(trace.args) ?? '';
-              this.setSessionTurn(sid, (x) =>
-                x
-                  ? {
-                      ...x,
-                      approval: {
-                        callId: trace.id,
-                        name: tool.name,
-                        label: tool.label,
-                        summary,
-                        args: trace.args,
-                        risk: tool.risk,
-                      },
-                    }
-                  : null,
-              );
-              const inBg = typeof document !== 'undefined' && document.hidden === true;
-              if (
-                this.activeCrossAppSessionId === sid ||
-                this.overlayChatSessionId === sid ||
-                tool.name === 'phone_automate' ||
-                inBg
-              ) {
-                const prev = this.state.crossAppTask;
-                this.activeCrossAppSessionId = sid;
-                this.syncCrossAppOverlay({
-                  sessionId: sid,
-                  mode: 'approval',
-                  step: prev?.step ?? 1,
-                  title: tool.label,
-                  detail: summary || `需要确认：${tool.label}`,
-                  appName: prev?.appName ?? '',
-                  logs: prev?.logs ?? [],
-                  userText: prev?.userText ?? curUserText,
-                  replyText: prev?.replyText ?? '',
-                  approval: { label: tool.label, summary: summary || tool.label },
-                  interactive: null,
-                });
-                void this.bridge?.native('vibrate', { pattern: [0, 80, 60, 100] }).catch(() => {});
+              const approvalItem: NonNullable<TurnState['approval']> = {
+                callId: trace.id,
+                name: tool.name,
+                label: tool.label,
+                summary,
+                args: trace.args,
+                risk: tool.risk,
+              };
+              const mirrorOverlay = () => {
+                const inBg = typeof document !== 'undefined' && document.hidden === true;
+                if (
+                  this.activeCrossAppSessionId === sid ||
+                  this.overlayChatSessionId === sid ||
+                  tool.name === 'phone_automate' ||
+                  inBg
+                ) {
+                  const prev = this.state.crossAppTask;
+                  this.activeCrossAppSessionId = sid;
+                  this.syncCrossAppOverlay({
+                    sessionId: sid,
+                    mode: 'approval',
+                    step: prev?.step ?? 1,
+                    title: tool.label,
+                    detail: summary || `需要确认：${tool.label}`,
+                    appName: prev?.appName ?? '',
+                    logs: prev?.logs ?? [],
+                    userText: prev?.userText ?? curUserText,
+                    replyText: prev?.replyText ?? '',
+                    approval: { label: tool.label, summary: summary || tool.label },
+                    interactive: null,
+                  });
+                  void this.bridge?.native('vibrate', { pattern: [0, 80, 60, 100] }).catch(() => {});
+                }
+              };
+              const q = this.approvalQueues.get(sid) ?? [];
+              q.push({ resolve, approval: approvalItem, mirrorOverlay });
+              this.approvalQueues.set(sid, q);
+              if (q.length === 1) {
+                this.setSessionTurn(sid, (x) => (x ? { ...x, approval: approvalItem } : null));
+                mirrorOverlay();
               }
             }),
         },
@@ -3000,7 +3867,11 @@ export class AppController {
       this.toast(`这条回复没能保存：${this.errorText(e)}`, 'error');
     } finally {
       if (this.aborts.get(sid) === ac) this.aborts.delete(sid);
-      this.approvalResolves.delete(sid);
+      const staleQ = this.approvalQueues.get(sid);
+      if (staleQ) {
+        for (const item of staleQ) item.resolve(false);
+        this.approvalQueues.delete(sid);
+      }
       if (this.activeCrossAppSessionId === sid || this.overlayChatSessionId === sid || this.state.crossAppTask?.sessionId === sid) {
         const finalMode = result.stopped === 'done' || result.stopped === 'max_steps' ? 'done' : 'error';
         const prev = this.state.crossAppTask;
@@ -3052,6 +3923,33 @@ export class AppController {
       }
     }
 
+    // 0. 对话正常完成后防抖 1.5s 触发静默记忆反思（max_steps 未收尾或有排队追问时不打扰）
+    const hasQueuedAfter = (this.state.queuedBySession[sid] ?? []).length > 0;
+    if (
+      result.stopped === 'done' &&
+      !hasQueuedAfter &&
+      this.state.settings.memory.enabled &&
+      this.state.settings.memory.reflectOn &&
+      this.memoryDreamer &&
+      promptHintText.length >= 8 &&
+      result.text.trim().length >= 4
+    ) {
+      const oldTimer = this.reflectTimers.get(sid);
+      if (oldTimer !== undefined) clearTimeout(oldTimer);
+      const replyCopy = result.text.trim();
+      const timer = setTimeout(() => {
+        this.reflectTimers.delete(sid);
+        if (this.aborts.has(sid)) return;
+        void this.memoryDreamer?.reflect({
+          userText: promptHintText,
+          assistantText: replyCopy,
+          scope: turnMemScope,
+          sessionId: sid,
+        });
+      }, 1500);
+      this.reflectTimers.set(sid, timer);
+    }
+
     // 1. 优先消化本会话的待发队列
     const sessionQueue = this.state.queuedBySession[sid] ?? [];
     if (result.stopped !== 'cancelled' && sessionQueue.length > 0) {
@@ -3073,39 +3971,120 @@ export class AppController {
       }
     }
 
-    // 2. 无限小说流自动续写 + 本地画廊直连生图（纯本地，无外部后端依赖）
+    // 2. 通用无限模式（Auto-Flow：面试题/小说/播客/外语 + 语音水位线/定时/手动 + 首句 TTS 预热 + 周期防重题摘要）
     const nv = this.state.settings.novel;
-    if (nv.enabled && result.stopped === 'done' && result.text.trim()) {
-      for (const sc of extractNovelScenes(result.text, 3)) {
-        this.galleryEnqueueScene(sc);
-      }
-      const curNs = this.state.novelBySession[sid] ?? IDLE_NOVEL;
-      const started = curNs.running;
-      const done = started ? curNs.done + 1 : 1;
-      const initLeft = nv.maxRounds > 0 ? nv.maxRounds : Infinity;
-      const left = started ? (curNs.left === Infinity ? Infinity : curNs.left - 1) : initLeft === Infinity ? Infinity : initLeft - 1;
-      if (left > 0) {
-        const nextNs: NovelRunState = { running: true, done, left };
-        this.store.set((s) => ({
-          novelBySession: { ...s.novelBySession, [sid]: nextNs },
-          ...(s.sessionId === sid ? { novelState: nextNs } : {}),
-        }));
-        const pool = nv.cues.length ? nv.cues : ['继续'];
-        const cue = pool[Math.floor(Math.random() * pool.length)];
-        this.novelTimers.set(
-          sid,
-          window.setTimeout(() => {
-            this.novelTimers.delete(sid);
-            const activeNs = this.state.novelBySession[sid];
-            if (!activeNs?.running || this.state.turns[sid]) return;
-            void this.send(cue, { sessionId: sid });
-          }, nv.delayMs || 1200),
-        );
-      } else {
+    const curFlow = this.state.novelBySession[sid];
+    const shouldRunFlow = !!(curFlow?.running || (nv.enabled && sid === this.state.sessionId));
+    if (shouldRunFlow && !curFlow?.interjectPaused) {
+      if (result.stopped === 'done' && result.text.trim()) {
+        const presetId = curFlow?.presetId ?? nv.presetId;
+        const preset = getAutoFlowPreset(presetId);
+        const triggerMode = curFlow?.triggerMode ?? nv.triggerMode;
+        if (presetId === 'novel' && nv.sceneTag) {
+          for (const sc of extractNovelScenes(result.text, 3)) {
+            this.galleryEnqueueScene(sc);
+          }
+        }
+        // 新回复完成即异步预热前 2 句外部 TTS 进本地缓存
+        if (nv.prewarmTts) {
+          void this.voicePlayer.prewarmText(result.text, 2).catch(() => undefined);
+        }
+        const started = !!curFlow?.running;
+        const done = started ? curFlow.done + 1 : 1;
+        const initLeft = nv.maxRounds > 0 ? nv.maxRounds : Infinity;
+        const left = started ? (curFlow.left === Infinity ? Infinity : curFlow.left - 1) : initLeft === Infinity ? Infinity : initLeft - 1;
+        // 周期防重题/防失忆摘要
+        if (nv.summaryEnabled && done % Math.max(2, nv.summaryEvery || preset.summaryEvery) === 0) {
+          void this.generateAutoFlowSummary(sid, result.text, presetId);
+        }
+        if (left > 0) {
+          const nextPhase: AutoFlowPhase = curFlow?.paused
+            ? 'paused'
+            : triggerMode === 'watermark'
+              ? 'waiting_watermark'
+              : triggerMode === 'manual'
+                ? 'waiting_manual'
+                : 'waiting_delay';
+          const nextNs: NovelRunState = {
+            running: true,
+            done,
+            left,
+            presetId,
+            presetName: preset.name,
+            triggerMode,
+            phase: nextPhase,
+            paused: !!curFlow?.paused,
+            interjectPaused: false,
+          };
+          this.store.set((s) => ({
+            novelBySession: { ...s.novelBySession, [sid]: nextNs },
+            ...(s.sessionId === sid ? { novelState: nextNs } : {}),
+          }));
+          this.setKeepAliveReason('autoFlow', true, {
+            title: `无限模式 · ${preset.name}`,
+            text: `已完成 ${done} 轮 · ${triggerMode === 'watermark' ? '等待语音水位' : triggerMode === 'manual' ? '等待步进' : '即将继续'}`,
+            state: nextNs.paused ? 'paused' : 'running',
+            mode: 'media',
+          });
+          if (!nextNs.paused) {
+            if (triggerMode === 'timer') {
+              const cues = nv.cues.length ? nv.cues : preset.cues;
+              const cue = pickFlowCue(cues, done + 1);
+              this.novelTimers.set(
+                sid,
+                window.setTimeout(() => {
+                  this.novelTimers.delete(sid);
+                  const activeNs = this.state.novelBySession[sid];
+                  if (!activeNs?.running || activeNs.paused || activeNs.interjectPaused || this.state.turns[sid]) return;
+                  void this.send(cue, { sessionId: sid });
+                }, nv.delayMs || 1200),
+              );
+            } else if (triggerMode === 'watermark') {
+              const lastWm = this.lastWatermarkReport.get(sid);
+              if (
+                lastWm &&
+                shouldTriggerFlowByWatermark(lastWm, {
+                  triggerMode,
+                  phase: 'waiting_watermark',
+                  watermarkMessages: nv.watermarkMessages,
+                  watermarkSentences: nv.watermarkSentences,
+                })
+              ) {
+                this.stepAutoFlow(sid);
+              }
+            }
+          }
+        } else {
+          this.stopNovel(sid);
+          if (typeof document !== 'undefined' && document.hidden) {
+            void this.bridge?.native('notify', { title: `无限模式已完成（${done} 轮）`, text: preset.name }).catch(() => undefined);
+          }
+        }
+      } else if (result.stopped === 'cancelled') {
         this.stopNovel(sid);
+      } else if (result.stopped === 'error' && curFlow?.running) {
+        // 修复原出错残留僵尸运行条：出错时自动暂停并记录错误原因
+        const pausedNs: NovelRunState = {
+          ...curFlow,
+          paused: true,
+          phase: 'paused',
+          lastError: result.error || '本轮生成失败',
+        };
+        this.store.set((s) => ({
+          novelBySession: { ...s.novelBySession, [sid]: pausedNs },
+          ...(s.sessionId === sid ? { novelState: pausedNs } : {}),
+        }));
+        this.setKeepAliveReason('autoFlow', false);
       }
-    } else if (result.stopped === 'cancelled') {
-      this.stopNovel(sid);
+    }
+
+    // 2.5 同步新消息到连续语音播放器（waiting_next 无缝衔接 / 开启新回复自动朗读时起播）
+    if (result.stopped === 'done' && result.text.trim()) {
+      this.voicePlayer.onSessionMessagesUpdated(sid);
+      if (this.state.settings.tts.autoPlayNewTurns && sid === this.state.sessionId && !this.voicePlayer.isActive()) {
+        const lastMsg = [...this.state.messages].reverse().find((m) => m.role === 'assistant');
+        if (lastMsg) void this.playVoiceFromMessage(sid, lastMsg.id);
+      }
     }
 
     // 3. 回复后继续对话建议（仅前台正常回复完成且无自动续写/排队/演播台/跨应用时异步生成）
@@ -3198,6 +4177,7 @@ export class AppController {
     const prompt = buildFollowupPrompt({
       messages,
       memory: this.state.memory,
+      personaSummary: this.assembleMemoryTextFor('followup'),
       template: this.state.settings.followup.template,
       recentSuggestions: this.recentFollowups,
     });
@@ -3215,12 +4195,16 @@ export class AppController {
     };
 
     try {
+      const fuStart = Date.now();
       const r = await chatFor(resolved.provider, resolved.model)(
         { ...baseCfg, maxTokens: FOLLOWUP_MAX_TOKENS },
         (req) => this.bridge!.relay(req),
         [{ role: 'user', content: prompt }],
         { signal: ac.signal, timeoutMs: FOLLOWUP_TIMEOUT_MS },
       );
+      if (r.usage && ((r.usage.promptTokens ?? 0) > 0 || (r.usage.completionTokens ?? 0) > 0)) {
+        void this.recordBgTokenUsage(r.usage, resolved.model.id, Date.now() - fuStart);
+      }
       if (this.followupAborts.get(sid) !== ac || ac.signal.aborted) return;
       if (!this.state.settings.followup.enabled || this.state.turns[sid]) {
         dropIfCurrent();
@@ -3268,35 +4252,74 @@ export class AppController {
   stop(sessionId?: string | null): void {
     const sid = sessionId ?? this.state.sessionId;
     if (sid) {
-      this.approvalResolves.get(sid)?.(false);
-      this.approvalResolves.delete(sid);
+      const q = this.approvalQueues.get(sid);
+      if (q) {
+        for (const item of q) item.resolve(false);
+        this.approvalQueues.delete(sid);
+      }
       if (this.activeCrossAppSessionId === sid) this.releaseCrossAppWaiters(false);
       this.aborts.get(sid)?.abort();
     } else {
-      for (const resolve of this.approvalResolves.values()) resolve(false);
-      this.approvalResolves.clear();
+      for (const q of this.approvalQueues.values()) {
+        for (const item of q) item.resolve(false);
+      }
+      this.approvalQueues.clear();
       this.releaseCrossAppWaiters(false);
       for (const ac of this.aborts.values()) ac.abort();
     }
   }
 
-  respondApproval(allow: boolean, skipRest = false, sessionId?: string | null): void {
+  respondApproval(
+    allow: boolean,
+    skipRest = false,
+    sessionId?: string | null,
+    opts?: { allowCmdPrefix?: string },
+  ): void {
     const sid = sessionId ?? this.state.sessionId;
     if (!sid) return;
-    const resolve = this.approvalResolves.get(sid);
-    this.approvalResolves.delete(sid);
-    if (allow && skipRest) this.approvalsSuppressed = true;
-    this.setSessionTurn(sid, (x) => (x ? { ...x, approval: null } : null));
-    if (this.activeCrossAppSessionId === sid && this.state.crossAppTask?.mode === 'approval') {
-      const prev = this.state.crossAppTask;
-      this.syncCrossAppOverlay({
-        ...prev,
-        mode: this.crossAppPaused ? 'paused' : 'running',
-        detail: allow ? '已确认，继续执行…' : '已拒绝该操作',
-        approval: null,
-      });
+    const q = this.approvalQueues.get(sid);
+    const cur = q?.shift();
+    if (allow && skipRest) {
+      this.approvalsSuppressedSessions.add(sid);
     }
-    resolve?.(allow);
+    if (allow && opts?.allowCmdPrefix) {
+      const pfx = opts.allowCmdPrefix.trim();
+      if (pfx) {
+        const set = this.sessionCmdPrefixAllow.get(sid) ?? new Set<string>();
+        set.add(pfx);
+        this.sessionCmdPrefixAllow.set(sid, set);
+      }
+    }
+    // 若用户选择了“本会话免审”或刚放行了同类命令前缀，自动消化队列中后续已满足条件的待审项
+    while (q && q.length > 0) {
+      const head = q[0];
+      const autoOk =
+        (allow && skipRest) ||
+        (allow &&
+          opts?.allowCmdPrefix &&
+          head.approval.name === 'computer_exec' &&
+          this.isSessionCmdPrefixAllowed(sid, String(head.approval.args.cmd ?? '')));
+      if (!autoOk) break;
+      q.shift()?.resolve(true);
+    }
+    if (q && q.length > 0) {
+      const next = q[0];
+      this.setSessionTurn(sid, (x) => (x ? { ...x, approval: next.approval } : null));
+      next.mirrorOverlay();
+    } else {
+      this.approvalQueues.delete(sid);
+      this.setSessionTurn(sid, (x) => (x ? { ...x, approval: null } : null));
+      if (this.activeCrossAppSessionId === sid && this.state.crossAppTask?.mode === 'approval') {
+        const prev = this.state.crossAppTask;
+        this.syncCrossAppOverlay({
+          ...prev,
+          mode: this.crossAppPaused ? 'paused' : 'running',
+          detail: allow ? '已确认，继续执行…' : '已拒绝该操作',
+          approval: null,
+        });
+      }
+    }
+    cur?.resolve(allow);
   }
 
   regenerate(): void {
@@ -3373,7 +4396,11 @@ export class AppController {
     const changed = computerConnectionChanged(this.state.settings.computer, next.computer);
     const galleryTimerChanged = prev.galleryDock.run !== next.galleryDock.run || prev.galleryDock.gap !== next.galleryDock.gap;
     this.store.set({ settings: next });
-    if (prev.computer.askFirst === false && next.computer.askFirst === true) this.approvalsSuppressed = false;
+    if (prev.computer.askFirst === false && next.computer.askFirst === true) {
+      this.approvalsSuppressedSessions.clear();
+      this.chatroomApprovalsSuppressed = false;
+      this.sessionCmdPrefixAllow.clear();
+    }
     if (prev.novel.enabled && !next.novel.enabled) {
       for (const sid of Object.keys(this.state.novelBySession)) this.stopNovel(sid);
     }
@@ -3613,8 +4640,10 @@ export class AppController {
 
     const errs = validateManifest(parsed, { trustedLocalHosts: this.state.settings.trustedLocalHosts });
     if (errs.length) return { ok: false, error: errs.join('；') };
-    const man = parsed as unknown as PluginManifest;
+    const man = { source: 'ai' as const, ...(parsed as unknown as PluginManifest) };
 
+    // 覆盖已有插件前自动保留可回退版本快照
+    await this.savePluginBackup(man.id, `部署 v${man.version} 前自动备份`);
     this.pushSnapshot(`热部署插件 ${man.name} (${man.id})`);
 
     if (hasFiles && files) {
@@ -3634,6 +4663,7 @@ export class AppController {
     list.push(man);
     this.savePlugins(list);
     this.store.set({ plugins: list });
+    this.bumpPluginRevision(man.id);
     this.rebuildCaps();
     return { ok: true, manifest: man, uiUrl: man.uiPath };
   }
@@ -3663,10 +4693,26 @@ export class AppController {
 
   async pluginKvSet(pluginId: string, key: string, value: unknown): Promise<void> {
     if (this.repo?.pluginKvSet) await this.repo.pluginKvSet(pluginId, key, value);
+    if (!pluginId.startsWith('__')) {
+      panelRuntime.emit('plugin:storage-changed', {
+        pluginId,
+        key,
+        collection: key.startsWith('__col:') ? key.slice(6) : undefined,
+        op: 'set',
+      });
+    }
   }
 
   async pluginKvDel(pluginId: string, key: string): Promise<void> {
     if (this.repo?.pluginKvDel) await this.repo.pluginKvDel(pluginId, key);
+    if (!pluginId.startsWith('__')) {
+      panelRuntime.emit('plugin:storage-changed', {
+        pluginId,
+        key,
+        collection: key.startsWith('__col:') ? key.slice(6) : undefined,
+        op: 'del',
+      });
+    }
   }
 
   async pluginKvKeys(pluginId: string): Promise<string[]> {
@@ -3763,6 +4809,73 @@ export class AppController {
     void this.refreshCaps();
   }
 
+  private resolveStorageDefaults(defaults: Record<string, unknown> | undefined): Record<string, unknown> {
+    if (!defaults) return {};
+    const now = Date.now();
+    const iso = new Date(now).toISOString();
+    const date = iso.slice(0, 10);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(defaults)) {
+      if (v === '$now') out[k] = now;
+      else if (v === '$iso') out[k] = iso;
+      else if (v === '$date') out[k] = date;
+      else out[k] = v;
+    }
+    return out;
+  }
+
+  private async runPluginStorageTool(
+    pluginId: string,
+    spec: StorageToolSpec,
+    args: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (spec.collection) {
+      const col = spec.collection;
+      if (spec.op === 'list') return await this.pluginCollectionOp(pluginId, col, 'list');
+      if (spec.op === 'get') return await this.pluginCollectionOp(pluginId, col, 'get', { id: String(args.id ?? '') });
+      if (spec.op === 'query') {
+        const filter = args.filter && typeof args.filter === 'object' && !Array.isArray(args.filter)
+          ? (args.filter as Record<string, unknown>)
+          : args;
+        return await this.pluginCollectionOp(pluginId, col, 'query', { filter });
+      }
+      if (spec.op === 'insert') {
+        const rawDoc = args.doc && typeof args.doc === 'object' && !Array.isArray(args.doc)
+          ? (args.doc as Record<string, unknown>)
+          : args;
+        const doc = { ...this.resolveStorageDefaults(spec.defaults), ...rawDoc };
+        return await this.pluginCollectionOp(pluginId, col, 'insert', { doc });
+      }
+      if (spec.op === 'update') {
+        const id = String(args.id ?? '');
+        const { id: _ignored, patch: explicitPatch, ...rest } = args;
+        const patch = explicitPatch && typeof explicitPatch === 'object' && !Array.isArray(explicitPatch)
+          ? (explicitPatch as Record<string, unknown>)
+          : rest;
+        return await this.pluginCollectionOp(pluginId, col, 'update', { id, patch: { ...this.resolveStorageDefaults(spec.defaults), ...patch } });
+      }
+      if (spec.op === 'remove') {
+        return await this.pluginCollectionOp(pluginId, col, 'remove', { id: String(args.id ?? '') });
+      }
+      throw new Error(`集合不支持操作：${spec.op}`);
+    }
+    // 简单 KV 键模式
+    const key = spec.kv ? spec.kv.replace(/\{(\w+)\}/g, (_, k: string) => String(args[k] ?? '')) : String(args.key ?? '');
+    if (spec.op === 'keys') return await this.pluginKvKeys(pluginId);
+    if (!key) throw new Error('缺少 KV 键名');
+    if (spec.op === 'get') return await this.pluginKvGet(pluginId, key);
+    if (spec.op === 'set') {
+      const value = 'value' in args ? args.value : args;
+      await this.pluginKvSet(pluginId, key, value);
+      return { ok: true, key, value };
+    }
+    if (spec.op === 'del' || spec.op === 'remove') {
+      await this.pluginKvDel(pluginId, key);
+      return { ok: true, key };
+    }
+    throw new Error(`KV 不支持操作：${spec.op}`);
+  }
+
   private pluginCap(m: PluginManifest): Capability {
     return pluginToCapability(
       m,
@@ -3776,6 +4889,37 @@ export class AppController {
         requestTimeoutMs: this.state.settings.requestTimeoutSec > 0 ? this.state.settings.requestTimeoutSec * 1000 : 0,
         defaultCardHeight: this.state.settings.ui.defaultCardHeight,
         maxResultChars: this.state.settings.runtime.maxResultChars,
+        local: {
+          storageOp: (pid, spec, args) => this.runPluginStorageTool(pid, spec, args),
+          panelAct: async (pid, action, params, openMode) => {
+            const panelId = `plugin:${pid}`;
+            if (!panelRuntime.get(panelId)) {
+              if (openMode === 'sheet') {
+                this.openPanelHub(panelId);
+                const reg = await panelRuntime.waitFor(panelId, 4500);
+                if (!reg) throw new Error(`插件面板「${panelId}」未能在 4.5 秒内就绪`);
+              } else {
+                // inline 模式下若尚未挂载，则避免强弹全屏工作台打断聊天，返回就绪提示并由卡片挂载
+                return { ok: true, pendingMount: true, note: `插件面板「${m.name}」尚未挂载，已内嵌展示在对话中。` };
+              }
+            }
+            return await panelRuntime.act(panelId, action, params);
+          },
+          openPanel: (panelId, mode, initialData) => {
+            if (mode === 'dock') {
+              this.updateSettings({
+                ui: { ...this.state.settings.ui, dockPanelId: panelId },
+                galleryDock: {
+                  ...this.state.settings.galleryDock,
+                  position: this.state.settings.galleryDock.position === 'hidden' ? 'top' : this.state.settings.galleryDock.position,
+                  collapsed: false,
+                },
+              });
+            } else {
+              this.openPanelHub(panelId, initialData);
+            }
+          },
+        },
       }),
     );
   }
@@ -3836,23 +4980,279 @@ export class AppController {
   // ------------------------------------------------------------ 工作台面板中心
 
   openPanelHub(panelId?: string, props?: Record<string, unknown>): void {
+    const cleanId = panelId?.trim() || '';
     this.store.set((s) => ({
       panelHubOpen: true,
-      activePanelId: panelId || s.activePanelId || 'map',
+      panelHubView: cleanId ? 'panel' : 'home',
+      panelHubDirect: Boolean(cleanId),
+      activePanelId: cleanId || s.activePanelId || 'map',
       panelProps: props ?? null,
       drawerOpen: false,
     }));
   }
 
   closePanelHub(): void {
-    this.store.set({ panelHubOpen: false });
+    this.store.set({ panelHubOpen: false, panelHubDirect: false });
+  }
+
+  showPanelHubHome(): void {
+    this.store.set({ panelHubView: 'home', panelHubDirect: false });
   }
 
   setActivePanel(panelId: string, props?: Record<string, unknown>): void {
-    this.store.set({ activePanelId: panelId, panelProps: props ?? null });
+    this.store.set({ activePanelId: panelId, panelProps: props ?? null, panelHubView: 'panel', panelHubDirect: false });
   }
 
-  // ------------------------------------------------------------ 记住的事
+  // ------------------------------------------------------------ 结构化长期记忆引擎
+
+  private setupMemoryEngine(repo: SessionRepo): void {
+    this.memoryUnsub?.();
+    const memRepo: MemoryRepo =
+      repo.listMemories && repo.putMemory && repo.deleteMemory && repo.getMemoryMeta && repo.listMemoryMetas && repo.putMemoryMeta
+        ? {
+            listMemories: (s) => repo.listMemories!(s),
+            putMemory: (it) => repo.putMemory!(it),
+            deleteMemory: (id) => repo.deleteMemory!(id),
+            getMemoryMeta: (s) => repo.getMemoryMeta!(s),
+            listMemoryMetas: () => repo.listMemoryMetas!(),
+            putMemoryMeta: (m) => repo.putMemoryMeta!(m),
+          }
+        : new InMemoryMemoryRepo();
+
+    this.memoryStore = new MemoryStore(memRepo);
+    this.memoryUnsub = this.memoryStore.subscribe((snap) => {
+      const legacy = this.memoryStore.getLegacyStrings();
+      try {
+        this.kv.set(MEMORY_KEY, JSON.stringify(legacy));
+      } catch {
+        /* ignore */
+      }
+      this.store.set({ memorySnapshot: snap, memory: legacy });
+    });
+
+    this.memoryDreamer = new MemoryDreamer({
+      store: this.memoryStore,
+      getConfig: () => this.state.settings.memory,
+      complete: async ({ system, user, maxTokens, tag }) => {
+        if (!this.bridge) throw new Error('桥尚未就绪');
+        const resolved = this.resolveMemoryModel();
+        if (!resolved) throw new Error('未配置可用模型');
+        const baseCfg = toModelConfig(resolved.provider, resolved.model, 'off');
+        const t0 = Date.now();
+        const r = await chatFor(resolved.provider, resolved.model)(
+          { ...baseCfg, maxTokens: Math.max(maxTokens, resolved.model.capabilities.thinking ? 4096 : 2048) },
+          (req) => this.bridge!.relay(req),
+          [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+          { timeoutMs: 90_000 },
+        );
+        const dur = Math.max(1, Date.now() - t0);
+        const usage: UsageRecord | undefined =
+          r.usage && ((r.usage.promptTokens ?? 0) > 0 || (r.usage.completionTokens ?? 0) > 0)
+            ? {
+                at: Date.now(),
+                inputTokens: r.usage.totalPromptTokens ?? r.usage.promptTokens ?? 0,
+                outputTokens: r.usage.completionTokens ?? 0,
+                durationMs: dur,
+                tps: r.usage.completionTokens ? (r.usage.completionTokens / dur) * 1000 : 0,
+                cachedTokens: r.usage.cacheReadTokens || undefined,
+                cacheCreationTokens: r.usage.cacheWriteTokens,
+                model: `${resolved.model.id} (${tag})`,
+              }
+            : undefined;
+        return { text: r.text, usage };
+      },
+      onUsage: (u) => {
+        void recordTokenUsage(
+          {
+            get: (k) => this.pluginKvGet(TOKEN_LEDGER_NS, k),
+            set: (k, v) => this.pluginKvSet(TOKEN_LEDGER_NS, k, v),
+            keys: () => this.pluginKvKeys(TOKEN_LEDGER_NS),
+          },
+          u,
+        ).catch(() => undefined);
+      },
+    });
+  }
+
+  private activeMemoryScope(): string {
+    const pet = this.state.petBundle;
+    if (pet?.prefs.enabled && pet.prefs.activeCharacterId) {
+      const ch = pet.characters.find((c) => c.id === pet.prefs.activeCharacterId);
+      if (ch?.memoryScope?.trim()) return ch.memoryScope.trim();
+    }
+    return GLOBAL_MEMORY_SCOPE;
+  }
+
+  private resolveMemoryModel(): { provider: Provider; model: ModelConfig } | null {
+    const override = this.state.settings.memory.modelOverride.trim();
+    if (override) {
+      const [pid, mid] = override.split('::');
+      if (pid && mid) {
+        const res = resolveActiveModel(this.state.settings, { providerId: pid, modelId: mid });
+        if (res) return res;
+      }
+    }
+    return resolveActiveModel(this.state.settings);
+  }
+
+  private async recordBgTokenUsage(usage: Usage, modelId: string, durationMs: number): Promise<void> {
+    const inTok = usage.totalPromptTokens ?? usage.promptTokens ?? 0;
+    const outTok = usage.completionTokens ?? 0;
+    if (inTok <= 0 && outTok <= 0) return;
+    const dur = Math.max(1, durationMs);
+    await recordTokenUsage(
+      {
+        get: (k) => this.pluginKvGet(TOKEN_LEDGER_NS, k),
+        set: (k, v) => this.pluginKvSet(TOKEN_LEDGER_NS, k, v),
+        keys: () => this.pluginKvKeys(TOKEN_LEDGER_NS),
+      },
+      {
+        at: Date.now(),
+        inputTokens: inTok,
+        outputTokens: outTok,
+        durationMs: dur,
+        tps: outTok > 0 ? (outTok / dur) * 1000 : 0,
+        cachedTokens: usage.cacheReadTokens || undefined,
+        cacheCreationTokens: usage.cacheWriteTokens,
+        model: modelId,
+      },
+    ).catch(() => undefined);
+  }
+
+  assembleMemoryTextFor(consumer: MemoryConsumer, promptHint?: string, scope?: string): string {
+    const res = assembleForConsumer(consumer, this.state.memorySnapshot.items, this.state.memorySnapshot.metas, {
+      config: this.state.settings.memory,
+      scope: scope || (consumer === 'pet' ? this.activeMemoryScope() : GLOBAL_MEMORY_SCOPE),
+      promptHint,
+      mode: this.state.settings.promptMode,
+    });
+    if (res.recalledIds.length > 0) {
+      void this.memoryStore.touchHits(res.recalledIds, this.state.settings.memory.episodeTtlDays).catch(() => undefined);
+    }
+    return [res.staticText, res.dynamicText].filter(Boolean).join('\n\n');
+  }
+
+  private async searchPersonalHubHints(query: string): Promise<Array<{ kind: 'todo' | 'note'; title: string; body?: string }>> {
+    const low = query.trim().toLowerCase();
+    if (!low) return [];
+    const out: Array<{ kind: 'todo' | 'note'; title: string; body?: string }> = [];
+    const [todosRaw, notesRaw] = await Promise.all([
+      this.pluginKvGet('personal-hub', 'todos').catch(() => undefined),
+      this.pluginKvGet('personal-hub', 'notes').catch(() => undefined),
+    ]);
+    if (Array.isArray(todosRaw)) {
+      for (const t of todosRaw as Array<{ title?: string; text?: string; done?: boolean }>) {
+        if (!t || t.done) continue;
+        const title = String(t.title ?? t.text ?? '').trim();
+        if (title && title.toLowerCase().includes(low)) out.push({ kind: 'todo', title });
+      }
+    }
+    if (Array.isArray(notesRaw)) {
+      for (const n of notesRaw as Array<{ title?: string; content?: string; body?: string }>) {
+        if (!n) continue;
+        const title = String(n.title ?? '').trim();
+        const body = String(n.content ?? n.body ?? '').trim();
+        if (`${title} ${body}`.toLowerCase().includes(low)) {
+          out.push({ kind: 'note', title: title || body.slice(0, 24), body });
+        }
+      }
+    }
+    return out.slice(0, 6);
+  }
+
+  previewMemoryInjection(promptHint: string, scope = GLOBAL_MEMORY_SCOPE): AssembledMemory {
+    return assembleMemory(this.state.memorySnapshot.items, this.state.memorySnapshot.metas, {
+      scope,
+      inheritGlobalRules: scope !== GLOBAL_MEMORY_SCOPE,
+      promptHint,
+      mode: this.state.settings.promptMode,
+      maxChars: this.state.settings.promptMode === 'compact' ? this.state.settings.runtime.compactMemoryChars : undefined,
+      config: this.state.settings.memory,
+    });
+  }
+
+  async addMemoryItem(input: SaveMemoryInput): Promise<SaveMemoryResult> {
+    const res = await this.memoryStore.saveItem({
+      ttlDays: this.state.settings.memory.episodeTtlDays,
+      ...input,
+    });
+    if (res.ok && res.item) {
+      void this.memoryDreamer?.maybeCompile(res.item.scope, false);
+    }
+    return res;
+  }
+
+  async updateMemoryItem(
+    id: string,
+    patch: Partial<Pick<MemoryItem, 'text' | 'kind' | 'pinned' | 'status' | 'reason' | 'expiresAt'>>,
+  ): Promise<MemoryItem | null> {
+    return this.memoryStore.updateItem(id, patch);
+  }
+
+  async forgetMemoryItem(id: string, hardDelete = true): Promise<boolean> {
+    return this.memoryStore.forgetItem(id, hardDelete);
+  }
+
+  async restoreMemoryItem(id: string): Promise<MemoryItem | null> {
+    return this.memoryStore.restoreItem(id);
+  }
+
+  async approveMemoryItem(id: string): Promise<MemoryItem | null> {
+    const it = await this.memoryStore.approvePending(id);
+    if (it) void this.memoryDreamer?.maybeCompile(it.scope, false);
+    return it;
+  }
+
+  async rejectMemoryItem(id: string): Promise<boolean> {
+    return this.memoryStore.rejectPending(id);
+  }
+
+  async resolveMemoryConflict(scope: string, conflictId: string, decision: 'keepA' | 'keepB' | 'dismiss'): Promise<boolean> {
+    const ok = await this.memoryStore.resolveConflict(scope, conflictId, decision);
+    if (ok && decision !== 'dismiss') void this.memoryDreamer?.maybeCompile(scope, false);
+    return ok;
+  }
+
+  async undoMemoryHistory(scope: string, historyId: string): Promise<boolean> {
+    const ok = await this.memoryStore.undoHistoryEntry(scope, historyId);
+    if (ok) this.toast('已撤销该次记忆变更', 'info');
+    return ok;
+  }
+
+  async compileMemoryNow(scope = GLOBAL_MEMORY_SCOPE): Promise<{ ok: boolean; detail: string }> {
+    if (!this.memoryDreamer) return { ok: false, detail: '记忆引擎未就绪' };
+    const out = await this.memoryDreamer.maybeCompile(scope, true);
+    if (out.error) {
+      this.toast(`汇编失败：${out.error}`, 'error');
+      return { ok: false, detail: out.error };
+    }
+    if (!out.ran) {
+      const msg = out.skippedReason === 'empty' ? '当前作用域暂无可汇编记忆' : `未执行：${out.skippedReason || '未知原因'}`;
+      this.toast(msg, 'info');
+      return { ok: false, detail: msg };
+    }
+    this.toast(`画像总览已更新（${out.chars ?? 0} 字）`, 'info');
+    return { ok: true, detail: `已更新 ${out.chars ?? 0} 字` };
+  }
+
+  async saveManualMemorySummary(scope: string, summary: string): Promise<void> {
+    const meta = this.memoryStore.getMeta(scope);
+    await this.memoryStore.saveSummary(scope, summary, meta.summaryBasedOn || Date.now());
+    this.toast('已保存画像总览', 'info');
+  }
+
+  async clearMemoryScope(scope?: string): Promise<number> {
+    const n = await this.memoryStore.clearScope(scope);
+    this.toast(`已清空 ${n} 条记忆`, 'info');
+    return n;
+  }
+
+  listMemoryScopes(): string[] {
+    return this.memoryStore.listScopes();
+  }
 
   loadMemory(): string[] {
     try {
@@ -3863,9 +5263,28 @@ export class AppController {
     }
   }
 
+  /** 兼容旧版 string[] 全量覆盖写入，同步落入结构化 MemoryStore */
   saveMemory(items: string[]): void {
-    this.kv.set(MEMORY_KEY, JSON.stringify(items));
-    this.store.set({ memory: items });
+    const clean = items.map((x) => x.trim()).filter(Boolean);
+    this.kv.set(MEMORY_KEY, JSON.stringify(clean));
+    this.store.set({ memory: clean });
+    void (async () => {
+      const snap = this.memoryStore.getSnapshot();
+      const wanted = new Set(clean);
+      for (const cur of snap.items) {
+        if (cur.scope === GLOBAL_MEMORY_SCOPE && cur.status === 'active' && cur.kind !== 'secret' && !wanted.has(cur.text)) {
+          await this.memoryStore.forgetItem(cur.id, true);
+        }
+      }
+      for (const t of clean) {
+        const exists = this.memoryStore.getSnapshot().items.some(
+          (cur) => cur.scope === GLOBAL_MEMORY_SCOPE && cur.status === 'active' && cur.text === t,
+        );
+        if (!exists) {
+          await this.memoryStore.saveItem({ text: t, scope: GLOBAL_MEMORY_SCOPE, kind: 'fact', source: 'user' });
+        }
+      }
+    })().catch(() => undefined);
   }
 
   // ------------------------------------------------------------ 原生事件
@@ -3873,7 +5292,9 @@ export class AppController {
   private startEventPolling(): void {
     const loop = (): void => {
       void this.pollEvents();
-      this.pollTimer = window.setTimeout(loop, this.state.settings.timeouts.eventPollMs);
+      const fastVoice = this._voicePlayer?.isActive();
+      const interval = fastVoice ? 450 : this.state.settings.timeouts.eventPollMs;
+      this.pollTimer = window.setTimeout(loop, interval);
     };
     loop();
     const onVisible = (): void => {
@@ -3928,6 +5349,9 @@ export class AppController {
     if (!this.bridge) return;
     const activeBg =
       this.aborts.size > 0 ||
+      this.novelTimers.size > 0 ||
+      Boolean(this._voicePlayer?.isActive()) ||
+      Object.values(this.state.novelBySession).some((n) => n.running) ||
       Boolean(this.activeCrossAppSessionId) ||
       Boolean(this.overlayChatSessionId) ||
       this.state.chatroomProactiveRunning;
@@ -3958,11 +5382,17 @@ export class AppController {
     this.flushTimers.clear();
     for (const t of this.novelTimers.values()) window.clearTimeout(t);
     this.novelTimers.clear();
+    for (const t of this.reflectTimers.values()) clearTimeout(t);
+    this.reflectTimers.clear();
   }
 
   private handleEvent(e: HostEvent): void {
     if (e.type === 'share') {
       const d = (e.data ?? {}) as SharePayload;
+      if (d.mode === 'translate' && d.text?.trim()) {
+        this.openQuickTranslate(d.text.trim(), { source: 'share' });
+        return;
+      }
       if (d.text?.trim() || d.files?.length) {
         this.kv.set(INBOX_KEY, JSON.stringify({ epoch: e.epoch ?? this.state.device?.epoch ?? '', payload: d }));
         this.store.set({ inbox: d, page: 'chat', drawerOpen: false });
@@ -4011,7 +5441,7 @@ export class AppController {
       const targetSid =
         this.activeCrossAppSessionId ??
         this.overlayChatSessionId ??
-        this.approvalResolves.keys().next().value ??
+        this.approvalQueues.keys().next().value ??
         this.aborts.keys().next().value ??
         this.state.sessionId;
       if (act === 'pause') {
@@ -4065,6 +5495,25 @@ export class AppController {
       this.store.set((s) => ({
         webBrowser: { ...s.webBrowser, nativeReserveTopDp: reserve },
       }));
+    } else if (e.type === 'browser-translate') {
+      const d = (e.data ?? {}) as {
+        kind?: string;
+        text?: string;
+        mode?: string;
+        blocks?: BatchTranslateItem[];
+      };
+      if (d.kind === 'selection' && d.text?.trim()) {
+        this.openQuickTranslate(d.text.trim(), { source: 'browser' });
+      } else if (d.kind === 'mode' && (d.mode === 'bilingual' || d.mode === 'replace')) {
+        const cur = this.state.settings.translate;
+        if (cur.pageMode !== d.mode) {
+          this.updateSettings({ translate: { ...cur, pageMode: d.mode } });
+        }
+      } else if (d.kind === 'page' && Array.isArray(d.blocks)) {
+        void this.translateBrowserPageBlocks(d.blocks, {
+          mode: d.mode === 'replace' ? 'replace' : this.state.settings.translate.pageMode,
+        });
+      }
     } else if (e.type === 'screen-record') {
       const d = (e.data ?? {}) as Partial<RecorderLiveState> & { event?: string; item?: RecordingItem };
       this.store.set((s) => ({
@@ -4109,6 +5558,17 @@ export class AppController {
     } else if (e.type === 'navigate') {
       const d = (e.data ?? {}) as { route?: string };
       if (d.route) this.handleNavigateRoute(d.route);
+    } else if (
+      e.type === 'tts-start' ||
+      e.type === 'tts-done' ||
+      e.type === 'tts-error' ||
+      e.type === 'tts-range' ||
+      e.type === 'audio-done' ||
+      e.type === 'audio-error' ||
+      e.type === 'audio-noisy' ||
+      e.type === 'media-control'
+    ) {
+      this._voicePlayer?.handleNativeEvent(e.type, (e.data ?? {}) as Record<string, unknown>);
     }
   }
 
@@ -4202,6 +5662,11 @@ export class AppController {
       : { ...this.state.settings.galleryDock, imageApiKey: '', token: '' };
     const map = includeKeys ? { ...this.state.settings.map } : { ...this.state.settings.map, amapWebKey: '' };
     const stt = includeKeys ? { ...this.state.settings.stt } : { ...this.state.settings.stt, apiKey: '' };
+    const tts = this.state.settings.tts
+      ? includeKeys
+        ? { ...this.state.settings.tts, providers: (this.state.settings.tts.providers ?? []).map((p) => ({ ...p })) }
+        : { ...this.state.settings.tts, providers: (this.state.settings.tts.providers ?? []).map((p) => ({ ...p, apiKey: '' })) }
+      : undefined;
     const vision = includeKeys ? { ...this.state.settings.vision } : { ...this.state.settings.vision, apiKey: '' };
     const webSearch = includeKeys ? { ...this.state.settings.webSearch } : { ...this.state.settings.webSearch, apiKey: '' };
     const plugins = this.loadPlugins();
@@ -4233,8 +5698,9 @@ export class AppController {
         app: 'polaris-phone',
         version: 2,
         exportedAt: new Date().toISOString(),
-        settings: { ...this.state.settings, providers, computer, pluginSecrets, galleryDock, map, stt, vision, webSearch },
+        settings: { ...this.state.settings, providers, computer, pluginSecrets, galleryDock, map, stt, tts, vision, webSearch },
         memory: this.state.memory,
+        memoryV2: this.memoryStore.exportPayload(),
         plugins,
         artifacts,
         pluginKv,
@@ -4258,6 +5724,7 @@ export class AppController {
       sessions?: SessionDoc[];
       settings?: Partial<Settings>;
       memory?: string[];
+      memoryV2?: Partial<MemoryExportPayload>;
       plugins?: unknown[];
       artifacts?: ArtifactDoc[];
       pluginKv?: Record<string, Record<string, unknown>>;
@@ -4303,7 +5770,11 @@ export class AppController {
         }
       }
     }
-    if (Array.isArray(data.memory)) this.saveMemory(data.memory.filter((x): x is string => typeof x === 'string'));
+    if (data.memoryV2 && typeof data.memoryV2 === 'object') {
+      await this.memoryStore.mergeImportPayload(data.memoryV2).catch(() => undefined);
+    } else if (Array.isArray(data.memory)) {
+      await this.memoryStore.mergeImportPayload(data.memory.filter((x): x is string => typeof x === 'string')).catch(() => undefined);
+    }
     await this.syncList();
     return n;
   }
@@ -4324,19 +5795,25 @@ export class AppController {
     this.store.set({ drawerOpen: open });
   }
 
-  openSettings(section: Section): void {
-    this.store.set({ page: 'settings', section, drawerOpen: false, panelHubOpen: false });
+  openSettings(section: Section = 'home'): void {
+    this.store.set({
+      page: 'settings',
+      section,
+      settingsDirect: section !== 'home',
+      drawerOpen: false,
+      panelHubOpen: false,
+    });
   }
 
   closeSettings(): void {
-    this.store.set({ page: 'chat' });
+    this.store.set({ page: 'chat', settingsDirect: false });
   }
 
   setSection(section: Section): void {
-    this.store.set({ section });
+    this.store.set({ section, settingsDirect: false });
   }
 
-  openSessionSettings(tab?: 'model' | 'prompt' | 'exec' | 'queue'): void {
+  openSessionSettings(tab?: SessionSettingsTab): void {
     this.store.set({
       sessionSettingsOpen: true,
       ...(tab ? { sessionSettingsTab: tab } : {}),
@@ -4469,7 +5946,8 @@ export class AppController {
     // 2. 页面与弹层导航
     if (action === 'nav.page') {
       if (strP('page') === 'settings') {
-        const sec = (['models', 'capabilities', 'plugins', 'computer', 'general', 'data', 'about'].includes(strP('section')) ? strP('section') : this.state.section) as Section;
+        const rawSec = strP('section') as Section;
+        const sec = ALL_SECTIONS.includes(rawSec) ? rawSec : this.state.section;
         this.openSettings(sec);
       } else {
         this.closeSettings();
@@ -4477,7 +5955,8 @@ export class AppController {
       return { ok: true, page: this.state.page, section: this.state.section };
     }
     if (action === 'nav.settings') {
-      const sec = (['models', 'capabilities', 'plugins', 'computer', 'general', 'data', 'about'].includes(strP('section')) ? strP('section') : 'general') as Section;
+      const rawSec = strP('section') as Section;
+      const sec = ALL_SECTIONS.includes(rawSec) ? rawSec : 'home';
       this.openSettings(sec);
       return { ok: true, section: sec };
     }
@@ -4486,17 +5965,18 @@ export class AppController {
       return { ok: true, drawerOpen: this.state.drawerOpen };
     }
     if (action === 'nav.panel_open') {
-      const panelId = strP('panelId', 'map');
+      const panelId = strP('panelId', '');
       const props = params.props && typeof params.props === 'object' ? (params.props as Record<string, unknown>) : undefined;
       if (strP('mode') === 'dock') {
+        const dockId = panelId || 'map';
         this.updateSettings({
-          ui: { ...s.ui, dockPanelId: panelId },
+          ui: { ...s.ui, dockPanelId: dockId },
           galleryDock: { ...s.galleryDock, position: s.galleryDock.position === 'hidden' ? 'top' : s.galleryDock.position, collapsed: false },
         });
       } else {
-        this.openPanelHub(panelId, props);
+        this.openPanelHub(panelId || undefined, props);
       }
-      return { ok: true, panelId };
+      return { ok: true, panelId: panelId || 'home' };
     }
     if (action === 'nav.panel_close') {
       this.closePanelHub();
@@ -4505,7 +5985,8 @@ export class AppController {
     if (action === 'nav.session_settings') {
       if (params.open === false) this.closeSessionSettings();
       else {
-        const tab = ['model', 'prompt', 'exec', 'queue'].includes(strP('tab')) ? (strP('tab') as AppState['sessionSettingsTab']) : undefined;
+        const rawTab = strP('tab') as SessionSettingsTab;
+        const tab = (['model', 'session', 'prompt', 'exec', 'queue'] as const).includes(rawTab) ? rawTab : undefined;
         this.openSessionSettings(tab);
       }
       return { ok: true, open: this.state.sessionSettingsOpen, tab: this.state.sessionSettingsTab };
@@ -4630,6 +6111,45 @@ export class AppController {
       await this.updatePluginFile(pid, file, content);
       return { ok: true, pluginId: pid, file, bytes: content.length };
     }
+    if (action === 'plugin.edit_file') {
+      const pid = strP('pluginId');
+      const file = strP('file', 'index.html');
+      const oldText = typeof params.oldText === 'string' ? params.oldText : '';
+      const newText = typeof params.newText === 'string' ? params.newText : '';
+      const replaceAll = params.replaceAll === true;
+      if (!pid || !oldText) throw new Error('plugin.edit_file 需要 pluginId 与 oldText');
+      const r = await this.editPluginFile(pid, file, oldText, newText, replaceAll);
+      if (!r.ok) throw new Error(r.error || '局部修改失败');
+      return r;
+    }
+    if (action === 'plugin.rollback') {
+      const pid = strP('pluginId');
+      const idx = typeof params.index === 'number' ? params.index : 0;
+      if (!pid) throw new Error('plugin.rollback 需要 pluginId');
+      const r = await this.rollbackPlugin(pid, idx);
+      if (!r.ok) throw new Error(r.error || '回退失败');
+      return { ok: true, pluginId: pid, version: r.manifest?.version };
+    }
+    if (action === 'plugin.set_enabled') {
+      const pid = strP('pluginId');
+      if (!pid) throw new Error('plugin.set_enabled 需要 pluginId');
+      const enabled = params.enabled !== false;
+      const ok = this.setPluginEnabled(pid, enabled);
+      if (!ok) throw new Error(`找不到插件 ${pid}`);
+      return { ok: true, pluginId: pid, enabled };
+    }
+    if (action === 'plugin.col_op') {
+      const pid = strP('pluginId');
+      const col = strP('collection', 'default');
+      const op = strP('op', 'list');
+      if (!pid) throw new Error('plugin.col_op 需要 pluginId');
+      return await this.pluginCollectionOp(pid, col, op, {
+        id: typeof params.id === 'string' ? params.id : undefined,
+        doc: params.doc && typeof params.doc === 'object' ? (params.doc as Record<string, unknown>) : undefined,
+        patch: params.patch && typeof params.patch === 'object' ? (params.patch as Record<string, unknown>) : undefined,
+        filter: params.filter && typeof params.filter === 'object' ? (params.filter as Record<string, unknown>) : undefined,
+      });
+    }
     if (action === 'plugin.kv_get') {
       return { value: await this.pluginKvGet(strP('pluginId'), strP('key')) };
     }
@@ -4746,7 +6266,37 @@ export class AppController {
     return describeError(e);
   }
 
-  private webRecorder: { rec: MediaRecorder; chunks: Blob[]; stream: MediaStream } | null = null;
+  private webRecorder:
+    | {
+        kind: 'pcm';
+        ctx: AudioContext;
+        proc: ScriptProcessorNode;
+        source: MediaStreamAudioSourceNode;
+        stream: MediaStream;
+        chunks: Uint8Array[];
+        totalBytes: number;
+        lastSpokeAt: number;
+        lastSpokeBytes: number;
+        noiseFloor: number;
+        startedAt: number;
+      }
+    | { kind: 'media'; rec: MediaRecorder; chunks: Blob[]; stream: MediaStream }
+    | null = null;
+  private voiceStream: VoiceStreamSession | null = null;
+
+  /** 轻微触觉震动（Android 原生自动带 USAGE_ALARM 绕开静音吞震动） */
+  hapticTap(ms = 16): void {
+    const dur = Math.max(8, Math.min(80, Math.round(ms)));
+    if (this.bridge && this.supports('vibrate')) {
+      void this.bridge.native('vibrate', { ms: dur }).catch(() => {});
+      return;
+    }
+    try {
+      navigator.vibrate?.(dur);
+    } catch {
+      /* ignore */
+    }
+  }
 
   /** 是否应走「录音 + OpenAI 兼容 STT 转写」主链路（显式选 api 或 auto 且配了 STT 接口） */
   usesApiStt(): boolean {
@@ -4756,78 +6306,338 @@ export class AppController {
     return !!stt.baseUrl.trim();
   }
 
-  /** 开始录音（优先 Android 原生 MediaRecorder，其次浏览器 MediaRecorder，零系统语音引擎依赖）。 */
-  async startVoiceRecord(): Promise<void> {
+  private mergeWebPcm(): Uint8Array {
+    if (!this.webRecorder || this.webRecorder.kind !== 'pcm') return new Uint8Array(0);
+    const { chunks, totalBytes } = this.webRecorder;
+    const merged = new Uint8Array(totalBytes);
+    let off = 0;
+    for (const c of chunks) {
+      merged.set(c, off);
+      off += c.byteLength;
+    }
+    return merged;
+  }
+
+  private async getVoiceAudioSlice(fromBytes: number): Promise<VoiceAudioSlice | null> {
+    const safeFrom = Math.max(0, fromBytes - (fromBytes % 2));
+    if (this.webRecorder?.kind === 'pcm') {
+      const pcm = this.mergeWebPcm();
+      const total = pcm.byteLength;
+      const start = Math.min(safeFrom, total);
+      const slice = start === 0 ? pcm : pcm.subarray(start);
+      if (slice.byteLength < 4_800) return null;
+      return {
+        bytes: encodePcm16ToWav(slice, 16_000, 1),
+        filename: 'voice.wav',
+        mime: 'audio/wav',
+        totalPcmBytes: total,
+        fromBytes: start,
+        slicePcmBytes: slice.byteLength,
+        silenceRunMs: this.webRecorder.lastSpokeAt ? Math.max(0, Date.now() - this.webRecorder.lastSpokeAt) : 0,
+        hasSpeech: this.webRecorder.lastSpokeBytes > start,
+      };
+    }
+    if (this.bridge && this.supports('audio.record.snapshot')) {
+      const r = await this.bridge.native<{
+        base64?: string;
+        mime?: string;
+        filename?: string;
+        pcmBytes?: number;
+        totalPcmBytes?: number;
+        fromBytes?: number;
+        slicePcmBytes?: number;
+        silenceRunMs?: number;
+        lastSpeechMsAgo?: number;
+        hasSpeech?: boolean;
+      }>('audio.record.snapshot', { fromBytes: safeFrom });
+      if (!r?.base64) return null;
+      const bytes = base64ToBytes(r.base64);
+      const total = Number(r.totalPcmBytes ?? r.pcmBytes) || bytes.byteLength;
+      const actualFrom = Number(r.fromBytes) || 0;
+      const sliceLen = Number(r.slicePcmBytes) || Math.max(0, total - actualFrom);
+      return {
+        bytes,
+        filename: r.filename || 'voice.wav',
+        mime: r.mime || 'audio/wav',
+        totalPcmBytes: total,
+        fromBytes: actualFrom,
+        slicePcmBytes: sliceLen,
+        silenceRunMs: typeof r.silenceRunMs === 'number' ? r.silenceRunMs : r.lastSpeechMsAgo,
+        hasSpeech: typeof r.hasSpeech === 'boolean' ? r.hasSpeech : true,
+      };
+    }
+    return null;
+  }
+
+  private startVoiceStreamSession(): void {
+    this.voiceStream?.abort();
+    this.voiceStream = null;
+    if (!this.state.settings.stt.livePreview || !this.usesApiStt()) return;
+    if (!this.state.settings.stt.baseUrl.trim()) return;
+    const session = new VoiceStreamSession({
+      getSlice: (fromBytes) => this.getVoiceAudioSlice(fromBytes),
+      transcribe: (audio, signal) =>
+        transcribeAudio(this.state.settings.stt, (req) => this.bridge!.relay(req), audio, {
+          signal,
+          timeoutMs: 10_000,
+        }),
+      onUpdate: (snap) => {
+        if (this.voiceStream !== session) return;
+        this.store.set({
+          voiceCommittedText: snap.committedText,
+          voiceTailText: snap.tailText,
+          speechPartial: snap.fullText,
+          voicePreviewStatus: snap.status,
+          voicePreviewNote: snap.note,
+        });
+      },
+    });
+    this.voiceStream = session;
+    session.start();
+  }
+
+  /** 开始录音（优先 Android 原生 AudioRecord PCM/WAV，其次浏览器 PCM/WAV 采集，支持增量滑窗实时转写）。 */
+  async startVoiceRecord(opts?: { livePreview?: boolean }): Promise<void> {
     if (!this.bridge) throw new Error('桥尚未就绪');
     if (this.state.settings.stt.mode === 'api' && !this.state.settings.stt.baseUrl.trim()) {
-      throw new Error('已选择「仅 STT 接口」但尚未填写 STT 接口地址，请先在「设置 → 通用 → 语音输入(STT)」选择预设并填 Key');
+      throw new Error('已选择「仅 STT 接口」但尚未填写 STT 接口地址，请先在「设置 → 外部服务与密钥 → 语音输入(STT)」选择预设并填 Key');
     }
+    this.voiceStream?.abort();
+    this.voiceStream = null;
+    this.store.set({
+      speechPartial: '',
+      voiceCommittedText: '',
+      voiceTailText: '',
+      voicePreviewStatus: 'listening',
+      voicePreviewNote: '',
+    });
+
     if (this.supports('audio.record.start')) {
       try {
         await this.bridge.native('audio.record.start');
+        if (opts?.livePreview !== false) this.startVoiceStreamSession();
         return;
       } catch (e) {
         if (e instanceof BridgeError && e.code === 'permission') {
           const p = await this.bridge.native<{ granted?: boolean }>('permission.request', { permission: 'microphone' });
           if (!p?.granted) throw new Error('没有授予麦克风权限');
           await this.bridge.native('audio.record.start');
+          if (opts?.livePreview !== false) this.startVoiceStreamSession();
           return;
         }
         throw e;
       }
     }
-    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const chunks: Blob[] = [];
-      const rec = new MediaRecorder(stream);
-      rec.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-      };
-      rec.start();
-      this.webRecorder = { rec, chunks, stream };
-      return;
+      const AudioCtx = (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext
+        ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        try {
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const proc = ctx.createScriptProcessor(4096, 1, 1);
+          const recObj = {
+            kind: 'pcm' as const,
+            ctx,
+            proc,
+            source,
+            stream,
+            chunks: [] as Uint8Array[],
+            totalBytes: 0,
+            lastSpokeAt: 0,
+            lastSpokeBytes: 0,
+            noiseFloor: 0.0025,
+            startedAt: Date.now(),
+          };
+          let lastEmit = 0;
+          proc.onaudioprocess = (ev) => {
+            const input = ev.inputBuffer.getChannelData(0);
+            let sumSq = 0;
+            for (let i = 0; i < input.length; i++) sumSq += input[i] * input[i];
+            const rms = Math.sqrt(sumSq / Math.max(1, input.length));
+            const now = Date.now();
+            if (now - recObj.startedAt <= 200) {
+              recObj.noiseFloor = Math.max(0.0015, Math.min(0.015, (recObj.noiseFloor + rms) * 0.5));
+            } else if (rms < recObj.noiseFloor * 1.6) {
+              recObj.noiseFloor = recObj.noiseFloor * 0.94 + rms * 0.06;
+            }
+            const speaking = rms > Math.max(0.004, recObj.noiseFloor * 2.4);
+            const level = Math.min(1, Math.pow(rms * 11.0, 0.62));
+            const pcm16 = downsampleToPcm16(input, ctx.sampleRate, 16_000);
+            const bytes = new Uint8Array(pcm16.buffer, pcm16.byteOffset, pcm16.byteLength);
+            if (recObj.totalBytes + bytes.byteLength <= 4 * 1024 * 1024) {
+              recObj.chunks.push(bytes);
+              recObj.totalBytes += bytes.byteLength;
+            }
+            if (speaking) {
+              recObj.lastSpokeAt = now;
+              recObj.lastSpokeBytes = recObj.totalBytes;
+            }
+            if (now - lastEmit >= 75) {
+              lastEmit = now;
+              window.dispatchEvent(new CustomEvent('polaris:voice-level', { detail: { level, speaking } }));
+            }
+          };
+          source.connect(proc);
+          proc.connect(ctx.destination);
+          this.webRecorder = recObj;
+          if (opts?.livePreview !== false) this.startVoiceStreamSession();
+          return;
+        } catch {
+          /* 回退 MediaRecorder */
+        }
+      }
+      if (typeof MediaRecorder !== 'undefined') {
+        const chunks: Blob[] = [];
+        const rec = new MediaRecorder(stream);
+        rec.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        rec.start();
+        this.webRecorder = { kind: 'media', rec, chunks, stream };
+        return;
+      }
+      stream.getTracks().forEach((t) => t.stop());
     }
     throw new Error('当前浏览器环境不允许录音（局域网 HTTP 需在 Android App 内或 HTTPS 下使用麦克风）');
   }
 
-  /** 结束录音并调用配置的 STT 接口转成中文文字。 */
+  /** 结束录音并调用 STT 补译最后未定稿尾句（若尾部已静音覆盖则 0ms 直接复用）。 */
   async stopVoiceRecordAndTranscribe(): Promise<string> {
     if (!this.bridge) throw new Error('桥尚未就绪');
     const stt = this.state.settings.stt;
-    let audio: { bytes: Uint8Array; filename: string; mime: string };
-
-    if (this.webRecorder) {
-      const { rec, chunks, stream } = this.webRecorder;
-      this.webRecorder = null;
-      await new Promise<void>((resolve) => {
-        rec.onstop = () => resolve();
-        try { rec.stop(); } catch { resolve(); }
-      });
-      stream.getTracks().forEach((t) => t.stop());
-      const mime = rec.mimeType || 'audio/webm';
-      const blob = new Blob(chunks, { type: mime });
-      const buf = new Uint8Array(await blob.arrayBuffer());
-      const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
-      audio = { bytes: buf, filename: `voice.${ext}`, mime };
-    } else if (this.supports('audio.record.stop')) {
-      const r = await this.bridge.native<{ base64?: string; mime?: string; filename?: string }>('audio.record.stop');
-      if (!r?.base64) throw new Error('没有获取到录音数据');
-      audio = {
-        bytes: base64ToBytes(r.base64),
-        filename: r.filename || 'voice.m4a',
-        mime: r.mime || 'audio/mp4',
-      };
-    } else {
-      throw new Error('没有进行中的录音');
-    }
-
+    const stream = this.voiceStream;
+    const committedFrom = stream?.getCommittedBytes() ?? 0;
     const reqTimeoutMs = this.state.settings.requestTimeoutSec > 0 ? this.state.settings.requestTimeoutSec * 1000 : 0;
-    return transcribeAudio(stt, (req) => this.bridge!.relay(req), audio, { timeoutMs: reqTimeoutMs });
+
+    try {
+      let finalSlice: VoiceAudioSlice | null = null;
+      if (this.webRecorder?.kind === 'pcm') {
+        const wr = this.webRecorder;
+        this.webRecorder = null;
+        try { wr.proc.disconnect(); } catch { /* ignore */ }
+        try { wr.source.disconnect(); } catch { /* ignore */ }
+        wr.stream.getTracks().forEach((t) => t.stop());
+        void wr.ctx.close().catch(() => {});
+        const pcm = (() => {
+          const merged = new Uint8Array(wr.totalBytes);
+          let off = 0;
+          for (const c of wr.chunks) {
+            merged.set(c, off);
+            off += c.byteLength;
+          }
+          return merged;
+        })();
+        const start = Math.min(committedFrom, pcm.byteLength);
+        const tailPcm = start === 0 ? pcm : pcm.subarray(start);
+        finalSlice = {
+          bytes: encodePcm16ToWav(tailPcm, 16_000, 1),
+          filename: 'voice.wav',
+          mime: 'audio/wav',
+          totalPcmBytes: pcm.byteLength,
+          fromBytes: start,
+          slicePcmBytes: tailPcm.byteLength,
+          silenceRunMs: wr.lastSpokeAt ? Math.max(0, Date.now() - wr.lastSpokeAt) : 0,
+          hasSpeech: wr.lastSpokeBytes > start,
+        };
+      } else if (this.webRecorder?.kind === 'media') {
+        const { rec, chunks, stream: mediaStream } = this.webRecorder;
+        this.webRecorder = null;
+        await new Promise<void>((resolve) => {
+          rec.onstop = () => resolve();
+          try { rec.stop(); } catch { resolve(); }
+        });
+        mediaStream.getTracks().forEach((t) => t.stop());
+        const mime = rec.mimeType || 'audio/webm';
+        const blob = new Blob(chunks, { type: mime });
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+        finalSlice = {
+          bytes: buf,
+          filename: `voice.${ext}`,
+          mime,
+          totalPcmBytes: buf.byteLength,
+          fromBytes: 0,
+          slicePcmBytes: buf.byteLength,
+        };
+      } else if (this.supports('audio.record.stop')) {
+        const r = await this.bridge.native<{
+          base64?: string;
+          mime?: string;
+          filename?: string;
+          pcmBytes?: number;
+          totalPcmBytes?: number;
+          fromBytes?: number;
+          slicePcmBytes?: number;
+          silenceRunMs?: number;
+          hasSpeech?: boolean;
+        }>('audio.record.stop', committedFrom > 0 ? { fromBytes: committedFrom } : {});
+        if (!r?.base64) throw new Error('没有获取到录音数据');
+        const bytes = base64ToBytes(r.base64);
+        const total = Number(r.totalPcmBytes ?? r.pcmBytes) || bytes.byteLength;
+        const actualFrom = Number(r.fromBytes) || 0;
+        const sliceLen = Number(r.slicePcmBytes) || Math.max(0, total - actualFrom);
+        finalSlice = {
+          bytes,
+          filename: r.filename || 'voice.wav',
+          mime: r.mime || 'audio/wav',
+          totalPcmBytes: total,
+          fromBytes: actualFrom,
+          slicePcmBytes: sliceLen,
+          silenceRunMs: typeof r.silenceRunMs === 'number' ? r.silenceRunMs : undefined,
+          hasSpeech: typeof r.hasSpeech === 'boolean' ? r.hasSpeech : true,
+        };
+      } else {
+        throw new Error('没有进行中的录音');
+      }
+
+      if (stream) {
+        return await stream.finalize(finalSlice, (a) =>
+          transcribeAudio(stt, (req) => this.bridge!.relay(req), a, { timeoutMs: reqTimeoutMs }),
+        );
+      }
+      return await transcribeAudio(
+        stt,
+        (req) => this.bridge!.relay(req),
+        { bytes: finalSlice.bytes, filename: finalSlice.filename, mime: finalSlice.mime },
+        { timeoutMs: reqTimeoutMs },
+      );
+    } finally {
+      this.voiceStream?.abort();
+      this.voiceStream = null;
+      this.store.set({
+        speechPartial: '',
+        voiceCommittedText: '',
+        voiceTailText: '',
+        voicePreviewStatus: 'idle',
+        voicePreviewNote: '',
+      });
+    }
   }
 
-  /** 取消当前录音并清理临时文件。 */
+  /** 取消当前录音并清理临时文件与在途预览请求。 */
   async cancelVoiceRecord(): Promise<void> {
-    if (this.webRecorder) {
+    this.voiceStream?.abort();
+    this.voiceStream = null;
+    this.store.set({
+      speechPartial: '',
+      voiceCommittedText: '',
+      voiceTailText: '',
+      voicePreviewStatus: 'idle',
+      voicePreviewNote: '',
+    });
+
+    if (this.webRecorder?.kind === 'pcm') {
+      const wr = this.webRecorder;
+      this.webRecorder = null;
+      try { wr.proc.disconnect(); } catch { /* ignore */ }
+      try { wr.source.disconnect(); } catch { /* ignore */ }
+      wr.stream.getTracks().forEach((t) => t.stop());
+      void wr.ctx.close().catch(() => {});
+      return;
+    }
+    if (this.webRecorder?.kind === 'media') {
       const { rec, stream } = this.webRecorder;
       this.webRecorder = null;
       try { rec.stop(); } catch { /* ignore */ }
@@ -4842,6 +6652,11 @@ export class AppController {
   async listen(): Promise<string> {
     if (!this.bridge) return '';
     this.store.set({ speechPartial: '' });
+    const onWebPartial = (ev: Event): void => {
+      const t = (ev as CustomEvent<{ text?: string }>).detail?.text;
+      if (typeof t === 'string') this.store.set({ speechPartial: t });
+    };
+    if (typeof window !== 'undefined') window.addEventListener('polaris:speech-partial', onWebPartial);
     try {
       return (await this.bridge.native<{ text?: string }>('listen'))?.text ?? '';
     } catch (e) {
@@ -4855,10 +6670,11 @@ export class AppController {
         throw new Error(raw);
       }
       if (/没有.*语音识别服务|不支持|unsupported|引擎报错/i.test(raw)) {
-        throw new Error(`${raw}。建议在「设置 → 通用 → 语音输入(STT)」一键配置免费 SenseVoice（走本应用自带录音，不依赖系统引擎），或直接使用输入法自带语音键`);
+        throw new Error(`${raw}。建议在「设置 → 外部服务与密钥 → 语音输入(STT)」一键配置免费 SenseVoice（走本应用自带录音，不依赖系统引擎），或直接使用输入法自带语音键`);
       }
       throw e;
     } finally {
+      if (typeof window !== 'undefined') window.removeEventListener('polaris:speech-partial', onWebPartial);
       this.store.set({ speechPartial: '' });
     }
   }
@@ -4892,7 +6708,109 @@ export class AppController {
 
   async speak(text: string): Promise<void> {
     if (!this.bridge) return;
-    await this.bridge.native('speak', { text });
+    const tts = this.state.settings.tts;
+    const active = tts.providers.find((p) => p.id === tts.activeProviderId);
+    if (active && active.type !== 'native' && active.type !== 'browser') {
+      const clip = await synthesizeExternalTts(
+        active,
+        { text, voice: active.voice, style: tts.style, speed: tts.rate, format: active.format },
+        (req) => this.bridge!.relay(req),
+      );
+      if (this.bridge.kind === 'shell') {
+        await this.bridge.native('audio.play', { base64: clip.base64, ext: clip.ext, rate: tts.rate, volume: tts.volume });
+      } else {
+        const a = new Audio(`data:${clip.mime};base64,${clip.base64}`);
+        a.playbackRate = tts.rate;
+        a.volume = tts.volume;
+        await a.play();
+      }
+      return;
+    }
+    await this.bridge.native('speak', {
+      text,
+      rate: tts.rate,
+      pitch: tts.pitch,
+      voice: active?.voice || '',
+    });
+  }
+
+  // ---- 连续语音播放与高亮控制公开方法 ----
+
+  async playVoiceFromMessage(
+    sessionId: string,
+    messageId: string,
+    opts?: { continuous?: boolean; textBlockIdx?: number; mdBlockIdx?: number; listItemIdx?: number; sentIdx?: number; charOffset?: number },
+  ): Promise<void> {
+    await this.voicePlayer.playFromMessage(sessionId, messageId, opts);
+  }
+
+  async resumeVoiceSession(sessionId?: string | null): Promise<void> {
+    const sid = sessionId ?? this.state.sessionId;
+    if (!sid) return;
+    await this.voicePlayer.resumeSession(sid);
+  }
+
+  hasVoiceCursor(sessionId?: string | null): boolean {
+    return this.voicePlayer.hasCursor(sessionId ?? this.state.sessionId);
+  }
+
+  voicePause(): void { this.voicePlayer.pause(); }
+  voiceResume(): void { this.voicePlayer.resume(); }
+  voiceStop(): void { this.voicePlayer.stop(); }
+  voiceNext(): void { this.voicePlayer.nextSentence(); }
+  voicePrev(): void { this.voicePlayer.prevSentence(); }
+  voiceSeek(idx: number): void { this.voicePlayer.seekToUnit(idx); }
+  voiceSnapBack(): void { this.voicePlayer.snapBack(); }
+  voiceBeginInterject(): void { this.voicePlayer.beginInterject(); }
+  voiceResumeMainline(): void { this.voicePlayer.resumeFromInterject(); }
+  isVoiceScrollLocked(): boolean { return this.voiceScrollLocked; }
+
+  setVoiceRate(rate: number): void {
+    const clamped = Math.max(0.5, Math.min(2.5, Math.round(rate * 100) / 100));
+    this.updateSettings({ tts: { ...this.state.settings.tts, rate: clamped } });
+    this.voicePlayer.setRateLive(clamped);
+  }
+
+  configureVoiceSleep(minutes: number, rounds: number): void {
+    this.voicePlayer.configureSleep(minutes, rounds);
+  }
+
+  async listNativeVoices(): Promise<Array<{ name: string; locale: string; network?: boolean }>> {
+    if (!this.bridge || !this.supports('speak.voices')) return [];
+    const r = await this.bridge.native<{ voices?: Array<{ name: string; locale: string; network?: boolean }> }>('speak.voices');
+    return Array.isArray(r?.voices) ? r.voices : [];
+  }
+
+  async testVoiceProvider(provider: TtsProviderConfig): Promise<void> {
+    if (!this.bridge) throw new Error('尚未就绪');
+    const sample = '你好，当前语音服务连接正常，可以开始连续朗读。';
+    const tts = this.state.settings.tts;
+    if (provider.type === 'native' && this.bridge.kind === 'shell') {
+      await this.bridge.native('speak', { text: sample, rate: tts.rate, pitch: tts.pitch, voice: provider.voice });
+      return;
+    }
+    if (provider.type === 'browser' || (provider.type === 'native' && this.bridge.kind !== 'shell')) {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance(sample);
+        u.lang = 'zh-CN';
+        u.rate = tts.rate;
+        window.speechSynthesis.speak(u);
+      }
+      return;
+    }
+    const clip = await synthesizeExternalTts(
+      provider,
+      { text: sample, voice: provider.voice, style: tts.style, speed: tts.rate, format: provider.format },
+      (req) => this.bridge!.relay(req),
+    );
+    if (this.bridge.kind === 'shell') {
+      await this.bridge.native('audio.play', { base64: clip.base64, ext: clip.ext, rate: tts.rate, volume: tts.volume });
+    } else {
+      const a = new Audio(`data:${clip.mime};base64,${clip.base64}`);
+      a.playbackRate = tts.rate;
+      a.volume = tts.volume;
+      await a.play();
+    }
   }
 
   supports(action: string): boolean {
@@ -4978,48 +6896,64 @@ export class AppController {
   ): Promise<unknown> {
     const safeCol = String(col || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'default';
     const kvKey = `__col:${safeCol}`;
-    const raw = await this.pluginKvGet(pluginId, kvKey);
-    const list: Array<Record<string, unknown>> = Array.isArray(raw) ? (raw as Array<Record<string, unknown>>) : [];
+    const runOp = async (): Promise<unknown> => {
+      const raw = await this.pluginKvGet(pluginId, kvKey);
+      const list: Array<Record<string, unknown>> = Array.isArray(raw) ? (raw as Array<Record<string, unknown>>) : [];
 
-    if (op === 'list') return list;
-    if (op === 'get') return list.find((x) => String(x.id) === String(payload.id ?? '')) ?? null;
-    if (op === 'query') {
-      const f = payload.filter ?? {};
-      const entries = Object.entries(f);
-      if (!entries.length) return list;
-      return list.filter((row) =>
-        entries.every(([k, v]) => {
-          const cur = row[k];
-          if (typeof v === 'string' && typeof cur === 'string') return cur.toLowerCase().includes(v.toLowerCase());
-          return cur === v;
-        }),
-      );
-    }
-    if (op === 'insert') {
-      const doc = { ...(payload.doc ?? {}), id: String(payload.doc?.id || newId('row')), _at: Date.now() };
-      const next = [...list, doc].slice(-500);
-      await this.pluginKvSet(pluginId, kvKey, next);
-      return doc;
-    }
-    if (op === 'update') {
-      const targetId = String(payload.id ?? '');
-      let updated: Record<string, unknown> | null = null;
-      const next = list.map((row) => {
-        if (String(row.id) !== targetId) return row;
-        updated = { ...row, ...(payload.patch ?? {}), id: row.id, _updatedAt: Date.now() };
+      if (op === 'list') return list;
+      if (op === 'get') return list.find((x) => String(x.id) === String(payload.id ?? '')) ?? null;
+      if (op === 'query') {
+        const f = payload.filter ?? {};
+        const entries = Object.entries(f);
+        if (!entries.length) return list;
+        return list.filter((row) =>
+          entries.every(([k, v]) => {
+            const cur = row[k];
+            if (typeof v === 'string' && typeof cur === 'string') return cur.toLowerCase().includes(v.toLowerCase());
+            return cur === v;
+          }),
+        );
+      }
+      if (op === 'insert') {
+        const doc = { ...(payload.doc ?? {}), id: String(payload.doc?.id || newId('row')), _at: Date.now() };
+        const next = [...list, doc].slice(-500);
+        await this.pluginKvSet(pluginId, kvKey, next);
+        return doc;
+      }
+      if (op === 'update') {
+        const targetId = String(payload.id ?? '');
+        let updated: Record<string, unknown> | null = null;
+        const next = list.map((row) => {
+          if (String(row.id) !== targetId) return row;
+          updated = { ...row, ...(payload.patch ?? {}), id: row.id, _updatedAt: Date.now() };
+          return updated;
+        });
+        if (!updated) return null;
+        await this.pluginKvSet(pluginId, kvKey, next);
         return updated;
-      });
-      if (!updated) return null;
-      await this.pluginKvSet(pluginId, kvKey, next);
-      return updated;
+      }
+      if (op === 'remove') {
+        const targetId = String(payload.id ?? '');
+        const next = list.filter((row) => String(row.id) !== targetId);
+        await this.pluginKvSet(pluginId, kvKey, next);
+        return { removed: list.length - next.length };
+      }
+      throw new Error(`未知集合操作：${op}`);
+    };
+
+    // 写操作按 (pluginId, col) 走 FIFO 串行锁，防止同轮 Promise.all 多笔写入互相覆盖
+    if (op === 'insert' || op === 'update' || op === 'remove') {
+      const lockKey = `${pluginId}:${safeCol}`;
+      const prev = this.colLocks.get(lockKey) ?? Promise.resolve();
+      const job = prev.catch(() => undefined).then(runOp);
+      this.colLocks.set(lockKey, job);
+      try {
+        return await job;
+      } finally {
+        if (this.colLocks.get(lockKey) === job) this.colLocks.delete(lockKey);
+      }
     }
-    if (op === 'remove') {
-      const targetId = String(payload.id ?? '');
-      const next = list.filter((row) => String(row.id) !== targetId);
-      await this.pluginKvSet(pluginId, kvKey, next);
-      return { removed: list.length - next.length };
-    }
-    throw new Error(`未知集合操作：${op}`);
+    return await runOp();
   }
 
   /** 插件内部借用宿主已配置的大模型做推理（Key 永不离开宿主） */
@@ -5028,9 +6962,13 @@ export class AppController {
     messages?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
     system?: string;
     maxTokens?: number;
+    modelRef?: { providerId: string; modelId: string } | null;
   }): Promise<{ text: string; model: string }> {
     if (!this.bridge) throw new Error('桥尚未就绪');
-    const resolved = resolveActiveModel(this.state.settings);
+    const resolved =
+      (req.modelRef?.providerId && req.modelRef?.modelId
+        ? resolveActiveModel(this.state.settings, req.modelRef)
+        : null) ?? resolveActiveModel(this.state.settings);
     if (!resolved) throw new Error('尚未配置对话模型');
     const wire: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
     if (req.system?.trim()) wire.push({ role: 'system', content: req.system.trim() });
@@ -5052,6 +6990,223 @@ export class AppController {
       { timeoutMs: 60_000 },
     );
     return { text: r.text, model: resolved.model.id };
+  }
+
+  // ------------------------------------------------------------ 多语翻译（偏好 / 快捷浮卡 / 整页翻译）
+
+  private quickTranslateSeq = 0;
+  private browserTranslateAbort: AbortController | null = null;
+
+  getTranslateDeps(): TranslateDeps {
+    return {
+      kv: {
+        get: (k) => this.pluginKvGet(TRANSLATE_NS, k),
+        set: (k, v) => this.pluginKvSet(TRANSLATE_NS, k, v),
+        keys: () => this.pluginKvKeys(TRANSLATE_NS),
+      },
+      relay: (req) => this.relay(req),
+      aiComplete: async (prompt, system, maxTokens = 2048) => {
+        const tr = this.state.settings.translate;
+        const modelRef = tr.providerId && tr.modelId ? { providerId: tr.providerId, modelId: tr.modelId } : null;
+        return (await this.pluginAiComplete({ prompt, system, maxTokens, modelRef })).text;
+      },
+      getDefaults: () => ({
+        defaultTarget: this.state.settings.translate.defaultTarget,
+        engine: this.state.settings.translate.engine,
+      }),
+      translatePage: async ({ url, to }) => {
+        const clean = (url || '').trim();
+        if (!clean || clean === 'current') {
+          if (this.supports('browser.translate')) {
+            const count = await this.translateActiveBrowserPage({ to });
+            return count > 0 ? `已启动轻浏览器整页翻译，共处理 ${count} 个段落。` : '当前轻浏览器没有可翻译的新段落。';
+          }
+          if (this.state.webBrowser.url) {
+            this.openPanelHub('translate', { url: this.state.webBrowser.url, autoRun: true, to });
+            return `已在翻译面板打开当前网页（${this.state.webBrowser.url}）并开始整页双语翻译。`;
+          }
+          throw new Error('当前没有已打开的轻浏览器网页');
+        }
+        this.openPanelHub('translate', { url: clean, autoRun: true, to });
+        return `已在翻译面板打开 ${clean} 并开始整页双语翻译。`;
+      },
+    };
+  }
+
+  async translateText(
+    text: string,
+    opts?: { from?: string; to?: string; engine?: 'auto' | 'llm' | 'baidu'; saveHistory?: boolean },
+  ): Promise<TranslateHistoryItem> {
+    return await runTranslate(this.getTranslateDeps(), {
+      text,
+      from: opts?.from,
+      to: opts?.to,
+      engine: opts?.engine,
+      saveHistory: opts?.saveHistory,
+    });
+  }
+
+  openQuickTranslate(
+    text: string,
+    opts?: { to?: string; source?: QuickTranslateState['source'] },
+  ): void {
+    const clean = text.trim();
+    if (!clean) return;
+    const id = ++this.quickTranslateSeq;
+    const to = opts?.to || this.state.settings.translate.defaultTarget || 'auto';
+    this.store.set({
+      quickTranslate: {
+        id,
+        text: clean,
+        to,
+        dst: '',
+        loading: true,
+        error: '',
+        source: opts?.source ?? 'selection',
+      },
+    });
+    void this.runQuickTranslateJob(id, clean, to);
+  }
+
+  retranslateQuick(to: string): void {
+    const cur = this.state.quickTranslate;
+    if (!cur) return;
+    const id = ++this.quickTranslateSeq;
+    this.store.set({
+      quickTranslate: { ...cur, id, to, loading: true, error: '' },
+    });
+    void this.runQuickTranslateJob(id, cur.text, to);
+  }
+
+  closeQuickTranslate(): void {
+    this.quickTranslateSeq += 1;
+    this.store.set({ quickTranslate: null });
+  }
+
+  private async runQuickTranslateJob(id: number, text: string, to: string): Promise<void> {
+    try {
+      const r = await this.translateText(text, { to, saveHistory: true });
+      if (this.state.quickTranslate?.id !== id) return;
+      this.store.set({
+        quickTranslate: {
+          ...this.state.quickTranslate,
+          dst: r.dst,
+          engine: r.engine,
+          resolvedTo: r.to,
+          loading: false,
+          error: '',
+        },
+      });
+    } catch (e) {
+      if (this.state.quickTranslate?.id !== id) return;
+      this.store.set({
+        quickTranslate: {
+          ...this.state.quickTranslate,
+          loading: false,
+          error: this.errorText(e),
+        },
+      });
+    }
+  }
+
+  /** 翻译指定 URL 的网页正文，返回双语对照段落列表（网页版与翻译面板通用） */
+  async translateUrlPage(
+    rawUrl: string,
+    opts?: {
+      to?: string;
+      onProgress?: (done: number, total: number, items: BatchTranslateResult[]) => void;
+    },
+  ): Promise<{ title: string; url: string; to: string; engine: 'llm' | 'baidu'; items: BatchTranslateResult[] }> {
+    let url = rawUrl.trim();
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    const res = await this.relay({
+      url,
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+      },
+      timeoutMs: 20_000,
+    });
+    if (!res.ok) throw new Error(`抓取网页失败（HTTP ${res.status}）`);
+    const html = await res.text();
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+    const title = (titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : '') || url;
+    const plain = htmlToText(html, 24_000);
+    const blocks = splitReadableBlocks(plain, 45);
+    if (!blocks.length) throw new Error('该网页未提取到可翻译的正文段落');
+    const acc: BatchTranslateResult[] = [];
+    const { results, to, engine } = await runTranslateBatch(this.getTranslateDeps(), blocks, {
+      to: opts?.to,
+      onBatchDone: (batch) => {
+        acc.push(...batch);
+        opts?.onProgress?.(acc.length, blocks.length, [...acc]);
+      },
+    });
+    const order = new Map(blocks.map((b, i) => [b.id, i]));
+    results.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    return { title, url, to, engine, items: results };
+  }
+
+  /** 主动请求原生轻浏览器提取正文并执行整页翻译 */
+  async translateActiveBrowserPage(opts?: { to?: string; mode?: 'bilingual' | 'replace' }): Promise<number> {
+    if (!this.bridge || !this.supports('browser.translate')) {
+      throw new Error('当前环境不支持原生轻浏览器整页翻译');
+    }
+    const mode = opts?.mode ?? this.state.settings.translate.pageMode;
+    const extracted = await this.bridge.native<{ ok?: boolean; blocks?: BatchTranslateItem[]; error?: string }>('browser.translate', {
+      op: 'extract',
+      skipCode: this.state.settings.translate.skipCode,
+    });
+    const blocks = Array.isArray(extracted?.blocks) ? extracted.blocks : [];
+    if (!blocks.length) return 0;
+    await this.translateBrowserPageBlocks(blocks, { to: opts?.to, mode });
+    return blocks.length;
+  }
+
+  private async translateBrowserPageBlocks(
+    blocks: BatchTranslateItem[],
+    opts?: { to?: string; mode?: 'bilingual' | 'replace' },
+  ): Promise<void> {
+    if (!this.bridge || !blocks.length) return;
+    this.browserTranslateAbort?.abort();
+    const ac = new AbortController();
+    this.browserTranslateAbort = ac;
+    const mode = opts?.mode ?? this.state.settings.translate.pageMode;
+    let done = 0;
+    try {
+      await runTranslateBatch(this.getTranslateDeps(), blocks, {
+        to: opts?.to,
+        signal: ac.signal,
+        onBatchDone: (batch) => {
+          done += batch.length;
+          const payloadItems = batch
+            .filter((x) => !x.skipped && x.dst && x.dst !== x.src)
+            .map((x) => ({ id: x.id, translated: x.dst }));
+          if (payloadItems.length > 0 && this.bridge && !ac.signal.aborted) {
+            void this.bridge
+              .native('browser.translate', {
+                op: 'apply',
+                mode,
+                done,
+                total: blocks.length,
+                items: payloadItems,
+              })
+              .catch(() => {});
+          }
+        },
+      });
+      if (!ac.signal.aborted) {
+        void this.bridge
+          .native('browser.translate', { op: 'done', mode, done, total: blocks.length })
+          .catch(() => {});
+      }
+    } catch (e) {
+      if (!ac.signal.aborted) {
+        this.toast(`网页翻译失败：${this.errorText(e)}`, 'error');
+        void this.bridge.native('browser.translate', { op: 'error' }).catch(() => {});
+      }
+    }
   }
 
   /** 插件调用手机原生能力（统一受控出口） */
@@ -5135,24 +7290,33 @@ export class AppController {
     return { ok: true, pluginId: res.manifest.id };
   }
 
-  /** 导出单个完整插件包（manifest + 静态文件 JSON，可直接分享/导入） */
-  async exportPluginBundle(pluginId: string): Promise<string> {
+  /** 导出单个完整插件包（manifest + 静态文件 + 可选私有 KV/Collection 数据备份） */
+  async exportPluginBundle(pluginId: string, opts?: { includeData?: boolean }): Promise<string> {
     const manifest = this.state.plugins.find((p) => p.id === pluginId);
     if (!manifest) throw new Error(`找不到插件 ${pluginId}`);
     const files = await this.getPluginFiles(pluginId);
+    let kvData: Record<string, unknown> | undefined;
+    if (opts?.includeData) {
+      const keys = await this.pluginKvKeys(pluginId);
+      if (keys.length) {
+        kvData = {};
+        for (const k of keys) kvData[k] = await this.pluginKvGet(pluginId, k);
+      }
+    }
     return JSON.stringify(
       {
         format: 'polaris-phone-plugin-bundle',
         version: 2,
         manifest,
         ...(Object.keys(files).length ? { files } : {}),
+        ...(kvData && Object.keys(kvData).length ? { kv: kvData } : {}),
       },
       null,
       2,
     );
   }
 
-  /** 导入单个完整插件包（自动兼容纯 manifest JSON 与 v2 bundle 包） */
+  /** 导入单个完整插件包（自动兼容纯 manifest JSON 与 v2 bundle 包，并支持恢复备份数据） */
   async importPluginBundle(raw: string): Promise<{ ok: boolean; manifest?: PluginManifest; error?: string }> {
     let parsed: unknown;
     try {
@@ -5161,10 +7325,22 @@ export class AppController {
       return { ok: false, error: '不是合法 JSON' };
     }
     if (parsed && typeof parsed === 'object' && (parsed as { format?: string }).format === 'polaris-phone-plugin-bundle') {
-      const b = parsed as { manifest?: unknown; files?: Record<string, string> };
-      return await this.deployPlugin(b.manifest, b.files);
+      const b = parsed as { manifest?: Record<string, unknown>; files?: Record<string, string>; kv?: Record<string, unknown> };
+      const taggedManifest =
+        b.manifest && typeof b.manifest === 'object' ? { ...b.manifest, source: 'import' as const } : b.manifest;
+      const res = await this.deployPlugin(taggedManifest, b.files);
+      if (res.ok && res.manifest && b.kv && typeof b.kv === 'object') {
+        for (const [k, v] of Object.entries(b.kv)) {
+          await this.pluginKvSet(res.manifest.id, k, v).catch(() => {});
+        }
+      }
+      return res;
     }
-    return this.installPlugin(parsed);
+    const tagged =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? { ...(parsed as Record<string, unknown>), source: 'import' as const }
+        : parsed;
+    return this.installPlugin(tagged);
   }
 
   // ------------------------------------------------------------ 共视可玩带学模式
@@ -6075,6 +8251,7 @@ export class AppController {
 
   private tempKv() {
     return {
+      lockKey: TEMP_FILES_NS,
       get: (k: string) => this.pluginKvGet(TEMP_FILES_NS, k),
       set: (k: string, v: unknown) => this.pluginKvSet(TEMP_FILES_NS, k, v),
       del: (k: string) => this.pluginKvDel(TEMP_FILES_NS, k),
@@ -6166,19 +8343,41 @@ export class AppController {
     );
   }
 
-  private keepAwake(on: boolean): void {
+  /** 引用计数保活协调器：多模块（流式生成/无限模式/语音朗读/跨应用）共用前台服务不互相误关 */
+  private setKeepAliveReason(
+    reason: string,
+    active: boolean,
+    meta?: { title?: string; text?: string; state?: string; mode?: 'task' | 'media' },
+  ): void {
+    if (active) this.keepAliveReasons.add(reason);
+    else this.keepAliveReasons.delete(reason);
     if (!this.bridge) return;
+    const anyActive = this.keepAliveReasons.size > 0;
     if (this.supports('keep_awake')) {
-      void this.bridge.native('keep_awake', { on }).catch(() => {});
+      void this.bridge.native('keep_awake', { on: this.keepAliveReasons.has('stream') }).catch(() => {});
     }
-    if (this.state.phonePrefs.bgKeepAlive && this.supports('bg.keepalive')) {
+    if (!this.supports('bg.keepalive')) return;
+    if (anyActive) {
+      const useMedia = this.keepAliveReasons.has('voice') || this.keepAliveReasons.has('autoFlow');
       void this.bridge.native('bg.keepalive', {
-        on,
-        title: 'Polaris 正在后台执行任务',
-        text: '切到其他应用或锁屏也会继续完成',
-        state: this.crossAppPaused ? 'paused' : 'running',
+        on: true,
+        title: meta?.title || (useMedia ? 'Polaris 语音与无限模式' : 'Polaris 正在后台执行任务'),
+        text: meta?.text || (useMedia ? '锁屏或切换应用继续播放与续跑' : '切到其他应用或锁屏也会继续完成'),
+        state: meta?.state || (this.crossAppPaused ? 'paused' : 'running'),
+        mode: meta?.mode || (useMedia ? 'media' : 'task'),
       }).catch(() => {});
+    } else if (!this.state.phonePrefs.bgKeepAlive) {
+      void this.bridge.native('bg.keepalive', { on: false }).catch(() => {});
     }
+  }
+
+  private keepAwake(on: boolean): void {
+    this.setKeepAliveReason('stream', on, {
+      title: 'Polaris 正在后台执行任务',
+      text: '切到其他应用或锁屏也会继续完成',
+      state: this.crossAppPaused ? 'paused' : 'running',
+      mode: 'task',
+    });
   }
 
   // ------------------------------------------------------------ 跨应用宣传录屏演播（v3.4）
@@ -6772,10 +8971,12 @@ export class AppController {
             .map((p) => ({ id: p.id, name: p.name, persona: p.persona }))
         : [];
       const seen = await loadSeenCache(this.chatroomKv());
+      const userProfile = this.assembleMemoryTextFor('android-proactive');
       const snapshot: OfflineProactiveSnapshot = {
         version: 1,
         syncedAt: Date.now(),
         city: this.state.settings.map?.transitCity?.trim() || '',
+        ...(userProfile ? { userProfile } : {}),
         llm,
         schedule: {
           enabled: bundle.schedule.enabled,
@@ -7043,7 +9244,7 @@ export class AppController {
 
   respondChatroomApproval(allow: boolean, skipAll = false): void {
     if (skipAll && allow) {
-      this.approvalsSuppressed = true;
+      this.chatroomApprovalsSuppressed = true;
     }
     const resolve = this.chatroomApprovalResolve;
     this.chatroomApprovalResolve = null;
@@ -7079,7 +9280,7 @@ export class AppController {
       const tools = this.activeTools(resolved.model.capabilities.vision, resolved.model.capabilities.tools);
       const needsApproval = makeApprovalPolicy(
         () => this.state.settings,
-        () => this.approvalsSuppressed,
+        () => this.chatroomApprovalsSuppressed,
       );
       if (tools.length > 0) {
         const res = await runAgentLoop({
@@ -7298,6 +9499,7 @@ export class AppController {
             llm: (c) => this.runChatroomLlm(c),
             getSearchConfig: () => this.state.settings.webSearch,
             getMemory: () => this.state.memory,
+            getMemorySummary: (hint) => this.assembleMemoryTextFor('chatroom', hint),
             getTrustedLocalHosts: () => this.state.settings.trustedLocalHosts,
             getCity: () => this.state.settings.map?.transitCity || '',
             browserExtract: this.supports('browser.open') ? (u) => this.browserExtractForWatch(u) : undefined,
@@ -7501,6 +9703,7 @@ export class AppController {
           kv: this.chatroomKv(),
           llm: (c) => this.runChatroomLlm(c),
           getMemory: () => this.state.memory,
+          getMemorySummary: (hint) => this.assembleMemoryTextFor('chatroom', hint),
         },
         targetId,
         clean || '[分享了一张图片]',
@@ -7579,10 +9782,14 @@ export class AppController {
   async rememberFromChatRoom(text: string): Promise<void> {
     const clean = text.trim().slice(0, 180);
     if (!clean) return;
-    if (!this.state.memory.includes(clean)) {
-      this.saveMemory([...this.state.memory, clean]);
-    }
-    this.toast('已记入长期记忆', 'info');
+    const res = await this.addMemoryItem({
+      text: clean,
+      scope: GLOBAL_MEMORY_SCOPE,
+      kind: 'fact',
+      source: 'chatroom',
+      reason: '聊天室一键收藏',
+    });
+    this.toast(res.deduped ? '已更新已有相似长期记忆' : '已记入长期记忆', 'info');
   }
 
   async upgradeChatroomPresets(): Promise<void> {

@@ -2,7 +2,6 @@
 import { useMemo, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
-import { getProviderModels } from '../core/settings.ts';
 import type { SessionMeta } from '../core/types.ts';
 import { Button, Icon, IconButton, relativeTime, Sheet } from './ui.tsx';
 
@@ -140,21 +139,13 @@ export function Drawer(): React.JSX.Element | null {
           ))}
         </div>
         <div className="pp-drawer-foot">
-          <button type="button" className="pp-drawer-link" onClick={() => app.openPanelHub('map')}>
+          <button type="button" className="pp-drawer-link" onClick={() => app.openPanelHub()}>
             <Icon name="apps" size={18} />
-            面板
+            面板中心
           </button>
-          <button type="button" className="pp-drawer-link" onClick={() => app.openSettings('models')}>
-            <Icon name="message" size={18} />
-            模型
-          </button>
-          <button type="button" className="pp-drawer-link" onClick={() => app.openSettings('plugins')}>
-            <Icon name="code" size={18} />
-            插件
-          </button>
-          <button type="button" className="pp-drawer-link" onClick={() => app.openSettings('general')}>
+          <button type="button" className="pp-drawer-link" onClick={() => app.openSettings('home')}>
             <Icon name="settings" size={18} />
-            设置
+            应用设置
           </button>
         </div>
       </nav>
@@ -164,71 +155,70 @@ export function Drawer(): React.JSX.Element | null {
           title="会话操作"
           onClose={() => setMenuFor(null)}
           footer={
-            <>
-              <Button
-                variant="soft"
-                onClick={() => {
-                  const s = sessions.find((x) => x.id === menuFor);
-                  if (s) setRenameFor({ id: s.id, title: s.title });
-                  setMenuFor(null);
-                }}
-              >
-                <Icon name="edit" size={16} /> 重命名
-              </Button>
-              <Button
-                variant="soft"
-                onClick={() => {
-                  void app.togglePinSession(menuFor);
-                  setMenuFor(null);
-                }}
-              >
-                <Icon name="pin" size={16} /> {sessions.find((x) => x.id === menuFor)?.pinned ? '取消置顶' : '置顶'}
-              </Button>
-              <Button
-                variant="soft"
-                onClick={() => {
-                  const s = sessions.find((x) => x.id === menuFor);
-                  const id = menuFor;
-                  setMenuFor(null);
-                  void app
-                    .exportSessionMarkdown(id)
-                    .then((md) => {
-                      const safe = (s?.title ?? '会话').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
-                      const name = `${safe}.md`;
-                      return app.saveTextFile(name, 'text/markdown', md).then((saved) => {
-                        if (!saved) {
-                          const blob = new Blob([md], { type: 'text/markdown' });
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = name;
-                          document.body.appendChild(a);
-                          a.click();
-                          a.remove();
-                          window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-                        }
-                      });
-                    })
-                    .catch((e) => app.toast(`导出失败：${e instanceof Error ? e.message : String(e)}`, 'error'));
-                }}
-              >
-                <Icon name="download" size={16} /> 导出 Markdown
-              </Button>
-              <Button
-                variant="danger"
-                onClick={() => {
-                  const s = sessions.find((x) => x.id === menuFor);
-                  if (s) setDeleteFor(s);
-                  setMenuFor(null);
-                }}
-              >
-                <Icon name="trash" size={16} /> 删除
-              </Button>
-            </>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const s = sessions.find((x) => x.id === menuFor);
+                if (s) setDeleteFor(s);
+                setMenuFor(null);
+              }}
+            >
+              <Icon name="trash" size={16} /> 删除会话
+            </Button>
           }
         >
-          <p className="pp-muted">对「{sessions.find((x) => x.id === menuFor)?.title}」做什么？</p>
-          <ModelLockSheet id={menuFor} onDone={() => setMenuFor(null)} />
+          <div className="pp-stack">
+            <p className="pp-muted">「{sessions.find((x) => x.id === menuFor)?.title}」</p>
+            <Button
+              variant="soft"
+              onClick={() => {
+                const s = sessions.find((x) => x.id === menuFor);
+                if (s) setRenameFor({ id: s.id, title: s.title });
+                setMenuFor(null);
+              }}
+            >
+              <Icon name="edit" size={16} /> 重命名
+            </Button>
+            <Button
+              variant="soft"
+              onClick={() => {
+                void app.togglePinSession(menuFor);
+                setMenuFor(null);
+              }}
+            >
+              <Icon name="pin" size={16} /> {sessions.find((x) => x.id === menuFor)?.pinned ? '取消置顶' : '置顶会话'}
+            </Button>
+            <Button
+              variant="soft"
+              onClick={() => {
+                const s = sessions.find((x) => x.id === menuFor);
+                const id = menuFor;
+                setMenuFor(null);
+                void app
+                  .exportSessionMarkdown(id)
+                  .then((md) => {
+                    const safe = (s?.title ?? '会话').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
+                    const name = `${safe}.md`;
+                    return app.saveTextFile(name, 'text/markdown', md).then((saved) => {
+                      if (!saved) {
+                        const blob = new Blob([md], { type: 'text/markdown' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = name;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+                      }
+                    });
+                  })
+                  .catch((e) => app.toast(`导出失败：${e instanceof Error ? e.message : String(e)}`, 'error'));
+              }}
+            >
+              <Icon name="download" size={16} /> 导出 Markdown
+            </Button>
+          </div>
         </Sheet>
       )}
 
@@ -262,46 +252,6 @@ export function Drawer(): React.JSX.Element | null {
 }
 
 type SessionTitle = { id: string; title: string; count: number; providerId?: string };
-
-function ModelLockSheet({ id, onDone }: { id: string; onDone: () => void }): React.JSX.Element {
-  const sessions = useStore(app.store, (s) => s.sessions);
-  const providers = useStore(app.store, (s) => s.settings.providers);
-  const activeRef = useStore(app.store, (s) => s.settings.activeModelRef);
-  const meta = sessions.find((s) => s.id === id);
-  const curPid = meta?.modelRef?.providerId ?? meta?.providerId ?? '';
-  const curMid = meta?.modelRef?.modelId ?? '';
-
-  const pick = (providerId: string | null, modelId?: string): void => {
-    void app.lockSessionModel(id, providerId ? { providerId, modelId: modelId || '' } : null);
-    onDone();
-  };
-
-  return (
-    <div className="pp-stack">
-      <div className="pp-card-title">会话模型锁</div>
-      <p className="pp-muted">锁定后这条会话固定使用选中的模型，不跟随全局默认。</p>
-      <button type="button" className={`pp-mlk-row${!curPid ? ' is-on' : ''}`} onClick={() => pick(null)}>
-        <span className="pp-mlk-name">跟随默认</span>
-        <span className="pp-muted">{activeRef?.modelId ?? '（未设置默认）'}</span>
-      </button>
-      {providers.map((p) =>
-        getProviderModels(p)
-          .filter((m) => m.kind !== 'image')
-          .map((m) => (
-            <button
-              key={`${p.id}:${m.id}`}
-              type="button"
-              className={`pp-mlk-row${curPid === p.id && (!curMid || curMid === m.id) ? ' is-on' : ''}`}
-              onClick={() => pick(p.id, m.id)}
-            >
-              <span className="pp-mlk-name">{m.label || m.id}</span>
-              <span className="pp-muted">{p.name || p.id}</span>
-            </button>
-          )),
-      )}
-    </div>
-  );
-}
 
 function RenameSheet({ id, title, onClose }: { id: string; title: string; onClose: () => void }): React.JSX.Element {
   const [value, setValue] = useState(title);

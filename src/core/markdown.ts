@@ -37,7 +37,7 @@ function startsBlock(lines: string[], i: number): boolean {
   return FENCE_OPEN.test(l) || HEADING.test(l) || QUOTE.test(l) || LIST_ITEM.test(l) || isTableStart(lines, i);
 }
 
-function renderTable(lines: string[], i: number): { html: string; next: number } {
+function renderTable(lines: string[], i: number, blockIdx: number, anchors: boolean): { html: string; next: number } {
   const header = splitRow(lines[i]) ?? [];
   i += 2;
   const rows: string[][] = [];
@@ -53,7 +53,8 @@ function renderTable(lines: string[], i: number): { html: string; next: number }
   const body = rows
     .map((r) => `<tr>${Array.from({ length: n }, (_, k) => cell('td', r[k] ?? '')).join('')}</tr>`)
     .join('');
-  return { html: `<div class="md-table-wrap"><table class="md-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`, next: i };
+  const mb = anchors ? ` data-mb="${blockIdx}"` : '';
+  return { html: `<div class="md-table-wrap"${mb}><table class="md-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`, next: i };
 }
 
 /** 行内语法。code span 先摘出来占位，避免其中的内容再被其它规则改写。 */
@@ -72,10 +73,13 @@ function inline(s: string): string {
   return t.replace(/\u0000(\d+)\u0000/g, (_m, n: string) => `<code>${codes[Number(n)] ?? ''}</code>`);
 }
 
-export function renderMarkdown(src: string): string {
+export function renderMarkdown(src: string, opts?: { blockAnchors?: boolean }): string {
+  const anchors = !!opts?.blockAnchors;
+  const mbAttr = (idx: number) => (anchors ? ` data-mb="${idx}"` : '');
   const lines = String(src ?? '').replace(/\r\n?/g, '\n').split('\n');
   const out: string[] = [];
   let i = 0;
+  let blockIdx = 0;
   while (i < lines.length) {
     const line = lines[i];
     const fence = FENCE_OPEN.exec(line);
@@ -85,7 +89,7 @@ export function renderMarkdown(src: string): string {
       while (i < lines.length && !FENCE_CLOSE.test(lines[i])) code.push(lines[i++]);
       if (i < lines.length) i += 1; // 跳过收尾的 ```
       const lang = /^[a-z0-9+-]{1,20}$/i.test(fence[1]) ? ` data-lang="${fence[1]}"` : '';
-      out.push(`<pre class="md-code"${lang}><code>${esc(code.join('\n'))}</code></pre>`);
+      out.push(`<pre class="md-code"${mbAttr(blockIdx++)}${lang}><code>${esc(code.join('\n'))}</code></pre>`);
       continue;
     }
     if (!line.trim()) {
@@ -96,12 +100,12 @@ export function renderMarkdown(src: string): string {
     if (h) {
       // 对话场景里一二级标题过大：统一降两级显示
       const lv = Math.min(h[1].length + 2, 6);
-      out.push(`<h${lv} class="md-h">${inline(h[2])}</h${lv}>`);
+      out.push(`<h${lv} class="md-h"${mbAttr(blockIdx++)}>${inline(h[2])}</h${lv}>`);
       i += 1;
       continue;
     }
     if (isTableStart(lines, i)) {
-      const t = renderTable(lines, i);
+      const t = renderTable(lines, i, blockIdx++, anchors);
       out.push(t.html);
       i = t.next;
       continue;
@@ -109,7 +113,7 @@ export function renderMarkdown(src: string): string {
     if (QUOTE.test(line)) {
       const rows: string[] = [];
       while (i < lines.length && QUOTE.test(lines[i])) rows.push(lines[i++].replace(/^\s*>\s?/, ''));
-      out.push(`<blockquote class="md-quote">${inline(rows.join('\n')).replace(/\n/g, '<br>')}</blockquote>`);
+      out.push(`<blockquote class="md-quote"${mbAttr(blockIdx++)}>${inline(rows.join('\n')).replace(/\n/g, '<br>')}</blockquote>`);
       continue;
     }
     const li = LIST_ITEM.exec(line);
@@ -128,14 +132,14 @@ export function renderMarkdown(src: string): string {
       }
       const tag = ordered ? 'ol' : 'ul';
       out.push(
-        `<${tag} class="md-list">${items.map((it) => `<li>${inline(it.join('\n')).replace(/\n/g, '<br>')}</li>`).join('')}</${tag}>`,
+        `<${tag} class="md-list"${mbAttr(blockIdx++)}>${items.map((it, liIdx) => `<li${anchors ? ` data-li="${liIdx}"` : ''}>${inline(it.join('\n')).replace(/\n/g, '<br>')}</li>`).join('')}</${tag}>`,
       );
       continue;
     }
     const para: string[] = [line];
     i += 1;
     while (i < lines.length && lines[i].trim() && !startsBlock(lines, i)) para.push(lines[i++]);
-    out.push(`<p class="md-p">${inline(para.join('\n')).replace(/\n/g, '<br>')}</p>`);
+    out.push(`<p class="md-p"${mbAttr(blockIdx++)}>${inline(para.join('\n')).replace(/\n/g, '<br>')}</p>`);
   }
   return out.join('');
 }

@@ -23,6 +23,7 @@ import {
 } from '../../core/model-catalog.ts';
 import { chatUrl } from '../../core/providers/openai.ts';
 import type { ThinkingEffort } from '../../core/types.ts';
+import { TokenLedgerPanel } from '../panels/TokenLedgerPanel.tsx';
 import { Button, Field, IconButton, Icon, Sheet, Toggle } from '../ui.tsx';
 
 const PRESETS: Array<{ name: string; url: string; protocol?: ProviderProtocol; chatPath?: string }> = [
@@ -69,6 +70,7 @@ export function ProvidersPage(): React.JSX.Element {
   const visionLabel = describeActiveVisionModel(settings);
   const [visionCfgOpen, setVisionCfgOpen] = useState(false);
   const [followupCfgOpen, setFollowupCfgOpen] = useState(false);
+  const [ledgerOpen, setLedgerOpen] = useState(false);
 
   const visionProviders = settings.providers.filter((p) => p.enabled !== false && !!p.baseUrl.trim());
   const patchVision = (patch: Partial<typeof settings.vision>): void => {
@@ -307,6 +309,19 @@ export function ProvidersPage(): React.JSX.Element {
         <Icon name="plus" size={18} />
         添加模型服务
       </Button>
+
+      <div className="pp-card pp-stack" style={{ marginTop: 12 }}>
+        <div className="pp-row">
+          <div className="pp-grow">
+            <div className="pp-card-title">Token 用量台账</div>
+            <div className="pp-muted pp-small">查看每日/每月输入输出用量、缓存命中率与模型分布</div>
+          </div>
+          <Button small variant="soft" onClick={() => setLedgerOpen((v) => !v)}>
+            {ledgerOpen ? '收起' : '查看用量'}
+          </Button>
+        </div>
+        {ledgerOpen && <TokenLedgerPanel />}
+      </div>
 
       {editing && (
         <ProviderSheet

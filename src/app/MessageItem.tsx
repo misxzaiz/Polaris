@@ -10,6 +10,7 @@ import { attachInlineCursor, renderMarkdown } from '../core/markdown.ts';
 import { highlightCode } from '../core/highlight.ts';
 import { groupBlocksForDisplay, isArtifactTool, type DisplayGroup, type ProcessStep } from '../core/blocks.ts';
 import { extractInlineFollowup } from '../core/followup.ts';
+import { TRANSLATE_LANGS, langLabelOf } from '../core/translate.ts';
 import type { ToolDef } from '../core/loop.ts';
 import { contentToText } from '../core/sessions.ts';
 import type { FilePart, ImagePart, Msg, MsgBlock } from '../core/types.ts';
@@ -169,8 +170,8 @@ function withCodeChrome(html: string): string {
 
 export function MarkdownView({ text, cursor = false }: { text: string; cursor?: boolean }) {
   const html = useMemo(() => {
-    const rendered = withCodeChrome(renderMarkdown(text));
-    return cursor ? attachInlineCursor(rendered) : rendered;
+    const base = withCodeChrome(renderMarkdown(text, { blockAnchors: true }));
+    return cursor ? attachInlineCursor(base) : base;
   }, [text, cursor]);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
 
@@ -217,7 +218,15 @@ export function MarkdownView({ text, cursor = false }: { text: string; cursor?: 
   );
 }
 
-export function UserBubble({ msg, busy = false }: { msg: Msg; busy?: boolean }) {
+export function UserBubble({
+  msg,
+  busy = false,
+  onEnsureTopVisible,
+}: {
+  msg: Msg;
+  busy?: boolean;
+  onEnsureTopVisible?: (el: HTMLElement) => void;
+}) {
   const sessionId = useStore(app.store, (s) => s.sessionId);
   const text = typeof msg.content === 'string' ? msg.content : null;
   const images = typeof msg.content === 'string' ? [] : msg.content.filter((p): p is ImagePart => p.type === 'image');
@@ -228,6 +237,32 @@ export function UserBubble({ msg, busy = false }: { msg: Msg; busy?: boolean }) 
   const [actionsOpen, setActionsOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(plain);
+  const [canFold, setCanFold] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  const msgRef = useRef<HTMLDivElement>(null);
+  const clipRef = useRef<HTMLDivElement>(null);
+
+  // 超长用户消息默认按半屏高度折叠（内容超出半屏上限 >56px 才启用）
+  useEffect(() => {
+    if (editing) return;
+    const el = clipRef.current;
+    if (!el) return;
+    const check = (): void => {
+      const limit = Math.min(Math.round((typeof window !== 'undefined' ? window.innerHeight : 780) * 0.46), 360);
+      setCanFold(el.scrollHeight > limit + 56);
+    };
+    check();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(check) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', check);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', check);
+    };
+  }, [editing, plain, images.length, files.length]);
+
+  const folded = canFold && !expanded;
 
   const saveEdit = (): void => {
     if (!sessionId || !draft.trim()) return;
@@ -237,7 +272,7 @@ export function UserBubble({ msg, busy = false }: { msg: Msg; busy?: boolean }) 
   };
 
   return (
-    <div className="pp-msg pp-msg-user">
+    <div ref={msgRef} className="pp-msg pp-msg-user" data-msg-id={msg.id} data-role="user">
       <div className="pp-user-col">
         {editing ? (
           <div className="pp-edit-box">
@@ -258,22 +293,43 @@ export function UserBubble({ msg, busy = false }: { msg: Msg; busy?: boolean }) 
             </div>
           </div>
         ) : (
-          <div className="pp-bubble" onClick={() => setActionsOpen((v) => !v)}>
-            {text && <div className="pp-bubble-text">{text}</div>}
-            {!text && note && <div className="pp-bubble-text">{note}</div>}
-            {images.length > 0 && (
-              <div className={`pp-thumbs${images.length > 1 ? ' is-multi' : ''}`}>
-                {images.map((p, i) => (
-                  <img key={i} src={`data:${p.mime};base64,${p.data}`} alt={p.name ?? '图片'} />
-                ))}
-              </div>
+          <div className={`pp-bubble${canFold ? ' is-foldable' : ''}${folded ? ' is-folded' : ''}`} onClick={() => setActionsOpen((v) => !v)}>
+            <div ref={clipRef} className={`pp-bubble-clip${folded ? ' is-folded' : ''}`}>
+              {text && <div className="pp-bubble-text" data-tb={0} data-mb={0}>{text}</div>}
+              {!text && note && <div className="pp-bubble-text" data-tb={0} data-mb={0}>{note}</div>}
+              {images.length > 0 && (
+                <div className={`pp-thumbs${images.length > 1 ? ' is-multi' : ''}`}>
+                  {images.map((p, i) => (
+                    <img key={i} src={`data:${p.mime};base64,${p.data}`} alt={p.name ?? '图片'} />
+                  ))}
+                </div>
+              )}
+              {files.map((f, i) => (
+                <div key={i} className="pp-chip">
+                  <Icon name="file" size={14} />
+                  <span className="pp-chip-text">{f.name}</span>
+                </div>
+              ))}
+              {folded && <div className="pp-bubble-fade" aria-hidden="true" />}
+            </div>
+            {canFold && (
+              <button
+                type="button"
+                className={`pp-bubble-foldbtn${expanded ? ' is-expanded' : ''}`}
+                data-testid={expanded ? 'user-msg-collapse' : 'user-msg-expand'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (expanded) {
+                    setExpanded(false);
+                    if (msgRef.current) onEnsureTopVisible?.(msgRef.current);
+                  } else {
+                    setExpanded(true);
+                  }
+                }}
+              >
+                {expanded ? '收起消息 ▴' : `展开全文${plain.length > 0 ? `（${plain.length} 字）` : ''} ▾`}
+              </button>
             )}
-            {files.map((f, i) => (
-              <div key={i} className="pp-chip">
-                <Icon name="file" size={14} />
-                <span className="pp-chip-text">{f.name}</span>
-              </div>
-            ))}
           </div>
         )}
         <div className="pp-msg-meta is-user">
@@ -348,6 +404,7 @@ export interface AssistantProps {
   toolMap: Map<string, ToolDef>;
   onRegenerate?: () => void;
   onContinue?: (boostSteps?: boolean) => void;
+  onScrollToTop?: (el: HTMLElement) => void;
 }
 
 function ThinkingBlock({ reasoning, streaming }: { reasoning: string; streaming: boolean }) {
@@ -375,7 +432,7 @@ function ThinkingBlock({ reasoning, streaming }: { reasoning: string; streaming:
   );
 }
 
-export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap, onRegenerate, onContinue }: AssistantProps) {
+export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap, onRegenerate, onContinue, onScrollToTop }: AssistantProps) {
   const sessionId = useStore(app.store, (s) => s.sessionId);
   const compactMsgs = useStore(app.store, (s) => s.settings.ui.chrome.compactMessages);
   const throttleMs = useStore(app.store, (s) => s.settings.runtime.renderThrottleMs);
@@ -400,6 +457,38 @@ export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap,
   const stopped = msg?.stopped;
   const [copied, setCopied] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [isLong, setIsLong] = useState(false);
+  const [inlineTr, setInlineTr] = useState<{ open: boolean; to: string; resolvedTo?: string; dst: string; loading: boolean; error: string } | null>(null);
+  const msgRef = useRef<HTMLDivElement>(null);
+
+  const runInlineTranslate = async (overrideTo?: string): Promise<void> => {
+    if (!text.trim()) return;
+    const targetTo = overrideTo ?? inlineTr?.to ?? app.state.settings.translate.defaultTarget ?? 'auto';
+    setInlineTr({ open: true, to: targetTo, dst: inlineTr?.dst ?? '', loading: true, error: '' });
+    try {
+      const r = await app.translateText(text, { to: targetTo, saveHistory: true });
+      setInlineTr({ open: true, to: targetTo, resolvedTo: r.to, dst: r.dst, loading: false, error: '' });
+    } catch (e) {
+      setInlineTr({ open: true, to: targetTo, dst: '', loading: false, error: app.errorText(e) });
+    }
+  };
+
+  useEffect(() => {
+    if (streaming || !msg) {
+      setIsLong(false);
+      return;
+    }
+    const el = msgRef.current;
+    if (!el) return;
+    const check = (): void => {
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 780;
+      setIsLong(el.offsetHeight > Math.max(360, Math.round(vh * 0.55)));
+    };
+    check();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(check) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [streaming, msg?.id, text.length]);
 
   const copy = (): void => {
     void navigator.clipboard?.writeText(text);
@@ -412,14 +501,15 @@ export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap,
 
   return (
     <MessageErrorBoundary>
-      <div className="pp-msg pp-msg-assistant">
-        {grouped && grouped.length > 0 ? (
-          grouped.map((g, idx) => {
+      <div ref={msgRef} className="pp-msg pp-msg-assistant" data-msg-id={msg?.id} data-role="assistant">
+        {grouped && grouped.length > 0 ? (() => {
+          let tbSeq = 0;
+          return grouped.map((g, idx) => {
             if (g.kind === 'text') {
-              // 只有当前最后活跃块本身是文本且无正在执行的工具时，才把光标内联贴在字尾
               const showCursor = streaming && !hasRunningTool && idx === grouped.length - 1;
+              const tbIdx = tbSeq++;
               return (
-                <div key={`t-${idx}`} className="pp-body">
+                <div key={`t-${idx}`} className="pp-body" data-tb={tbIdx}>
                   <MarkdownView text={g.text} cursor={showCursor} />
                 </div>
               );
@@ -435,11 +525,11 @@ export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap,
               );
             }
             return <ProcessGroup key={`p-${idx}`} steps={g.steps} streaming={streaming} toolMap={toolMap} />;
-          })
-        ) : (
+          });
+        })() : (
           <>
             {text && (
-              <div className="pp-body">
+              <div className="pp-body" data-tb={0}>
                 <MarkdownView text={text} cursor={streaming && !hasRunningTool && tools.length === 0} />
               </div>
             )}
@@ -526,6 +616,54 @@ export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap,
           </div>
         )}
 
+        {/* 原地双语译文区（由「更多 → 翻译此条回复」展开，不污染对话历史） */}
+        {inlineTr?.open && (
+          <div className="pp-msg-tr" data-testid="msg-inline-translate">
+            <div className="pp-msg-tr-head">
+              <Icon name="globe" size={13} />
+              <select
+                className="pp-tr-lang-sel"
+                aria-label="本条译文目标语言"
+                value={inlineTr.to}
+                onChange={(e) => void runInlineTranslate(e.target.value)}
+              >
+                {TRANSLATE_LANGS.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.code === 'auto' ? '自动互译' : `译为 ${l.label}`}
+                  </option>
+                ))}
+              </select>
+              {inlineTr.resolvedTo && <span className="pp-muted pp-small">→ {langLabelOf(inlineTr.resolvedTo)}</span>}
+              <span className="pp-grow" />
+              {inlineTr.dst && (
+                <button
+                  type="button"
+                  className="pp-mini-btn"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(inlineTr.dst);
+                    app.toast('译文已复制', 'info');
+                  }}
+                >
+                  复制
+                </button>
+              )}
+              <button type="button" className="pp-mini-btn" onClick={() => setInlineTr(null)}>
+                收起
+              </button>
+            </div>
+            {inlineTr.loading ? (
+              <div className="pp-row pp-muted pp-small">
+                <Spinner size={13} />
+                <span>正在翻译本条回复…</span>
+              </div>
+            ) : inlineTr.error ? (
+              <div className="pp-note pp-note-error">{inlineTr.error}</div>
+            ) : (
+              <div className="pp-msg-tr-body">{inlineTr.dst}</div>
+            )}
+          </div>
+        )}
+
         {/* 元信息行（时间点 / 流式实时跳秒 / 耗时 / 模型名）与精炼操作条 */}
         <div className="pp-asst-foot">
           <div className="pp-msg-meta">
@@ -553,18 +691,28 @@ export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap,
           </div>
           {!streaming && msg && (
             <div className="pp-actions">
+              {isLong && onScrollToTop && (
+                <IconButton
+                  label="回到本条消息顶部"
+                  data-testid="msg-scroll-top"
+                  onClick={() => msgRef.current && onScrollToTop(msgRef.current)}
+                >
+                  <Icon name="toTop" size={15} />
+                </IconButton>
+              )}
               {text && (
                 <IconButton label={copied ? '已复制' : '复制'} onClick={copy}>
                   <Icon name={copied ? 'check' : 'copy'} size={15} />
                 </IconButton>
               )}
               {!compactMsgs && text && (
-                <IconButton label="按本条回复分片排入本地画廊" onClick={() => app.galleryEnqueueFromText(text)}>
-                  <Icon name="image" size={15} />
-                </IconButton>
-              )}
-              {!compactMsgs && text && (
-                <IconButton label="朗读回复" onClick={() => void app.speak(text).catch((e) => app.toast(app.errorText(e), 'error'))}>
+                <IconButton
+                  label="从此连播语音"
+                  onClick={() => {
+                    if (sessionId && msg?.id) void app.playVoiceFromMessage(sessionId, msg.id);
+                    else void app.speak(text).catch((e) => app.toast(app.errorText(e), 'error'));
+                  }}
+                >
                   <Icon name="volume" size={15} />
                 </IconButton>
               )}
@@ -583,27 +731,50 @@ export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap,
         {moreOpen && msg && (
           <Sheet title="消息操作" onClose={() => setMoreOpen(false)}>
             <div className="pp-stack">
-              {compactMsgs && text && (
-                <>
-                  <Button
-                    variant="soft"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      void app.speak(text).catch((e) => app.toast(app.errorText(e), 'error'));
-                    }}
-                  >
-                    <Icon name="volume" size={16} /> 朗读本条回复
-                  </Button>
-                  <Button
-                    variant="soft"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      app.galleryEnqueueFromText(text);
-                    }}
-                  >
-                    <Icon name="image" size={16} /> 分片排入本地画廊
-                  </Button>
-                </>
+              {text && (
+                <Button
+                  variant="soft"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    if (sessionId && msg?.id) void app.playVoiceFromMessage(sessionId, msg.id, { continuous: true });
+                    else void app.speak(text).catch((e) => app.toast(app.errorText(e), 'error'));
+                  }}
+                >
+                  <Icon name="volume" size={16} /> 从此条连续朗读
+                </Button>
+              )}
+              {text && sessionId && msg?.id && (
+                <Button
+                  variant="soft"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void app.playVoiceFromMessage(sessionId, msg.id, { continuous: false });
+                  }}
+                >
+                  <Icon name="volume" size={16} /> 仅朗读本条
+                </Button>
+              )}
+              {text && (
+                <Button
+                  variant="soft"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void runInlineTranslate();
+                  }}
+                >
+                  <Icon name="globe" size={16} /> 翻译此条回复
+                </Button>
+              )}
+              {text && (
+                <Button
+                  variant="soft"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    app.galleryEnqueueFromText(text);
+                  }}
+                >
+                  <Icon name="image" size={16} /> 分片排入本地画廊
+                </Button>
               )}
               {sessionId && (
                 <Button

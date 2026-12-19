@@ -189,4 +189,47 @@ describe('media push & pure-TS Excel/ZIP/Voice/Video engine v3.7', () => {
     assert.equal(vidOut.card.data.mediaItems[0].url, 'https://example.com/demo.mp4');
     assert.equal(floated.length, 1);
   });
+
+  it('builds and parses large multi-column .xlsx (>120KB XML) without TransformStream backpressure deadlock', async () => {
+    const headers = ['序号', '日期', '部门', '姓名', '项目名称', '分类', '单价', '数量', '小计', '状态', '审批人', '备注说明'];
+    const rows = Array.from({ length: 300 }, (_, i) => [
+      String(i + 1),
+      `2026-12-${String((i % 28) + 1).padStart(2, '0')}`,
+      `研发中心-${i % 6}组`,
+      `成员${i + 1}`,
+      `移动端离线数据处理与性能优化专项任务 #${i + 1}`,
+      i % 2 === 0 ? '差旅报销' : '采购支出',
+      String(((i % 50) + 10) * 1.5),
+      String((i % 9) + 1),
+      String((((i % 50) + 10) * 1.5 * ((i % 9) + 1)).toFixed(2)),
+      i % 3 === 0 ? '已审批' : '待复核',
+      `主管${(i % 4) + 1}`,
+      `包含特殊字符 <测试> & "引号" 以及较长中文描述用于确保工作表 XML 超过 120KB 缓冲水位 (${i})`,
+    ]);
+
+    const xlsxBytes = await buildXlsxBytes([{ name: '年度明细', headers, rows }]);
+    assert.ok(xlsxBytes.byteLength > 2000);
+    const parsed = await parseXlsxBytes(xlsxBytes);
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].rows.length, 300);
+    assert.equal(parsed[0].rows[0][4], rows[0][4]);
+    assert.equal(parsed[0].rows[299][11], rows[299][11]);
+
+    // 同步验证 make_sheet + push_media 端到端链路
+    const kv = makeTempKv();
+    const tools = buildMediaTools({
+      tempKv: kv,
+      relay: async () => new Response('', { status: 404 }),
+      getGalleryItems: () => [],
+      getCurrentSessionId: () => 's_large',
+    });
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    assert.ok((byName.make_sheet.timeoutMs ?? 0) > 0, 'make_sheet should define a safeguard timeoutMs');
+    assert.ok((byName.push_media.timeoutMs ?? 0) > 0, 'push_media should define a safeguard timeoutMs');
+
+    const sheetOut = await byName.make_sheet.run({ title: '大表测试', headers, rows });
+    const tempPath = sheetOut.card.data.mediaItems[0].tempPath;
+    const pushed = await byName.push_media.run({ path: tempPath, title: '回推大表' });
+    assert.equal(pushed.card.data.mediaItems[0].sheets[0].rows.length, 300);
+  });
 });

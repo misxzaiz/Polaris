@@ -49,8 +49,8 @@ export function SuggestionsPanel(): React.JSX.Element {
     <div className="pp-stack" data-testid="suggestions-panel">
       <div className="pp-card pp-stack">
         <div className="pp-row">
-          <input className="pp-input pp-grow" value={text} onChange={(e) => setText(e.target.value)} placeholder="新增一条开场推荐提问…" />
-          <input className="pp-input" style={{ width: 68 }} value={cat} onChange={(e) => setCat(e.target.value)} placeholder="分类" />
+          <input className="pp-input pp-input-block pp-grow" value={text} onChange={(e) => setText(e.target.value)} placeholder="新增一条开场推荐提问…" />
+          <input className="pp-input pp-input-block" style={{ width: 68 }} value={cat} onChange={(e) => setCat(e.target.value)} placeholder="分类" />
           <Button small variant="primary" disabled={!text.trim()} onClick={() => void add()}>添加</Button>
         </div>
       </div>
@@ -62,6 +62,7 @@ export function SuggestionsPanel(): React.JSX.Element {
             className="pp-app-main pp-grow"
             onClick={() => {
               app.closePanelHub();
+              app.closeSettings();
               void app.send(item.text);
             }}
           >

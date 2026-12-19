@@ -287,6 +287,21 @@ export function WebBrowserDock(): React.JSX.Element | null {
           >
             {isFull ? '退全屏' : '全屏'}
           </button>
+          <button
+            type="button"
+            className="pp-mini-btn"
+            data-testid="webb-translate-page"
+            onClick={() => {
+              setMoreOpen(false);
+              if (app.supports('browser.translate')) {
+                void app.translateActiveBrowserPage().catch((e) => app.toast(app.errorText(e), 'error'));
+              } else {
+                app.openPanelHub('translate', { url: wb.url, autoRun: true });
+              }
+            }}
+          >
+            译页
+          </button>
           <a
             className="pp-mini-btn"
             href={wb.bvid ? `https://www.bilibili.com/video/${wb.bvid}` : wb.url}

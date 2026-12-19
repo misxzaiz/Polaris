@@ -65,7 +65,7 @@ final class LocalServer {
      *  img-src 额外放行 https:：地图卡片要加载 OSM/Esri 的公开瓦片（只是图片，不执行代码）。 */
     private static final String CSP =
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
-                    + "font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'self' blob:; "
+                    + "media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'self' blob:; "
                     + "base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
     /** 沙箱隔离策略：用于插件 HTML 与实时 HTML 预览。opaque origin 无法碰宿主 Cookie/存储，同时允许单页内联脚本与样式。 */

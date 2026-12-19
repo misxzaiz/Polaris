@@ -151,11 +151,21 @@ export function createWebBridge(): NativeBridge {
         return new Promise<T>((resolve, reject) => {
           const rec = new Ctor();
           rec.lang = argStr(args, 'lang') || 'zh-CN';
-          rec.interimResults = false;
+          rec.interimResults = true;
           rec.maxAlternatives = 1;
           let got = '';
           rec.onresult = (e) => {
-            got = e.results[0]?.[0]?.transcript ?? '';
+            let full = '';
+            const results = (e as unknown as { results?: ArrayLike<{ 0?: { transcript?: string } }> }).results;
+            if (results) {
+              for (let i = 0; i < results.length; i++) {
+                full += results[i]?.[0]?.transcript ?? '';
+              }
+            }
+            if (full) {
+              got = full;
+              window.dispatchEvent(new CustomEvent('polaris:speech-partial', { detail: { text: full } }));
+            }
           };
           rec.onerror = (e) => reject(new BridgeError('listen', e.error === 'not-allowed' ? '没有麦克风权限' : '语音识别失败'));
           rec.onend = () => resolve({ text: got } as T);

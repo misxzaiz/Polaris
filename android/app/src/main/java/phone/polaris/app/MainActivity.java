@@ -108,7 +108,7 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
         files = new ShareFiles(this);
         files.reset();
         cleanDir(new File(getCacheDir(), "camera"));
-        speaker = new Speaker(this);
+        speaker = new Speaker(this, events);
 
         FrameLayout outer = new FrameLayout(this);
         fullscreenLayer = new FrameLayout(this);
@@ -223,6 +223,7 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
     protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
         ProactiveAlarmReceiver.attachEvents(null);
+        PolarisKeepAliveService.attachEvents(null);
         if (events != null) events.setListener(null);
         if (browserEngine != null) {
             browserEngine.destroy();
@@ -318,6 +319,19 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
         });
     }
 
+    @Override
+    public void dispatchVoiceLevel(float level, boolean speaking) {
+        final float clamped = Math.max(0f, Math.min(1f, level));
+        main.post(() -> {
+            if (web != null) {
+                String js = String.format(Locale.US,
+                        "window.dispatchEvent(new CustomEvent('polaris:voice-level',{detail:{level:%.3f,speaking:%s}}))",
+                        clamped, speaking ? "true" : "false");
+                web.evaluateJavascript(js, null);
+            }
+        });
+    }
+
     // ------------------------------------------------------------ 系统入口：分享、选中文字、配对链接
 
     private void handleIntent(Intent intent) {
@@ -342,7 +356,11 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
         if (Intent.ACTION_PROCESS_TEXT.equals(action)) {
             CharSequence selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
             String text = selected == null ? "" : selected.toString().trim();
-            if (!text.isEmpty()) events.emit(Events.SHARE, json("text", text));
+            if (!text.isEmpty()) {
+                boolean isTranslate = intent.getComponent() != null
+                        && intent.getComponent().getClassName().endsWith(".TranslateProcessTextAlias");
+                events.emit(Events.SHARE, isTranslate ? json("text", text, "mode", "translate") : json("text", text));
+            }
             return;
         }
         Uri data = intent.getData();
@@ -542,7 +560,7 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
         s.setGeolocationEnabled(false); // 定位走原生能力，不用 WebView 自己的弹窗
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setTextZoom(Math.min(115, s.getTextZoom())); // 跟随系统的字体大小，但放大得太多会把版面挤坏
-        s.setMediaPlaybackRequiresUserGesture(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);

@@ -1,11 +1,14 @@
 /** 应用外壳：对话 / 设置 / 抽屉 / 工作台面板中心 / 提示条，以及系统返回键处理。 */
-import { Component, Suspense, lazy, useEffect, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Suspense, lazy, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { ChatScreen } from './ChatScreen.tsx';
 import { DesktopPetLayer } from './DesktopPetLayer.tsx';
 import { Drawer } from './Drawer.tsx';
 import { FloatingOrbs } from './FloatingOrbs.tsx';
+import { VoiceFlowOrb } from './VoiceFlowOrb.tsx';
+import { TranslateOverlay } from './TranslateOverlay.tsx';
+import { handleFullscreenPopstate } from './useFullscreenLayer.ts';
 import { Icon } from './ui.tsx';
 
 const LazyPanelHub = lazy(() => import('./PanelHub.tsx').then((m) => ({ default: m.PanelHub })));
@@ -71,6 +74,8 @@ export function App(): React.JSX.Element {
   const page = useStore(app.store, (s) => s.page);
   const drawerOpen = useStore(app.store, (s) => s.drawerOpen);
   const panelHubOpen = useStore(app.store, (s) => s.panelHubOpen);
+  const sessionSettingsOpen = useStore(app.store, (s) => s.sessionSettingsOpen);
+  const quickTranslateOpen = useStore(app.store, (s) => s.quickTranslate !== null);
   const studyActive = useStore(app.store, (s) => s.studyActive);
   const appearance = useStore(app.store, (s) => s.settings.appearance);
   const chrome = useStore(app.store, (s) => s.settings.ui.chrome);
@@ -110,16 +115,41 @@ export function App(): React.JSX.Element {
 
   useEffect(() => {
     const onPop = (): void => {
+      if (handleFullscreenPopstate()) return;
+      if (app.state.quickTranslate) {
+        app.closeQuickTranslate();
+        return;
+      }
       if (app.state.chatroomConfigOpen) {
         app.setChatroomConfigOpen(false);
         return;
       }
+      if (app.state.sessionSettingsOpen) {
+        app.closeSessionSettings();
+        return;
+      }
       if (app.state.panelHubOpen) {
+        if (app.state.panelHubView === 'panel' && !app.state.panelHubDirect) {
+          app.showPanelHubHome();
+          history.pushState({ ppOverlay: true }, '');
+          return;
+        }
         app.closePanelHub();
         return;
       }
-      if (app.state.drawerOpen) app.setDrawer(false);
-      if (app.state.page === 'settings') app.closeSettings();
+      if (app.state.drawerOpen) {
+        app.setDrawer(false);
+        return;
+      }
+      if (app.state.page === 'settings') {
+        if (app.state.section !== 'home' && !app.state.settingsDirect) {
+          app.setSection('home');
+          history.pushState({ ppOverlay: true }, '');
+          return;
+        }
+        app.closeSettings();
+        return;
+      }
       if (app.state.page === 'chatroom') app.closeChatRoom();
     };
     window.addEventListener('popstate', onPop);
@@ -127,11 +157,11 @@ export function App(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
-    const overlay = drawerOpen || panelHubOpen || page === 'settings' || page === 'chatroom';
+    const overlay = drawerOpen || panelHubOpen || sessionSettingsOpen || quickTranslateOpen || page === 'settings' || page === 'chatroom';
     const pushed = !!history.state?.ppOverlay;
     if (overlay && !pushed) history.pushState({ ppOverlay: true }, '');
     else if (!overlay && pushed) history.back();
-  }, [drawerOpen, panelHubOpen, page]);
+  }, [drawerOpen, panelHubOpen, sessionSettingsOpen, quickTranslateOpen, page]);
 
   return (
     <ErrorBoundary>
@@ -158,9 +188,55 @@ export function App(): React.JSX.Element {
           )}
           <DesktopPetLayer />
           {!studyActive && <FloatingOrbs />}
+          <VoiceFlowOrb />
+          <TranslateOverlay />
         </>
       )}
+      <SandboxDialog />
       <Toast />
     </ErrorBoundary>
+  );
+}
+
+function SandboxDialog(): React.JSX.Element | null {
+  const dlg = useStore(app.store, (s) => s.sandboxDialog);
+  const [val, setVal] = useState('');
+
+  useEffect(() => {
+    setVal('');
+  }, [dlg?.id]);
+
+  if (!dlg) return null;
+  const cancel = (): void => app.resolveSandboxDialog(dlg.kind === 'confirm' ? false : null);
+  const confirm = (): void => app.resolveSandboxDialog(dlg.kind === 'confirm' ? true : val);
+
+  return (
+    <div className="pp-dialog-backdrop" role="presentation" onClick={cancel}>
+      <div className="pp-dialog-card" role="dialog" aria-modal="true" aria-label={dlg.title} onClick={(e) => e.stopPropagation()}>
+        <div className="pp-dialog-title">{dlg.title}</div>
+        {dlg.message && <div className="pp-dialog-msg">{dlg.message}</div>}
+        {dlg.kind === 'prompt' && (
+          <input
+            className="pp-input pp-input-block"
+            autoFocus
+            value={val}
+            onChange={(e) => setVal(e.target.value)}
+            placeholder={dlg.placeholder || '请输入…'}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') confirm();
+              if (e.key === 'Escape') cancel();
+            }}
+          />
+        )}
+        <div className="pp-dialog-actions">
+          <button type="button" className="pp-mini-btn" onClick={cancel}>
+            {dlg.cancelLabel ?? '取消'}
+          </button>
+          <button type="button" className="pp-mini-btn on" onClick={confirm}>
+            {dlg.confirmLabel ?? '确认'}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

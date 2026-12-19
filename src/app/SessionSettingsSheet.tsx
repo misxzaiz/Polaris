@@ -1,10 +1,8 @@
 /**
- * 会话设置统一上拉面板（SessionSettingsSheet）：
- * 收口原本散落在输入框工具栏的所有低频/中频控制，按 4 个清晰标签页组织：
- * 1. 模型（供应商 → 多模型选择、能力徽章、思考强度、会话级模型锁）
- * 2. 提示·输入（提示词档位、多标签提示词、快捷短语、回车发送、全屏编辑）
- * 3. 执行·权限（AI 自主权限档位 strict/balanced/yolo、长任务、小说流、停靠位、能力速览）
- * 4. 队列·导出（本会话待发队列、导出 Markdown、工作台入口）
+ * 会话设置统一上拉面板（SessionSettingsSheet，极简 2 栏纯会话版）：
+ * 只保留「此刻这条对话怎么跑」的高频控制，告别与全局应用设置的重复混装：
+ * 1. 模型与思考（仅本会话 / 全局默认、思考强度、按供应商选模型）
+ * 2. 对话与模式（待发队列[条件]、电脑专注与工作区[在线时]、对话模式单选[常规/带学/小说流]、提示词档位与标签点亮、AI 权限、压缩与导出）
  */
 import { useEffect, useState } from 'react';
 import { app } from './controller.ts';
@@ -14,16 +12,14 @@ import {
   resolveActiveModel,
   type AutonomyMode,
   type PromptMode,
-  type StageDockPos,
 } from '../core/settings.ts';
 import { formatTokenCount } from '../core/model-catalog.ts';
-import { newId } from '../core/sessions.ts';
 import { STUDY_STYLE_META, type StudyStyle } from '../core/study.ts';
-import { DEFAULT_FOLLOWUP_TEMPLATE } from '../core/followup.ts';
+import { AUTO_FLOW_PRESETS, type AutoFlowPreset, type AutoFlowTriggerMode } from '../core/auto-flow.ts';
 import type { ThinkingEffort } from '../core/types.ts';
-import { Button, Icon, Sheet, Toggle } from './ui.tsx';
+import { Button, Field, Icon, Sheet, Toggle } from './ui.tsx';
 
-type TabId = 'model' | 'prompt' | 'exec' | 'queue';
+type ActiveTab = 'model' | 'session';
 
 const EFFORT_OPTIONS: Array<{ id: ThinkingEffort | ''; label: string }> = [
   { id: '', label: '默认' },
@@ -36,9 +32,9 @@ const EFFORT_OPTIONS: Array<{ id: ThinkingEffort | ''; label: string }> = [
 ];
 
 const AUTONOMY_OPTIONS: Array<{ id: AutonomyMode; label: string; desc: string }> = [
-  { id: 'strict', label: '保守', desc: '改配置/装插件/电脑写操作均先确认' },
-  { id: 'balanced', label: '标准', desc: '记忆/预览/面板直通，关键写操作确认' },
-  { id: 'yolo', label: '自由', desc: 'AI 自主改配置、热部署插件、电脑全自动' },
+  { id: 'strict', label: '保守', desc: '写操作与改配置均先确认' },
+  { id: 'balanced', label: '标准', desc: '常用直通，关键写操作确认' },
+  { id: 'yolo', label: '自由', desc: '全自动放行，免逐条确认' },
 ];
 
 const PROMPT_MODES: Array<{ id: PromptMode; label: string; desc: string }> = [
@@ -49,12 +45,8 @@ const PROMPT_MODES: Array<{ id: PromptMode; label: string; desc: string }> = [
 
 export function SessionSettingsSheet({
   onClose,
-  onInsertPhrase,
-  onOpenExpand,
 }: {
   onClose: () => void;
-  onInsertPhrase: (phrase: string) => void;
-  onOpenExpand: () => void;
 }): React.JSX.Element {
   const settings = useStore(app.store, (s) => s.settings);
   const sessionId = useStore(app.store, (s) => s.sessionId);
@@ -62,30 +54,47 @@ export function SessionSettingsSheet({
   const queued = useStore(app.store, (s) => s.queuedTexts);
   const novelState = useStore(app.store, (s) => s.novelState);
   const studyActive = useStore(app.store, (s) => s.studyActive);
+  const computerAvailable = useStore(app.store, (s) => s.capStatus.computer?.available === true);
+  const computerInfo = useStore(app.store, (s) => s.capStatus.computer?.info ?? null);
+  const workMode = useStore(app.store, (s) => s.activeWorkMode);
+  const activeWs = useStore(app.store, (s) => s.activeComputerWorkspace);
 
-  const tab = useStore(app.store, (s) => s.sessionSettingsTab);
-  const setTab = (next: TabId): void => app.openSessionSettings(next);
+  const rawTab = useStore(app.store, (s) => s.sessionSettingsTab);
+  const tab: ActiveTab = rawTab === 'model' ? 'model' : 'session';
+  const setTab = (next: ActiveTab): void => app.openSessionSettings(next);
+
   const [lockMode, setLockMode] = useState<'session' | 'global'>(() => (sessionId ? 'session' : 'global'));
   useEffect(() => {
     if (!sessionId) setLockMode('global');
   }, [sessionId]);
-  const [newTagName, setNewTagName] = useState('');
-  const [newTagText, setNewTagText] = useState('');
-  const [newPhrase, setNewPhrase] = useState('');
-  const [followupAdvOpen, setFollowupAdvOpen] = useState(false);
-
-  const patchFollowup = (patch: Partial<typeof settings.followup>): void => {
-    app.updateSettings((s) => ({ ...s, followup: { ...s.followup, ...patch } }));
-  };
-  const enabledProviders = settings.providers.filter((p) => p.enabled !== false && !!p.baseUrl.trim());
-  const followupModelDesc =
-    settings.followup.providerId && settings.followup.modelId
-      ? `专用模型：${settings.followup.modelId}`
-      : '随回复同出（零额外等待）';
 
   const curMeta = sessions.find((s) => s.id === sessionId);
   const resolved = resolveActiveModel(settings, curMeta?.modelRef, curMeta?.providerId);
   const isLocked = !!(curMeta?.modelRef || curMeta?.providerId);
+  const wsNames = Object.keys(settings.computer.workspaces);
+  const curWs = activeWs || settings.computer.defaultWorkspace || '';
+  const isComputerFocus = workMode === 'computer';
+
+  const activeChatMode: 'normal' | 'study' | 'novel' = studyActive ? 'study' : settings.novel.enabled ? 'novel' : 'normal';
+
+  const switchChatMode = (mode: 'normal' | 'study' | 'novel'): void => {
+    if (mode === 'study') {
+      if (settings.novel.enabled) {
+        app.updateSettings({ novel: { ...settings.novel, enabled: false } });
+        app.stopNovel(sessionId);
+      }
+      if (!studyActive) app.toggleStudyMode(true);
+    } else if (mode === 'novel') {
+      if (studyActive) app.toggleStudyMode(false);
+      app.updateSettings({ novel: { ...settings.novel, enabled: true } });
+    } else {
+      if (studyActive) app.toggleStudyMode(false);
+      if (settings.novel.enabled) {
+        app.updateSettings({ novel: { ...settings.novel, enabled: false } });
+        app.stopNovel(sessionId);
+      }
+    }
+  };
 
   const pickModel = (providerId: string, modelId: string, effort?: ThinkingEffort | null, toastMsg?: string): void => {
     const ref = { providerId, modelId, ...(effort ? { effort } : {}) };
@@ -114,18 +123,6 @@ export function SessionSettingsSheet({
       ? settings.activePromptTagIds.filter((x) => x !== id)
       : [...settings.activePromptTagIds, id];
     app.updateSettings({ activePromptTagIds: ids });
-  };
-
-  const addTag = (): void => {
-    const name = newTagName.trim();
-    if (!name) return;
-    const id = newId('pt');
-    app.updateSettings({
-      promptTags: [...settings.promptTags, { id, name, text: newTagText.trim() }],
-      activePromptTagIds: [...settings.activePromptTagIds, id],
-    });
-    setNewTagName('');
-    setNewTagText('');
   };
 
   const exportMd = (): void => {
@@ -158,10 +155,8 @@ export function SessionSettingsSheet({
     <Sheet title="会话设置" onClose={onClose}>
       <div className="pp-ss-tabs" role="tablist">
         {([
-          ['model', '模型'],
-          ['prompt', '提示·输入'],
-          ['exec', '执行·权限'],
-          ['queue', `队列${queued.length ? `(${queued.length})` : ''}`],
+          ['model', '模型与思考'],
+          ['session', `对话与模式${queued.length ? `(${queued.length})` : ''}`],
         ] as const).map(([id, label]) => (
           <button
             key={id}
@@ -178,7 +173,7 @@ export function SessionSettingsSheet({
 
       {tab === 'model' && (
         <div className="pp-stack">
-          <div className="pp-row">
+          <div className="pp-row pp-wrap-row">
             <div className="pp-seg">
               <button
                 type="button"
@@ -216,7 +211,7 @@ export function SessionSettingsSheet({
                 app.openSettings('models');
               }}
             >
-              管理供应商
+              管理模型服务
             </button>
           </div>
 
@@ -243,7 +238,7 @@ export function SessionSettingsSheet({
 
           {settings.providers.length === 0 ? (
             <div className="pp-card pp-muted">
-              还没有模型服务，点右上角「管理供应商」添加（支持一供应商配多个模型）。
+              还没有模型服务，点上方「管理模型服务」添加（支持一供应商配多个模型）。
             </div>
           ) : (
             <div className="pp-stack">
@@ -289,8 +284,261 @@ export function SessionSettingsSheet({
         </div>
       )}
 
-      {tab === 'prompt' && (
+      {tab === 'session' && (
         <div className="pp-stack">
+          {queued.length > 0 && (
+            <div className="pp-card pp-stack">
+              <div className="pp-row">
+                <span className="pp-card-title pp-grow">本会话待发队列（{queued.length}）</span>
+                <button type="button" className="pp-mini-btn danger" onClick={() => app.clearQueue(sessionId)}>
+                  清空
+                </button>
+              </div>
+              {queued.map((t, i) => (
+                <div key={`${i}-${t.slice(0, 10)}`} className="pp-muted pp-small">
+                  #{i + 1} {t}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {computerAvailable && computerInfo && (
+            <div className="pp-card pp-stack" data-testid="session-computer-card">
+              <div className="pp-row">
+                <div className="pp-grow">
+                  <div className="pp-card-title">电脑专注模式</div>
+                  <div className="pp-muted pp-small">
+                    已连「{computerInfo.name}」· {computerInfo.shell}
+                    {computerInfo.caps.gui ? ' · GUI' : ''}（开启后收敛无关手机工具）
+                  </div>
+                </div>
+                <Toggle
+                  label="电脑专注模式"
+                  on={isComputerFocus}
+                  onChange={(v) => void app.setSessionWorkMode(v ? 'computer' : 'general', sessionId)}
+                />
+              </div>
+              {wsNames.length > 0 && (
+                <div className="pp-ss-block">
+                  <div className="pp-ss-label">本会话优先工作区</div>
+                  <div className="pp-dock-pos-row">
+                    {wsNames.map((name) => (
+                      <button
+                        key={name}
+                        type="button"
+                        className={`pp-mini-btn${curWs === name ? ' on' : ''}`}
+                        onClick={() => void app.setSessionComputerWorkspace(curWs === name ? '' : name, sessionId)}
+                      >
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="pp-ss-block">
+            <div className="pp-row">
+              <span className="pp-ss-label pp-grow">语音朗读</span>
+              <button
+                type="button"
+                className="pp-mini-btn"
+                onClick={() => {
+                  onClose();
+                  app.openSettings('services');
+                }}
+              >
+                外部 TTS / 调校
+              </button>
+              {sessionId && (
+                <button
+                  type="button"
+                  className="pp-mini-btn on"
+                  onClick={() => {
+                    onClose();
+                    void app.resumeVoiceSession(sessionId);
+                  }}
+                >
+                  {app.hasVoiceCursor(sessionId) ? '继续上次朗读' : '朗读最新回复'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="pp-ss-block">
+            <div className="pp-ss-label">对话模式</div>
+            <div className="pp-ss-grid3">
+              {([
+                ['normal', '常规对话', '全能问答与工具协作'],
+                ['study', '互动带学', '上下分屏可玩演播台'],
+                ['novel', '无限模式', '面试/小说/播客连续跑'],
+              ] as const).map(([id, label, desc]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`pp-ss-cardbtn${activeChatMode === id ? ' on' : ''}`}
+                  onClick={() => switchChatMode(id)}
+                >
+                  <strong>{label}</strong>
+                  <span>{desc}</span>
+                </button>
+              ))}
+            </div>
+            {activeChatMode === 'study' && (
+              <div className="pp-dock-pos-row" style={{ marginTop: 6 }}>
+                <span className="pp-muted pp-small">带学风格：</span>
+                {(['explore', 'socratic', 'story'] as StudyStyle[]).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    className={`pp-mini-btn${settings.study.style === st ? ' on' : ''}`}
+                    onClick={() => app.updateSettings({ study: { ...settings.study, style: st } })}
+                  >
+                    {STUDY_STYLE_META[st].label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {activeChatMode === 'novel' && (() => {
+              const curPreset = AUTO_FLOW_PRESETS.find((x) => x.id === settings.novel.presetId) ?? AUTO_FLOW_PRESETS[0];
+              return (
+                <div className="pp-voice-subcard" style={{ marginTop: 8 }}>
+                  <div className="pp-tags-wrap">
+                    {AUTO_FLOW_PRESETS.map((p: AutoFlowPreset) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`pp-mini-btn${settings.novel.presetId === p.id ? ' on' : ''}`}
+                        title={p.desc}
+                        onClick={() =>
+                          app.updateSettings({
+                            novel: {
+                              ...settings.novel,
+                              presetId: p.id,
+                              triggerMode: p.triggerMode,
+                              systemPrompt: p.systemPrompt,
+                              cues: [...p.cues],
+                              sceneTag: p.sceneTag,
+                              summaryEvery: p.summaryEvery,
+                              summaryPrompt: p.summaryPrompt,
+                              watermarkMessages: p.watermarkMessages,
+                              watermarkSentences: p.watermarkSentences,
+                              prewarmTts: p.prewarmTts,
+                            },
+                          })
+                        }
+                      >
+                        {p.short}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="pp-muted pp-small">{curPreset.desc}</div>
+                  <div className="pp-seg" style={{ width: '100%' }}>
+                    {([
+                      ['watermark', '语音水位'],
+                      ['timer', '定时囤积'],
+                      ['manual', '手动步进'],
+                    ] as Array<[AutoFlowTriggerMode, string]>).map(([m, label]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        className={settings.novel.triggerMode === m ? 'is-on' : ''}
+                        onClick={() => app.updateSettings({ novel: { ...settings.novel, triggerMode: m } })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="pp-grid2">
+                    <Field label="最大轮数（0=不限）">
+                      <input
+                        className="pp-input pp-input-block"
+                        type="number"
+                        min={0}
+                        max={500}
+                        value={settings.novel.maxRounds}
+                        onChange={(e) => app.updateSettings({ novel: { ...settings.novel, maxRounds: Number(e.target.value) || 0 } })}
+                      />
+                    </Field>
+                    {settings.novel.triggerMode === 'watermark' ? (
+                      <Field label="触发水位（余消息条）">
+                        <input
+                          className="pp-input pp-input-block"
+                          type="number"
+                          min={0}
+                          max={5}
+                          value={settings.novel.watermarkMessages}
+                          onChange={(e) => app.updateSettings({ novel: { ...settings.novel, watermarkMessages: Number(e.target.value) || 0 } })}
+                        />
+                      </Field>
+                    ) : (
+                      <Field label="轮间延迟 (ms)">
+                        <input
+                          className="pp-input pp-input-block"
+                          type="number"
+                          min={300}
+                          max={60000}
+                          step={300}
+                          value={settings.novel.delayMs}
+                          onChange={(e) => app.updateSettings({ novel: { ...settings.novel, delayMs: Number(e.target.value) || 1200 } })}
+                        />
+                      </Field>
+                    )}
+                  </div>
+                  <div className="pp-row">
+                    <span className="pp-small pp-muted pp-grow">防重题摘要 & 语音预热</span>
+                    <button
+                      type="button"
+                      className={`pp-mini-btn${settings.novel.summaryEnabled ? ' on' : ''}`}
+                      onClick={() => app.updateSettings({ novel: { ...settings.novel, summaryEnabled: !settings.novel.summaryEnabled } })}
+                    >
+                      摘要{settings.novel.summaryEnabled ? '开' : '关'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`pp-mini-btn${settings.novel.prewarmTts ? ' on' : ''}`}
+                      onClick={() => app.updateSettings({ novel: { ...settings.novel, prewarmTts: !settings.novel.prewarmTts } })}
+                    >
+                      预热{settings.novel.prewarmTts ? '开' : '关'}
+                    </button>
+                  </div>
+                  <div className="pp-row">
+                    {novelState.running ? (
+                      <>
+                        <span className="pp-muted pp-small pp-grow">
+                          {novelState.presetName} · 已跑 {novelState.done} 轮
+                        </span>
+                        <button type="button" className="pp-mini-btn" onClick={() => app.stepAutoFlow(sessionId)}>
+                          下一轮
+                        </button>
+                        <button type="button" className="pp-mini-btn danger" onClick={() => app.stopNovel(sessionId)}>
+                          停止
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="pp-muted pp-small pp-grow">发消息即开跑，也可直接启动本会话</span>
+                        {sessionId && (
+                          <button
+                            type="button"
+                            className="pp-mini-btn on"
+                            onClick={() => {
+                              app.startAutoFlow(sessionId);
+                              onClose();
+                            }}
+                          >
+                            启动本会话
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
           <div className="pp-ss-block">
             <div className="pp-ss-label">提示词档位</div>
             <div className="pp-ss-grid3">
@@ -308,197 +556,50 @@ export function SessionSettingsSheet({
             </div>
           </div>
 
-          <div className="pp-row pp-card">
-            <div className="pp-grow">
-              <div className="pp-card-title">回车直接发送</div>
-              <div className="pp-muted pp-small">关闭后回车换行，Ctrl/Cmd+Enter 发送</div>
-            </div>
-            <Toggle on={settings.enterToSend} onChange={(v) => app.updateSettings({ enterToSend: v })} />
-          </div>
-
-          <div className="pp-card pp-stack" data-testid="followup-settings-card">
-            <div className="pp-row">
-              <div className="pp-grow">
-                <div className="pp-card-title">继续对话建议</div>
-                <div className="pp-muted pp-small">回复后生成下一步提示词（点字填入，点箭头直发）</div>
-              </div>
-              <Toggle
-                on={settings.followup.enabled}
-                onChange={(v) => patchFollowup({ enabled: v })}
-              />
-            </div>
-
-            {settings.followup.enabled && (
-              <>
-                <div className="pp-row">
-                  <span className="pp-muted pp-small pp-grow">
-                    模型：{followupModelDesc}
-                    {settings.followup.template.trim() ? ' · 已自定义模板' : ''}
-                  </span>
-                  <button
-                    type="button"
-                    className="pp-mini-btn"
-                    data-testid="followup-adv-toggle"
-                    onClick={() => setFollowupAdvOpen((v) => !v)}
-                  >
-                    {followupAdvOpen ? '收起' : '模型与模板'}
-                  </button>
-                </div>
-
-                {followupAdvOpen && (
-                  <div className="pp-stack" data-testid="followup-adv-box">
-                    <div className="pp-ss-label">生成方式与模型（默认随主回复顺带同出，0 等待秒出）</div>
-                    <select
-                      className="pp-input pp-input-block"
-                      data-testid="followup-model-select"
-                      value={
-                        settings.followup.providerId && settings.followup.modelId
-                          ? `${settings.followup.providerId}::${settings.followup.modelId}`
-                          : ''
-                      }
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        if (!v) return patchFollowup({ providerId: '', modelId: '' });
-                        const [pid, mid] = v.split('::');
-                        patchFollowup({ providerId: pid, modelId: mid });
-                      }}
-                    >
-                      <option value="">随主回复顺带同出（最快 · 零额外等待）</option>
-                      {enabledProviders.flatMap((p) =>
-                        getProviderModels(p)
-                          .filter((m) => m.kind !== 'image')
-                          .map((m) => (
-                            <option key={`${p.id}::${m.id}`} value={`${p.id}::${m.id}`}>
-                              {p.name || p.id} / {m.label || m.id}
-                            </option>
-                          )),
-                      )}
-                    </select>
-
-                    <div className="pp-row">
-                      <span className="pp-ss-label pp-grow">生成要求模板（支持 {'{{context}}'} / {'{{persona}}'}）</span>
-                      {settings.followup.template.trim() && (
-                        <button
-                          type="button"
-                          className="pp-mini-btn"
-                          onClick={() => patchFollowup({ template: '' })}
-                        >
-                          恢复默认
-                        </button>
-                      )}
-                    </div>
-                    <textarea
-                      className="pp-mini-ta"
-                      data-testid="followup-template-input"
-                      rows={4}
-                      value={settings.followup.template}
-                      onChange={(e) => patchFollowup({ template: e.target.value })}
-                      placeholder={DEFAULT_FOLLOWUP_TEMPLATE}
-                    />
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-
-          <div className="pp-row">
-            <Button small variant="soft" onClick={() => { onClose(); onOpenExpand(); }}>
-              <Icon name="maximize" size={14} /> 全屏编写长消息
-            </Button>
-          </div>
-
           <div className="pp-ss-block">
             <div className="pp-row">
-              <span className="pp-ss-label pp-grow">多标签提示词（点击组合点亮）</span>
+              <span className="pp-ss-label pp-grow">叠加提示词标签</span>
               {settings.activePromptTagIds.length > 0 && (
                 <button type="button" className="pp-mini-btn" onClick={() => app.updateSettings({ activePromptTagIds: [] })}>
                   全熄
                 </button>
               )}
+              <button
+                type="button"
+                className="pp-mini-btn"
+                onClick={() => {
+                  onClose();
+                  app.openSettings('prompts');
+                }}
+              >
+                管理标签
+              </button>
             </div>
             <div className="pp-tags-wrap">
-              {settings.promptTags.length === 0 && <span className="pp-muted pp-small">暂无标签，在下方新增。</span>}
-              {settings.promptTags.map((t) => {
-                const idx = settings.activePromptTagIds.indexOf(t.id);
-                const on = idx >= 0;
-                return (
-                  <div key={t.id} className={`pp-tag-pill${on ? ' on' : ''}`}>
-                    <button type="button" className="pp-tag-btn" onClick={() => toggleTag(t.id)}>
+              {settings.promptTags.length === 0 ? (
+                <span className="pp-muted pp-small">暂无标签，可点右上角「管理标签」创建。</span>
+              ) : (
+                settings.promptTags.map((t) => {
+                  const idx = settings.activePromptTagIds.indexOf(t.id);
+                  const on = idx >= 0;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`pp-mini-btn${on ? ' on' : ''}`}
+                      onClick={() => toggleTag(t.id)}
+                    >
                       {on ? `#${idx + 1} ` : '+ '}
                       {t.name}
                     </button>
-                    <button
-                      type="button"
-                      className="pp-tag-del"
-                      onClick={() =>
-                        app.updateSettings({
-                          promptTags: settings.promptTags.filter((x) => x.id !== t.id),
-                          activePromptTagIds: settings.activePromptTagIds.filter((x) => x !== t.id),
-                        })
-                      }
-                    >
-                      删
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="pp-stack" style={{ marginTop: 6 }}>
-              <input className="pp-mini-in" value={newTagName} onChange={(e) => setNewTagName(e.target.value)} placeholder="新标签名（如 写作风格 / 严谨模式）" />
-              <textarea className="pp-mini-ta" rows={2} value={newTagText} onChange={(e) => setNewTagText(e.target.value)} placeholder="提示词正文" />
-              <button type="button" className="pp-mini-btn on" disabled={!newTagName.trim()} onClick={addTag}>
-                新增并点亮
-              </button>
+                  );
+                })
+              )}
             </div>
           </div>
 
           <div className="pp-ss-block">
-            <div className="pp-ss-label">快捷短语（点一下插入输入框）</div>
-            <div className="pp-tags-wrap">
-              {settings.quickPhrases.map((p, i) => (
-                <div key={`${p}-${i}`} className="pp-tag-pill">
-                  <button
-                    type="button"
-                    className="pp-tag-btn"
-                    onClick={() => {
-                      onInsertPhrase(p);
-                      onClose();
-                    }}
-                  >
-                    {p}
-                  </button>
-                  <button
-                    type="button"
-                    className="pp-tag-del"
-                    onClick={() => app.updateSettings({ quickPhrases: settings.quickPhrases.filter((_, j) => j !== i) })}
-                  >
-                    删
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div className="pp-row" style={{ marginTop: 6 }}>
-              <input className="pp-mini-in pp-grow" value={newPhrase} onChange={(e) => setNewPhrase(e.target.value)} placeholder="新增快捷短语…" />
-              <button
-                type="button"
-                className="pp-mini-btn on"
-                disabled={!newPhrase.trim()}
-                onClick={() => {
-                  app.updateSettings({ quickPhrases: [...settings.quickPhrases, newPhrase.trim()] });
-                  setNewPhrase('');
-                }}
-              >
-                添加
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tab === 'exec' && (
-        <div className="pp-stack">
-          <div className="pp-ss-block">
-            <div className="pp-ss-label">AI 自主操作自由度</div>
+            <div className="pp-ss-label">AI 自主权限（全局）</div>
             <div className="pp-ss-grid3">
               {AUTONOMY_OPTIONS.map((o) => (
                 <button
@@ -514,116 +615,31 @@ export function SessionSettingsSheet({
             </div>
           </div>
 
-          <div className="pp-card pp-row">
-            <div className="pp-grow">
-              <div className="pp-card-title">长任务模式</div>
-              <div className="pp-muted pp-small">轮数至少 {settings.runtime.longRunMinSteps} 步、操作免逐条确认</div>
-            </div>
-            <Toggle on={settings.longRun} onChange={(v) => app.updateSettings({ longRun: v })} />
-          </div>
-
-          <div className="pp-ss-block">
-            <div className="pp-card pp-row">
-              <div className="pp-grow">
-                <div className="pp-card-title">共视可玩带学模式</div>
-                <div className="pp-muted pp-small">上下专注分屏：唯一互动演播台 + 共视共操私教</div>
-              </div>
-              <Toggle
-                on={studyActive}
-                onChange={(v) => app.toggleStudyMode(v)}
-              />
-            </div>
-            <div className="pp-dock-pos-row" style={{ marginTop: 6 }}>
-              {(['explore', 'socratic', 'story'] as StudyStyle[]).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  className={`pp-mini-btn${settings.study.style === st ? ' on' : ''}`}
-                  onClick={() => app.updateSettings({ study: { ...settings.study, style: st } })}
-                >
-                  {STUDY_STYLE_META[st].label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="pp-card pp-row">
-            <div className="pp-grow">
-              <div className="pp-card-title">无限小说流自动续写</div>
-              <div className="pp-muted pp-small">{novelState.running ? `运行中：已续写 ${novelState.done} 段` : '每轮回复结束后自动续写并推送场景图'}</div>
-            </div>
-            <Toggle
-              on={settings.novel.enabled}
-              onChange={(v) => {
-                app.updateSettings({ novel: { ...settings.novel, enabled: v } });
-                if (!v) app.stopNovel(sessionId);
+          <div className="pp-row pp-wrap-row">
+            <Button
+              small
+              variant="soft"
+              disabled={!sessionId}
+              onClick={() => {
+                if (!sessionId) return;
+                onClose();
+                void app.compactSession(sessionId);
               }}
-            />
-          </div>
-
-          <div className="pp-ss-block">
-            <div className="pp-ss-label">停靠面板位置（StageDock）</div>
-            <div className="pp-dock-pos-row">
-              {([
-                ['hidden', '隐藏'],
-                ['top', '顶部'],
-                ['aboveInput', '底栏'],
-                ['floating', '悬浮'],
-                ['background', '背景'],
-              ] as Array<[StageDockPos, string]>).map(([pos, label]) => (
-                <button
-                  key={pos}
-                  type="button"
-                  className={`pp-mini-btn${settings.galleryDock.position === pos ? ' on' : ''}`}
-                  onClick={() => app.updateSettings({ galleryDock: { ...settings.galleryDock, position: pos, collapsed: false } })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="pp-row">
-            <Button small variant="soft" onClick={() => { onClose(); app.openSettings('capabilities'); }}>
-              能力开关
+            >
+              压缩上下文
             </Button>
-            <Button small variant="soft" onClick={() => { onClose(); app.openSettings('plugins'); }}>
-              插件管理
-            </Button>
-            <Button small variant="soft" onClick={() => { onClose(); app.openPanelHub('map'); }}>
-              打开工作台面板
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {tab === 'queue' && (
-        <div className="pp-stack">
-          <div className="pp-ss-block">
-            <div className="pp-row">
-              <span className="pp-ss-label pp-grow">本会话待发队列（{queued.length}）</span>
-              {queued.length > 0 && (
-                <button type="button" className="pp-mini-btn danger" onClick={() => app.clearQueue(sessionId)}>
-                  清空
-                </button>
-              )}
-            </div>
-            {queued.length === 0 ? (
-              <div className="pp-muted pp-small">当前会话流式回复时发送的文字会排队在这里，结束后按序发出。</div>
-            ) : (
-              <div className="pp-stack">
-                {queued.map((t, i) => (
-                  <div key={`${i}-${t.slice(0, 10)}`} className="pp-card pp-small">
-                    #{i + 1} {t}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="pp-row">
             <Button small variant="soft" disabled={!sessionId} onClick={exportMd}>
-              <Icon name="download" size={14} /> 导出本会话 Markdown
+              <Icon name="download" size={14} /> 导出 Markdown
+            </Button>
+            <Button
+              small
+              variant="ghost"
+              onClick={() => {
+                onClose();
+                app.openSettings('behavior');
+              }}
+            >
+              更多对话设置
             </Button>
           </div>
         </div>

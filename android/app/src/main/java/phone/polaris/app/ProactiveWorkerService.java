@@ -286,8 +286,10 @@ public final class ProactiveWorkerService extends Service {
                     .append("\", 人设：").append(p.optString("persona")).append("\n");
         }
 
+        String userProfile = snap.optString("userProfile", "").trim();
         String sysPrompt = "你是微信聊天室「" + room.optString("name", "老友摸鱼群") + "」的活人角色。\n"
                 + "风格：" + room.optString("styleGuide", "真朋友微信群短句互动") + "\n"
+                + (userProfile.isEmpty() ? "" : "用户长期画像与偏好：" + userProfile + "\n")
                 + "参与角色：\n" + speakerDesc
                 + "彻底去AI味铁律：禁止「刚刷到一条跟你挺有关的」「要不要我帮你」「希望对你有帮助」「以下是总结」和列表腔；用 5~40 字自然口语短句，群友之间自然接茬吐槽。\n"
                 + "只输出严格 JSON：{\"worthTalking\":true,\"selectedIndex\":0,\"reason\":\"一句话理由\",\"bubbles\":[{\"personaId\":\"...\",\"text\":\"...\"}]}";

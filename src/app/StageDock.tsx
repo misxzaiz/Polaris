@@ -43,31 +43,18 @@ function snapFloatWidth(raw: number, maxW: number): number {
 
 export function NovelStatusBar(): React.JSX.Element | null {
   const sessionId = useStore(app.store, (s) => s.sessionId);
-  const novelState = useStore(app.store, (s) => s.novelState);
   const queued = useStore(app.store, (s) => s.queuedTexts);
-  if (!novelState.running && queued.length === 0) return null;
+  // 语音播放与无限模式已统一收口为可拖拽展开的 VoiceFlowOrb 悬浮球，此处仅保留临时待发队列提示
+  if (queued.length === 0) return null;
   return (
     <div className="pp-stage-banners">
-      {novelState.running && (
-        <div className="pp-novel-bar">
-          <span className="pp-novel-tag">小说流</span>
-          <span className="pp-novel-text">
-            已续写 {novelState.done} 段 · {novelState.left === Infinity ? '不限段数' : `剩余 ${novelState.left} 段`}
-          </span>
-          <button type="button" className="pp-mini-btn danger" onClick={() => app.stopNovel(sessionId)}>
-            停止
-          </button>
-        </div>
-      )}
-      {queued.length > 0 && (
-        <div className="pp-novel-bar">
-          <span className="pp-novel-tag">待发 {queued.length}</span>
-          <span className="pp-novel-text">{queued[0]}</span>
-          <button type="button" className="pp-mini-btn" onClick={() => app.clearQueue(sessionId)}>
-            清空
-          </button>
-        </div>
-      )}
+      <div className="pp-novel-bar">
+        <span className="pp-novel-tag">待发 {queued.length}</span>
+        <span className="pp-novel-text">{queued[0]}</span>
+        <button type="button" className="pp-mini-btn" onClick={() => app.clearQueue(sessionId)}>
+          清空
+        </button>
+      </div>
     </div>
   );
 }
@@ -367,7 +354,7 @@ export function StageDock({ zone }: { zone: Exclude<StageDockPos, 'hidden'> }): 
           {dockApp ? (
             <HtmlPreviewCard title={dockApp.title} html={dockApp.html} height={220} appId={dockApp.id} />
           ) : dockPlugin ? (
-            <PluginPanelView plugin={dockPlugin} height={220} />
+            <PluginPanelView plugin={dockPlugin} surface="dock" height={220} maxHeight={320} />
           ) : dockPanelId === 'map' ? (
             <InteractiveMapCanvas height={200} />
           ) : (

@@ -58,7 +58,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class BrowserEngine {
     static final List<String> ACTIONS = Arrays.asList(
             "browser.open", "browser.mode", "browser.nav", "browser.inspect",
-            "browser.act", "browser.video", "browser.screenshot", "browser.status", "browser.tabs"
+            "browser.act", "browser.video", "browser.screenshot", "browser.status", "browser.tabs",
+            "browser.translate"
     );
 
     private static final int MAX_TABS = 6;
@@ -172,6 +173,7 @@ final class BrowserEngine {
     private final LinearLayout moreBar;
     private final FrameLayout webHolder;
     private final TextView titleView;
+    private final TextView translateBtn;
     private final TextView foldBtn;
     private final TextView moreBtn;
     private final TextView dockItemBtn;
@@ -179,6 +181,7 @@ final class BrowserEngine {
     private final TextView tabItemBtn;
     private final TextView landItemBtn;
     private final TextView fullItemBtn;
+    private final TextView trModeBtn;
     private final View resizeCorner;
     private final View topSplitter;
     private final String mobileUa;
@@ -197,6 +200,9 @@ final class BrowserEngine {
     private boolean isLandscape = false;
     private boolean moreOpen = false;
     private boolean desktopUa = true; // 默认 PC 电脑模式
+    private boolean translateActive = false;
+    private boolean translateBusy = false;
+    private String translateMode = "bilingual"; // bilingual | replace
     private int statusBarPx = 0;
     private int bottomInsetPx = 0;
     private int floatX = -1;
@@ -242,6 +248,7 @@ final class BrowserEngine {
         titleView.setText("轻浏览器 (PC)");
         titleView.setPadding(0, dp(6), dp(6), dp(6));
 
+        translateBtn = makeBarBtn("译", v -> onTranslateBtnClick());
         foldBtn = makeBarBtn("折叠", v -> {
             setMoreOpen(false);
             applyMode("collapsed".equals(mode) ? lastExpandedMode : "collapsed");
@@ -254,6 +261,7 @@ final class BrowserEngine {
         });
 
         bar.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bar.addView(translateBtn);
         bar.addView(foldBtn);
         bar.addView(moreBtn);
         bar.addView(closeBtn);
@@ -294,6 +302,16 @@ final class BrowserEngine {
                 switchToTab((activeTabIndex + 1) % tabs.size());
             }
         });
+        trModeBtn = makeChipBtn("双语", v -> {
+            translateMode = "bilingual".equals(translateMode) ? "replace" : "bilingual";
+            ((TextView) v).setText("bilingual".equals(translateMode) ? "双语" : "替换");
+            try {
+                events.emit(Events.BROWSER_TRANSLATE, new JSONObject().put("kind", "mode").put("mode", translateMode));
+            } catch (Exception ignored) {}
+            if (translateActive) {
+                clearWebTranslation(null);
+            }
+        });
 
         moreBar.addView(backBtn);
         moreBar.addView(reloadBtn);
@@ -302,6 +320,7 @@ final class BrowserEngine {
         moreBar.addView(landItemBtn);
         moreBar.addView(uaItemBtn);
         moreBar.addView(tabItemBtn);
+        moreBar.addView(trModeBtn);
 
         webHolder = new FrameLayout(activity);
         webHolder.setBackgroundColor(Color.BLACK);
@@ -423,6 +442,9 @@ final class BrowserEngine {
                 if (t != null && !t.trim().isEmpty()) tab.title = t.trim();
                 else if (url != null) tab.title = url;
                 if (tab == activeTab()) {
+                    translateActive = false;
+                    translateBusy = false;
+                    updateTranslateBtnUi();
                     refreshBarTitle();
                 }
                 view.evaluateJavascript(DESKTOP_VIEWPORT_JS + "(" + desktopUa + ");", null);
@@ -1094,8 +1116,193 @@ final class BrowserEngine {
             case "browser.screenshot": main.post(() -> opScreenshot(cb)); return true;
             case "browser.status": main.post(() -> opStatus(cb)); return true;
             case "browser.tabs": main.post(() -> opTabs(args, cb)); return true;
+            case "browser.translate": main.post(() -> opTranslate(args, cb)); return true;
             default: return false;
         }
+    }
+
+    private void updateTranslateBtnUi() {
+        if (translateBusy) {
+            translateBtn.setText("译…");
+            translateBtn.setTextColor(Color.parseColor("#8AB4FF"));
+        } else if (translateActive) {
+            translateBtn.setText("原");
+            translateBtn.setTextColor(Color.parseColor("#6EE7B7"));
+        } else {
+            translateBtn.setText("译");
+            translateBtn.setTextColor(Color.parseColor("#D6DCE8"));
+        }
+    }
+
+    private void onTranslateBtnClick() {
+        if (activeWeb() == null) return;
+        // 1. 优先探测页面内是否已有选区文本：有则直接划词翻译
+        evalJson("(function(){try{var s=String((window.getSelection&&window.getSelection())||'').trim();return JSON.stringify({sel:s.slice(0,2000)});}catch(e){return JSON.stringify({sel:''});}})()",
+                new NativeActions.Callback() {
+                    @Override
+                    public void ok(JSONObject r) {
+                        String sel = r.optString("sel", "").trim();
+                        if (sel.length() >= 2) {
+                            try {
+                                events.emit(Events.BROWSER_TRANSLATE, new JSONObject().put("kind", "selection").put("text", sel));
+                            } catch (Exception ignored) {}
+                            return;
+                        }
+                        if (translateActive && !translateBusy) {
+                            clearWebTranslation(null);
+                            return;
+                        }
+                        if (translateBusy) return;
+                        translateBusy = true;
+                        updateTranslateBtnUi();
+                        extractWebBlocks(true, new NativeActions.Callback() {
+                            @Override
+                            public void ok(JSONObject ex) {
+                                JSONArray blocks = ex.optJSONArray("blocks");
+                                if (blocks == null || blocks.length() == 0) {
+                                    translateBusy = false;
+                                    updateTranslateBtnUi();
+                                    return;
+                                }
+                                try {
+                                    events.emit(Events.BROWSER_TRANSLATE, new JSONObject()
+                                            .put("kind", "page")
+                                            .put("mode", translateMode)
+                                            .put("blocks", blocks));
+                                } catch (Exception ignored) {
+                                    translateBusy = false;
+                                    updateTranslateBtnUi();
+                                }
+                            }
+                            @Override
+                            public void fail(String c, String m) {
+                                translateBusy = false;
+                                updateTranslateBtnUi();
+                            }
+                        });
+                    }
+                    @Override
+                    public void fail(String c, String m) {}
+                });
+    }
+
+    private void extractWebBlocks(boolean skipCode, NativeActions.Callback cb) {
+        String js = "(function(skipCode){try{" +
+                "var vh=window.innerHeight||800;" +
+                "var sel='p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,figcaption,dt,dd';" +
+                "var all=document.querySelectorAll(sel);" +
+                "var inView=[], near=[];" +
+                "var seq=Number(window.__plTrSeq||0);" +
+                "for(var i=0;i<all.length;i++){" +
+                "  var el=all[i];" +
+                "  if(!el||el.getAttribute('data-pl-tr-done')==='1')continue;" +
+                "  if(el.closest('script,style,noscript,svg,textarea,input,nav'))continue;" +
+                "  if(skipCode&&el.closest('pre,code'))continue;" +
+                "  if(el.querySelector('p,h1,h2,h3,h4,blockquote,li'))continue;" +
+                "  var r=el.getBoundingClientRect(); if(!r||r.width<24||r.height<10)continue;" +
+                "  var txt=String(el.innerText||'').replace(/\\s+/g,' ').trim();" +
+                "  if(txt.length<4||txt.length>1200)continue;" +
+                "  var id=el.getAttribute('data-pl-tr-id');" +
+                "  if(!id){id='pltr_'+(++seq); el.setAttribute('data-pl-tr-id',id);}" +
+                "  var item={id:id,text:txt};" +
+                "  if(r.bottom>=-120&&r.top<=vh+450)inView.push(item); else near.push(item);" +
+                "}" +
+                "window.__plTrSeq=seq;" +
+                "var out=inView.concat(near).slice(0,60);" +
+                "return JSON.stringify({ok:true,blocks:out});" +
+                "}catch(e){return JSON.stringify({ok:false,error:String(e),blocks:[]});}})(" + skipCode + ")";
+        evalJson(js, cb);
+    }
+
+    private void applyWebTranslations(String applyMode, JSONArray items, NativeActions.Callback cb) {
+        String payload = items == null ? "[]" : items.toString();
+        String modeLiteral = "replace".equals(applyMode) ? "'replace'" : "'bilingual'";
+        String js = "(function(items,mode){try{" +
+                "if(!document.getElementById('__pl_tr_style')){" +
+                "  var st=document.createElement('style'); st.id='__pl_tr_style';" +
+                "  st.textContent='.pl-tr-bi{display:block;margin-top:4px;font-size:0.94em;line-height:1.55;opacity:0.86;border-left:2px solid rgba(79,91,255,0.45);padding-left:7px;}';" +
+                "  (document.head||document.documentElement).appendChild(st);" +
+                "}" +
+                "var applied=0;" +
+                "for(var i=0;i<items.length;i++){" +
+                "  var it=items[i]; if(!it||!it.id||!it.translated)continue;" +
+                "  var el=document.querySelector('[data-pl-tr-id=\"'+String(it.id).replace(/\"/g,'')+'\"]');" +
+                "  if(!el)continue;" +
+                "  el.setAttribute('data-pl-tr-done','1');" +
+                "  if(mode==='replace'){" +
+                "    if(!el.hasAttribute('data-pl-tr-orig'))el.setAttribute('data-pl-tr-orig',el.innerHTML);" +
+                "    el.textContent=String(it.translated);" +
+                "  }else{" +
+                "    var old=el.querySelector(':scope > .pl-tr-bi');" +
+                "    if(!old){old=document.createElement('span');old.className='pl-tr-bi';el.appendChild(old);}" +
+                "    old.textContent=String(it.translated);" +
+                "  }" +
+                "  applied++;" +
+                "}" +
+                "return JSON.stringify({ok:true,applied:applied});" +
+                "}catch(e){return JSON.stringify({ok:false,error:String(e)});}})(" + payload + "," + modeLiteral + ")";
+        evalJson(js, cb);
+    }
+
+    private void clearWebTranslation(NativeActions.Callback cb) {
+        String js = "(function(){try{" +
+                "var bis=document.querySelectorAll('.pl-tr-bi');" +
+                "for(var i=0;i<bis.length;i++)bis[i].remove();" +
+                "var origs=document.querySelectorAll('[data-pl-tr-orig]');" +
+                "for(var j=0;j<origs.length;j++){origs[j].innerHTML=origs[j].getAttribute('data-pl-tr-orig')||'';origs[j].removeAttribute('data-pl-tr-orig');}" +
+                "var dones=document.querySelectorAll('[data-pl-tr-done]');" +
+                "for(var k=0;k<dones.length;k++)dones[k].removeAttribute('data-pl-tr-done');" +
+                "return JSON.stringify({ok:true});" +
+                "}catch(e){return JSON.stringify({ok:false,error:String(e)});}})()";
+        translateActive = false;
+        translateBusy = false;
+        updateTranslateBtnUi();
+        evalJson(js, cb != null ? cb : new NativeActions.Callback() {
+            @Override public void ok(JSONObject r) {}
+            @Override public void fail(String c, String m) {}
+        });
+    }
+
+    private void opTranslate(JSONObject args, NativeActions.Callback cb) {
+        if (activeWeb() == null) {
+            cb.fail(NativeActions.UNAVAILABLE, "内置浏览器尚未打开");
+            return;
+        }
+        String op = args != null ? args.optString("op", "extract") : "extract";
+        if ("extract".equals(op)) {
+            boolean skipCode = args == null || args.optBoolean("skipCode", true);
+            translateBusy = true;
+            updateTranslateBtnUi();
+            extractWebBlocks(skipCode, cb);
+            return;
+        }
+        if ("apply".equals(op)) {
+            String m = args != null ? args.optString("mode", translateMode) : translateMode;
+            translateMode = "replace".equals(m) ? "replace" : "bilingual";
+            trModeBtn.setText("bilingual".equals(translateMode) ? "双语" : "替换");
+            translateActive = true;
+            updateTranslateBtnUi();
+            applyWebTranslations(translateMode, args != null ? args.optJSONArray("items") : null, cb);
+            return;
+        }
+        if ("done".equals(op)) {
+            translateBusy = false;
+            translateActive = true;
+            updateTranslateBtnUi();
+            cb.ok(new JSONObject());
+            return;
+        }
+        if ("error".equals(op)) {
+            translateBusy = false;
+            updateTranslateBtnUi();
+            cb.ok(new JSONObject());
+            return;
+        }
+        if ("clear".equals(op)) {
+            clearWebTranslation(cb);
+            return;
+        }
+        cb.fail("BAD_ARGS", "不支持的 browser.translate op：" + op);
     }
 
     private void opStatus(NativeActions.Callback cb) {

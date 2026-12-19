@@ -79,6 +79,8 @@ export interface ProactiveEngineDeps {
   llm: LlmTextFn;
   getSearchConfig: () => WebSearchConfig;
   getMemory: () => string[];
+  /** 可选：统一记忆引擎按话题组装的聊天室记忆摘要（优先于 getMemory 兜底） */
+  getMemorySummary?: (topicHint?: string) => string;
   getTrustedLocalHosts: () => string[];
   /** 可选：当前用户所在城市（来自 settings.map.transitCity），用于本地化政策与周末玩法 */
   getCity?: () => string;
@@ -1006,7 +1008,8 @@ export async function runProactivePulse(deps: ProactiveEngineDeps, opts: PulseRu
       (trigger === 'ambient' || (lastWasNews ? rand() < 0.42 : rand() < 0.25)));
 
   const city = deps.getCity?.().trim() || '';
-  const memories = deps.getMemory().slice(0, 12);
+  const assembledMem = deps.getMemorySummary?.(opts.topicHint || targetRoom.name)?.trim() || '';
+  const memories = assembledMem ? [assembledMem] : deps.getMemory().slice(-12).reverse();
   const recentSnippet = recentMsgs
     .slice(-8)
     .map((m) => `${m.senderName}: ${clipText(m.text, 80)}`)
@@ -1724,7 +1727,7 @@ export interface ChatroomReplyOptions {
 }
 
 export async function runChatroomReply(
-  deps: Pick<ProactiveEngineDeps, 'kv' | 'llm' | 'getMemory' | 'onUsage'>,
+  deps: Pick<ProactiveEngineDeps, 'kv' | 'llm' | 'getMemory' | 'getMemorySummary' | 'onUsage'>,
   roomId: string,
   userText: string,
   opts: ChatroomReplyOptions = {},
@@ -1772,7 +1775,8 @@ export async function runChatroomReply(
     })
     .join('\n');
 
-  const memories = deps.getMemory().slice(0, 10);
+  const assembledMem = deps.getMemorySummary?.(`${room.name} ${userText}`)?.trim() || '';
+  const memories = assembledMem ? [assembledMem] : deps.getMemory().slice(-10).reverse();
   const speakerDesc = speakers
     .map((p) => `- 昵称="${p.name}"${p.catchphrase ? `, 口头禅="${p.catchphrase}"` : ''}, 人设：${p.persona}`)
     .join('\n');
@@ -1921,6 +1925,8 @@ export interface OfflineProactiveSnapshot {
   version: 1;
   syncedAt: number;
   city: string;
+  /** 精简用户画像（≤400 字），供 Android 离线后台主动消息贴合用户偏好 */
+  userProfile?: string;
   llm: {
     protocol: 'openai' | 'anthropic';
     endpoint: string;

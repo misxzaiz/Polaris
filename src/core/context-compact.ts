@@ -8,7 +8,8 @@
  *   界面完整历史永不删除，发给模型时用 [compacted summary] 替代早期区间；失败回滚、压缩无效自动熔断。
  */
 import type { ToolSpec } from './providers/openai.ts';
-import type { CtxPolicy, WireMessage } from './types.ts';
+import type { CtxPolicy, Msg, WireMessage } from './types.ts';
+import { prependToUserWire } from './sessions.ts';
 
 export const DEFAULT_CTX_POLICY: CtxPolicy = {
   autoCompact: true,
@@ -161,26 +162,42 @@ export interface CompactOutcome {
 }
 
 /**
- * 压缩 WireMessage[] 中的早期区间 [start, end) 为单条 `[历史对话摘要]` user 消息。
- * 失败时自动回滚原数组（非破坏），截断时翻倍 maxTokens 重试一次。
+ * 按 UI Msg 维度精确选取压缩切分点：
+ * - 保证保留尾部 >= keepRecent 条消息；
+ * - 保证切分点之后的第一条保留消息是 role==='user'，避免 buildContext 静默跳过孤立 assistant 消息；
+ * - 保证被压缩区间 [0, cut) 至少 2 条消息（若无法对齐到 user 边界则返回 null）。
  */
-export async function compactWireMessages(
-  messages: WireMessage[],
+export function selectMsgCompactCut(activeMsgs: Msg[], keepRecent: number): { cut: number; coveredUntilMsgId: string } | null {
+  const keepN = Math.max(2, keepRecent);
+  if (activeMsgs.length < keepN + 2) return null;
+  let cut = activeMsgs.length - keepN;
+  // 优先往左移（多保留一点近期上下文）找到 role === 'user' 边界
+  while (cut > 2 && activeMsgs[cut]?.role !== 'user') cut -= 1;
+  // 若向左未找到，再尝试向右最多挪 1 步（前提保留仍 >= 2）
+  if (activeMsgs[cut]?.role !== 'user') {
+    let right = activeMsgs.length - keepN + 1;
+    while (right <= activeMsgs.length - 2 && activeMsgs[right]?.role !== 'user') right += 1;
+    if (right <= activeMsgs.length - 2 && activeMsgs[right]?.role === 'user') {
+      cut = right;
+    }
+  }
+  if (cut < 2 || cut >= activeMsgs.length) return null;
+  return { cut, coveredUntilMsgId: activeMsgs[cut - 1].id };
+}
+
+/** 仅对显式给定的 WireMessage[] 区间执行滚动分段摘要（用于与 Msg 边界严格对齐的会话压缩）。 */
+export async function summarizeWireSlice(
+  slice: WireMessage[],
   windowTokens: number,
-  keepRecent: number,
   complete: SummaryCompleteFn,
   tokPerChar = 0.45,
-): Promise<CompactOutcome> {
-  const range = selectCompactRange(messages, keepRecent);
-  if (!range) return { ok: false, error: '历史消息不足，无需压缩' };
-  const { start, end } = range;
-  const snapshot = messages.slice();
-  const tokensBefore = estimateWirePayload(messages, [], tokPerChar).tokens;
+): Promise<{ ok: boolean; summary?: string; error?: string }> {
+  if (slice.length < 1) return { ok: false, error: '历史消息不足，无需压缩' };
 
   const summarize = async (maxTokens: number, extraSuffix: string): Promise<string> => {
     const perSeg = Math.floor(windowTokens * SEGMENT_INPUT_BUDGET_RATIO);
-    const segs = segmentRange(messages, start, end, perSeg, tokPerChar);
-    const ser = (s: number, e: number): string => messages.slice(s, e).map(serializeWireMessage).join('\n\n');
+    const segs = segmentRange(slice, 0, slice.length, perSeg, tokPerChar);
+    const ser = (s: number, e: number): string => slice.slice(s, e).map(serializeWireMessage).join('\n\n');
     let running = '';
     for (const seg of segs) {
       const text = ser(seg.start, seg.end);
@@ -207,13 +224,45 @@ export async function compactWireMessages(
       }
     }
     if (!summary.trim()) return { ok: false, error: '模型返回了空摘要' };
-    messages.splice(start, end - start, { role: 'user', content: `[历史对话摘要]\n${summary}` });
-    const tokensAfter = estimateWirePayload(messages, [], tokPerChar).tokens;
-    return { ok: true, summary, removedMessages: end - start, tokensBefore, tokensAfter };
+    return { ok: true, summary: summary.trim() };
   } catch (e) {
-    messages.length = 0;
-    messages.push(...snapshot);
     const msg = e instanceof Error ? e.message : String(e);
     return { ok: false, error: msg === '__EMPTY__' ? '模型返回了空摘要' : msg };
   }
+}
+
+/**
+ * 压缩 WireMessage[] 中的早期区间 [start, end) 为单条 `[历史对话摘要]` user 消息。
+ * 失败时自动回滚原数组（非破坏），截断时翻倍 maxTokens 重试一次。
+ */
+export async function compactWireMessages(
+  messages: WireMessage[],
+  windowTokens: number,
+  keepRecent: number,
+  complete: SummaryCompleteFn,
+  tokPerChar = 0.45,
+): Promise<CompactOutcome> {
+  const range = selectCompactRange(messages, keepRecent);
+  if (!range) return { ok: false, error: '历史消息不足，无需压缩' };
+  const { start, end } = range;
+  const snapshot = messages.slice();
+  const tokensBefore = estimateWirePayload(messages, [], tokPerChar).tokens;
+
+  const res = await summarizeWireSlice(messages.slice(start, end), windowTokens, complete, tokPerChar);
+  if (!res.ok || !res.summary) {
+    messages.length = 0;
+    messages.push(...snapshot);
+    return { ok: false, error: res.error || '压缩失败' };
+  }
+  const summary = res.summary;
+  const sumBlock = `[历史对话摘要]\n${summary}`;
+  // 若被移除区间后紧跟 user 消息，直接合并入该 user 消息防止连续两条 user
+  if (end < messages.length && messages[end]?.role === 'user') {
+    messages.splice(start, end - start);
+    messages[start] = prependToUserWire(messages[start], sumBlock);
+  } else {
+    messages.splice(start, end - start, { role: 'user', content: sumBlock });
+  }
+  const tokensAfter = estimateWirePayload(messages, [], tokPerChar).tokens;
+  return { ok: true, summary, removedMessages: end - start, tokensBefore, tokensAfter };
 }

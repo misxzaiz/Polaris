@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
-import { BUILTIN_PANELS } from './panels/registry.ts';
+import { HUB_BUILTIN_PANELS } from './panels/registry.ts';
 import { DEFAULT_ORBS, type OrbsConfig } from '../core/settings.ts';
 import {
   CLICK_SLOP,
@@ -227,12 +227,12 @@ export function FloatingOrbs(): React.JSX.Element | null {
         },
       },
       {
-        id: 'act-closepanel',
-        label: '关工作台',
+        id: 'act-panels',
+        label: '面板首页',
         fixed: true,
         run: () => {
-          app.closePanelHub();
           setOpenKind(null);
+          app.openPanelHub();
         },
       },
       {
@@ -241,29 +241,11 @@ export function FloatingOrbs(): React.JSX.Element | null {
         fixed: true,
         run: () => {
           setOpenKind(null);
-          app.openSettings('general');
-        },
-      },
-      {
-        id: 'act-models',
-        label: '模型服务',
-        fixed: true,
-        run: () => {
-          setOpenKind(null);
-          app.openSettings('models');
-        },
-      },
-      {
-        id: 'act-plugins',
-        label: '插件管理',
-        fixed: true,
-        run: () => {
-          setOpenKind(null);
-          app.openSettings('plugins');
+          app.openSettings('home');
         },
       },
     ];
-    const builtin: ActEntry[] = BUILTIN_PANELS.map((p) => ({
+    const builtin: ActEntry[] = HUB_BUILTIN_PANELS.map((p) => ({
       id: `panel:${p.id}`,
       label: p.shortTitle,
       run: () => {
@@ -275,7 +257,7 @@ export function FloatingOrbs(): React.JSX.Element | null {
       .filter((p) => !!p.uiPath)
       .map((p) => ({
         id: `plugin:${p.id}`,
-        label: p.name.slice(0, 6),
+        label: `${p.emoji ? `${p.emoji} ` : ''}${p.name.slice(0, 6)}`,
         run: () => {
           app.openPanelHub(`plugin:${p.id}`);
           setOpenKind(null);

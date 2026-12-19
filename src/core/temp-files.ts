@@ -39,6 +39,8 @@ export interface TempFileContent {
 }
 
 export interface TempKv {
+  /** 可选稳定锁标识：当调用方每次构造新包装对象时用于串行化 __index__ 写锁 */
+  lockKey?: string;
   get(key: string): Promise<unknown>;
   set(key: string, value: unknown): Promise<void>;
   del?(key: string): Promise<void>;
@@ -176,6 +178,31 @@ export async function listTempFiles(
   return filter?.limit ? list.slice(0, Math.max(1, filter.limit)) : list;
 }
 
+/**
+ * 按底层 KV 句柄串行化 __index__ 的读-改-写操作，防止同轮并发保存/删除互相覆盖索引。
+ * 若调用方每次返回不同包装对象，可在对象上提供稳定 `lockKey`（或在单测中复用同一 kv）。
+ */
+const tempIndexLocks = new WeakMap<TempKv, Promise<unknown>>();
+const tempIndexKeyLocks = new Map<string, Promise<unknown>>();
+
+function runWithTempIndexLock<T>(kv: TempKv & { lockKey?: string }, fn: () => Promise<T>): Promise<T> {
+  if (kv.lockKey) {
+    const key = kv.lockKey;
+    const prev = tempIndexKeyLocks.get(key) ?? Promise.resolve();
+    const job = prev.catch(() => undefined).then(fn);
+    const tail = job.then(
+      () => { if (tempIndexKeyLocks.get(key) === tail) tempIndexKeyLocks.delete(key); },
+      () => { if (tempIndexKeyLocks.get(key) === tail) tempIndexKeyLocks.delete(key); },
+    );
+    tempIndexKeyLocks.set(key, tail);
+    return job;
+  }
+  const prev = tempIndexLocks.get(kv) ?? Promise.resolve();
+  const job = prev.catch(() => undefined).then(fn);
+  tempIndexLocks.set(kv, job.catch(() => undefined));
+  return job;
+}
+
 export async function saveTempFile(
   kv: TempKv,
   input: {
@@ -224,14 +251,16 @@ export async function saveTempFile(
   };
 
   await kv.set(`${FILE_PREFIX}${rel}`, payload);
-  const existing = await listTempFiles(kv);
-  const merged = [meta, ...existing.filter((x) => x.rel !== rel)];
-  const trimmed = merged.slice(0, MAX_TEMP_FILES);
-  const dropped = merged.slice(MAX_TEMP_FILES);
-  await kv.set(INDEX_KEY, trimmed);
-  for (const d of dropped) {
-    if (kv.del) await kv.del(`${FILE_PREFIX}${d.rel}`).catch(() => {});
-  }
+  await runWithTempIndexLock(kv, async () => {
+    const existing = await listTempFiles(kv);
+    const merged = [meta, ...existing.filter((x) => x.rel !== rel)];
+    const trimmed = merged.slice(0, MAX_TEMP_FILES);
+    const dropped = merged.slice(MAX_TEMP_FILES);
+    await kv.set(INDEX_KEY, trimmed);
+    for (const d of dropped) {
+      if (kv.del) await kv.del(`${FILE_PREFIX}${d.rel}`).catch(() => {});
+    }
+  });
   return meta;
 }
 
@@ -263,32 +292,36 @@ export async function readTempFile(
 
 export async function deleteTempFile(kv: TempKv, rawPath: string): Promise<boolean> {
   const rel = relOfTempPath(rawPath);
-  const list = await listTempFiles(kv);
-  const hit = list.find((f) => f.rel === rel || f.name === rel);
-  if (!hit) return false;
-  const next = list.filter((f) => f.rel !== hit.rel);
-  await kv.set(INDEX_KEY, next);
-  if (kv.del) await kv.del(`${FILE_PREFIX}${hit.rel}`);
-  else await kv.set(`${FILE_PREFIX}${hit.rel}`, null);
-  return true;
+  return await runWithTempIndexLock(kv, async () => {
+    const list = await listTempFiles(kv);
+    const hit = list.find((f) => f.rel === rel || f.name === rel);
+    if (!hit) return false;
+    const next = list.filter((f) => f.rel !== hit.rel);
+    await kv.set(INDEX_KEY, next);
+    if (kv.del) await kv.del(`${FILE_PREFIX}${hit.rel}`);
+    else await kv.set(`${FILE_PREFIX}${hit.rel}`, null);
+    return true;
+  });
 }
 
 export async function clearTempFiles(kv: TempKv, olderThanDays = 0): Promise<number> {
-  const list = await listTempFiles(kv);
-  const cutoff = olderThanDays > 0 ? Date.now() - olderThanDays * 24 * 3600 * 1000 : Infinity;
-  const keep: TempFileMeta[] = [];
-  let removed = 0;
-  for (const f of list) {
-    if (f.at <= cutoff) {
-      removed += 1;
-      if (kv.del) await kv.del(`${FILE_PREFIX}${f.rel}`).catch(() => {});
-      else await kv.set(`${FILE_PREFIX}${f.rel}`, null);
-    } else {
-      keep.push(f);
+  return await runWithTempIndexLock(kv, async () => {
+    const list = await listTempFiles(kv);
+    const cutoff = olderThanDays > 0 ? Date.now() - olderThanDays * 24 * 3600 * 1000 : Infinity;
+    const keep: TempFileMeta[] = [];
+    let removed = 0;
+    for (const f of list) {
+      if (f.at <= cutoff) {
+        removed += 1;
+        if (kv.del) await kv.del(`${FILE_PREFIX}${f.rel}`).catch(() => {});
+        else await kv.set(`${FILE_PREFIX}${f.rel}`, null);
+      } else {
+        keep.push(f);
+      }
     }
-  }
-  await kv.set(INDEX_KEY, keep);
-  return removed;
+    await kv.set(INDEX_KEY, keep);
+    return removed;
+  });
 }
 
 export function formatBytes(n: number): string {

@@ -178,15 +178,64 @@ export async function clickUntil(P, spec, condition, { tries = 3, timeoutMs = 15
   throw new Error(`点了 ${tries} 次「${typeof spec === 'string' ? spec : spec.text}」都没有出现预期的结果`);
 }
 
+const SETTINGS_ENTRY_MAP = {
+  模型服务: 'models',
+  models: 'models',
+  提示词: 'prompts',
+  prompts: 'prompts',
+  行为: 'behavior',
+  对话行为: 'behavior',
+  behavior: 'behavior',
+  能力: 'capabilities',
+  capabilities: 'capabilities',
+  服务: 'services',
+  外部服务: 'services',
+  services: 'services',
+  电脑: 'computer',
+  computer: 'computer',
+  插件: 'plugins',
+  plugins: 'plugins',
+  通用: 'appearance',
+  外观: 'appearance',
+  appearance: 'appearance',
+  数据: 'data',
+  data: 'data',
+  高级: 'advanced',
+  advanced: 'advanced',
+  关于: 'about',
+  about: 'about',
+};
+
 /** 几个跨页面复用的操作流程。 */
 export const flows = {
   async openSettings(P, tab) {
-    await clickUntil(P, S.capsButton, () => !!document.querySelector('.pp-tab'));
-    if (tab) await P.click(S.tab(tab));
+    const inSettings = await P.evaluate(() => !!document.querySelector('[data-testid="settings-screen"]'));
+    if (!inSettings) {
+      await clickUntil(P, S.capsButton, () => !!document.querySelector('[data-testid="settings-screen"]'));
+    }
+    if (!tab) return;
+    const id = SETTINGS_ENTRY_MAP[tab] ?? tab;
+    const onHome = await P.evaluate(() => !!document.querySelector('[data-testid="settings-home"]'));
+    if (!onHome) {
+      const hasAllBtn = await P.evaluate(() => [...document.querySelectorAll('header button')].some((b) => b.textContent?.trim() === '全部设置'));
+      if (hasAllBtn) {
+        await clickUntil(P, { text: '全部设置', exact: true, root: 'header' }, () => !!document.querySelector('[data-testid="settings-home"]'));
+      } else {
+        await clickUntil(P, '[aria-label="返回设置首页"]', () => !!document.querySelector('[data-testid="settings-home"]'));
+      }
+    }
+    await P.click(`[data-testid="settings-entry-${id}"]`);
+    await P.waitFor(() => !document.querySelector('[data-testid="settings-home"]'), { timeoutMs: 4000 });
   },
 
   async backToChat(P) {
-    await P.click(S.back);
+    for (let i = 0; i < 3; i++) {
+      if (await P.evaluate(() => !!document.querySelector('.pp-composer'))) return;
+      const hasSubBack = await P.evaluate(() => !!document.querySelector('[aria-label="返回设置首页"]'));
+      if (hasSubBack) await P.click('[aria-label="返回设置首页"]');
+      else await P.click(S.back);
+      await sleep(120);
+    }
     await P.waitFor(S.composer);
   },
 
@@ -223,7 +272,7 @@ export const flows = {
 
   /** 在设置里把电脑接上：填地址与令牌 → 保存并测试 → 等到「已连接」。 */
   async connectComputer(P, { url, token }) {
-    await P.click(S.tab('电脑'));
+    await flows.openSettings(P, 'computer');
     await P.type(S.computer.url, url);
     await P.type(S.computer.token, token);
     await clickUntil(P, { text: '保存并测试连接' }, () => /连接中…|已连接「|连不上|失败/.test(document.body.innerText));

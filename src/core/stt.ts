@@ -56,6 +56,66 @@ export function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+/** 将 Float32 音频帧降采样并量化为 16-bit 小端 PCM Int16Array（供浏览器端实时切片封装 WAV 使用） */
+export function downsampleToPcm16(input: Float32Array, srcRate: number, dstRate = 16_000): Int16Array {
+  if (!input.length) return new Int16Array(0);
+  if (srcRate <= 0 || srcRate === dstRate) {
+    const out = new Int16Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      const s = Math.max(-1, Math.min(1, input[i]));
+      out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+    }
+    return out;
+  }
+  const ratio = srcRate / dstRate;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Int16Array(outLen);
+  let pos = 0;
+  for (let i = 0; i < outLen; i++) {
+    const nextPos = Math.min(input.length, Math.round((i + 1) * ratio));
+    let sum = 0;
+    let cnt = 0;
+    for (let j = pos; j < nextPos; j++) {
+      sum += input[j];
+      cnt += 1;
+    }
+    pos = nextPos;
+    const avg = cnt > 0 ? sum / cnt : 0;
+    const s = Math.max(-1, Math.min(1, avg));
+    out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+  }
+  return out;
+}
+
+/** 给原始 16-bit Mono PCM 字节拼装标准 44 字节 RIFF/WAV 头（零外部依赖，Whisper/SenseVoice/GLM-ASR 原生支持） */
+export function encodePcm16ToWav(pcmBytes: Uint8Array, sampleRate = 16_000, channels = 1): Uint8Array {
+  const dataLen = pcmBytes.byteLength;
+  const buf = new ArrayBuffer(44 + dataLen);
+  const view = new DataView(buf);
+  const writeStr = (off: number, s: string): void => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  const bitsPerSample = 16;
+  const blockAlign = (channels * bitsPerSample) >> 3;
+  const byteRate = sampleRate * blockAlign;
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataLen, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataLen, true);
+  new Uint8Array(buf, 44).set(pcmBytes);
+  return new Uint8Array(buf);
+}
+
 export interface MultipartAudioInput {
   bytes: Uint8Array;
   filename: string;
@@ -117,6 +177,40 @@ export function sttUrl(baseUrl: string): string {
   return `${clean}/audio/transcriptions`;
 }
 
+/** 清洗 SenseVoice / Whisper 等 STT 偶发夹带的控制/情感标签与多余空白 */
+export function cleanSttText(raw: string): string {
+  return String(raw ?? '')
+    .replace(/<\|[^|>]{1,24}\|>/g, '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/** 滑窗分段拼接去重：消除相邻音频重叠窗（240~320ms）导致的首尾 1~6 字重复与多余标点 */
+export function mergeOverlapText(committed: string, nextPiece: string): string {
+  const a = cleanSttText(committed);
+  const b = cleanSttText(nextPiece);
+  if (!a) return b;
+  if (!b) return a;
+
+  const stripTailPunc = (s: string): string => s.replace(/[，。！？、,.!?;；:\s]+$/u, '');
+  const aCore = stripTailPunc(a);
+  const maxOverlap = Math.min(8, aCore.length, b.length);
+  let overlap = 0;
+  for (let len = maxOverlap; len >= 1; len--) {
+    const suffix = aCore.slice(-len).toLowerCase();
+    const prefix = b.slice(0, len).toLowerCase();
+    if (suffix === prefix) {
+      overlap = len;
+      break;
+    }
+  }
+  const rest = overlap > 0 ? b.slice(overlap).replace(/^[，。！？、,.!?;；\s]+/u, '') : b;
+  if (!rest) return a;
+  const needSpace = /[A-Za-z0-9]$/.test(a) && /^[A-Za-z0-9]/.test(rest);
+  return needSpace ? `${a} ${rest}` : `${a}${rest}`;
+}
+
 export async function transcribeAudio(
   cfg: SttConfig,
   relay: (req: RelayRequest) => Promise<Response>,
@@ -160,12 +254,12 @@ export async function transcribeAudio(
   }
   try {
     const j = JSON.parse(raw) as { text?: string; result?: string };
-    const text = String(j.text ?? j.result ?? '').trim();
+    const text = cleanSttText(String(j.text ?? j.result ?? ''));
     if (!text) throw new Error('没有识别到有效语音内容');
     return text;
   } catch (e) {
     if (e instanceof Error && e.message === '没有识别到有效语音内容') throw e;
-    const plain = raw.trim();
+    const plain = cleanSttText(raw);
     if (plain) return plain;
     throw new Error('语音转写返回内容为空');
   }

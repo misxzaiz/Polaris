@@ -1,440 +1,638 @@
 /**
  * 工作台 / 交互面板中心（PanelHub）：
- * - 统一承载：地图·地铁（map）、画廊（gallery，纯本地直连画图模型）、HTML 应用架（apps）与所有热部署插件面板（plugin:<id>）；
- * - PluginPanelView 统一走 SandboxedAppFrame，100% 自动注入 window.polaris SDK 与亮暗色主题变量，确保 AI 插件真实可交互。
+ * - 两态极简设计：
+ *   1) 分类宫格首页（home）：常用置顶（内置 + 自建插件平权）+ 日常工具 / 创作与互动 / 设备与文件 + 已装插件；
+ *   2) 单面板沉浸视图（panel）：顶栏单行「← 全部 | 标题 | 全屏 | 停靠 | ⋯管理 | 刷新 | 关闭」，
+ *      插件画布以 fill 模式 100% 撑满容器彻底消除底部空白，支持零重载 Popover Top-Layer 全屏与沉浸退出。
+ * - 单一数据源消费 panels/registry.ts 与 panels/PanelContent.tsx。
  */
-import { Component, Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
-import { HtmlPreviewCard } from './HtmlPreviewCard.tsx';
-import { SandboxedAppFrame } from './SandboxedAppFrame.tsx';
-import type { PluginManifest } from '../core/plugins.ts';
-import type { ArtifactDoc } from '../core/types.ts';
-import { Button, Icon, IconButton, relativeTime } from './ui.tsx';
+import { PanelContent, PluginPanelView, type PluginViewMode } from './panels/PanelContent.tsx';
+import { BUILTIN_PANELS, HUB_BUILTIN_PANELS, PANEL_CATEGORIES, type BuiltinPanelMeta } from './panels/registry.ts';
+import type { StageDockPos } from '../core/settings.ts';
+import { useFullscreenLayer } from './useFullscreenLayer.ts';
+import { Icon, IconButton } from './ui.tsx';
 
-const LazyGalleryPanel = lazy(() => import('./panels/GalleryPanel.tsx').then((m) => ({ default: m.GalleryPanel })));
-const LazyMapTransitPanel = lazy(() => import('./panels/MapTransitPanel.tsx').then((m) => ({ default: m.MapTransitPanel })));
-const LazyLedgerPanel = lazy(() => import('./panels/LedgerPanel.tsx').then((m) => ({ default: m.LedgerPanel })));
-const LazyTranslatePanel = lazy(() => import('./panels/TranslatePanel.tsx').then((m) => ({ default: m.TranslatePanel })));
-const LazyTokenLedgerPanel = lazy(() => import('./panels/TokenLedgerPanel.tsx').then((m) => ({ default: m.TokenLedgerPanel })));
-const LazySuggestionsPanel = lazy(() => import('./panels/SuggestionsPanel.tsx').then((m) => ({ default: m.SuggestionsPanel })));
-const LazyPersonalHubPanel = lazy(() => import('./panels/PersonalHubPanel.tsx').then((m) => ({ default: m.PersonalHubPanel })));
-const LazyPhoneControlPanel = lazy(() => import('./panels/PhoneControlPanel.tsx').then((m) => ({ default: m.PhoneControlPanel })));
-const LazyBrowserPanel = lazy(() => import('./panels/BrowserPanel.tsx').then((m) => ({ default: m.BrowserPanel })));
-const LazyRecorderPanel = lazy(() => import('./panels/RecorderPanel.tsx').then((m) => ({ default: m.RecorderPanel })));
-const LazyTempFilesPanel = lazy(() => import('./panels/TempFilesPanel.tsx').then((m) => ({ default: m.TempFilesPanel })));
-const LazyPetStudioPanel = lazy(() => import('./panels/PetStudioPanel.tsx').then((m) => ({ default: m.PetStudioPanel })));
+export { PluginPanelView };
 
-class PanelBoundary extends Component<{ children: ReactNode }, { err: string | null }> {
-  state = { err: null as string | null };
-  static getDerivedStateFromError(e: Error) {
-    return { err: e.message || '面板加载失败' };
-  }
-  render() {
-    if (this.state.err) {
-      return (
-        <div className="pp-note pp-note-error">
-          面板出错：{this.state.err}
-          <button type="button" className="pp-mini-btn" onClick={() => this.setState({ err: null })}>
-            重试
-          </button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
-
-/** 渲染已安装/AI 热部署的插件面板：支持实时运行 + 源码在线编辑热更新 + 私有 KV 存储检视 */
-export function PluginPanelView({ plugin, height = 440 }: { plugin: PluginManifest; height?: number }): React.JSX.Element {
-  const [frameH, setFrameH] = useState<number>(plugin.uiHeight ?? height);
-  const [mode, setMode] = useState<'run' | 'code' | 'kv'>('run');
-  const [codeDraft, setCodeDraft] = useState('');
-  const [kvEntries, setKvEntries] = useState<Array<{ key: string; value: unknown }>>([]);
-  const [rev, setRev] = useState(0);
-
-  const openCode = async (): Promise<void> => {
-    setMode('code');
-    const files = await app.getPluginFiles(plugin.id);
-    if (files['index.html']) {
-      setCodeDraft(files['index.html']);
-      return;
-    }
-    if (plugin.uiPath) {
-      const r = await fetch(plugin.uiPath, { cache: 'no-store' }).catch(() => null);
-      if (r?.ok) setCodeDraft(await r.text());
-    }
-  };
-
-  const openKv = async (): Promise<void> => {
-    setMode('kv');
-    const keys = await app.pluginKvKeys(plugin.id);
-    const entries = await Promise.all(keys.map(async (key) => ({ key, value: await app.pluginKvGet(plugin.id, key) })));
-    setKvEntries(entries);
-  };
-
-  const saveCode = async (): Promise<void> => {
-    await app.updatePluginFile(plugin.id, 'index.html', codeDraft);
-    setRev((n) => n + 1);
-    setMode('run');
-    app.toast('插件源码已热保存并刷新', 'info');
-  };
-
-  return (
-    <div className="pp-stack">
-      <div className="pp-row pp-wrap-row">
-        <div className="pp-seg">
-          <button type="button" className={mode === 'run' ? 'is-on' : ''} onClick={() => setMode('run')}>
-            运行
-          </button>
-          <button type="button" className={mode === 'code' ? 'is-on' : ''} onClick={() => void openCode()}>
-            源码
-          </button>
-          <button type="button" className={mode === 'kv' ? 'is-on' : ''} onClick={() => void openKv()}>
-            存储
-          </button>
-        </div>
-        <span className="pp-grow" />
-        <button
-          type="button"
-          className="pp-mini-btn"
-          onClick={async () => {
-            const bundle = await app.exportPluginBundle(plugin.id);
-            if (!bundle) return app.toast('未找到该插件', 'error');
-            const text = typeof bundle === 'string' ? bundle : JSON.stringify(bundle, null, 2);
-            const blob = new Blob([text], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `${plugin.id}.polaris-plugin.json`;
-            a.click();
-            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-            app.toast('已导出插件包', 'info');
-          }}
-        >
-          导出包
-        </button>
-        <button
-          type="button"
-          className="pp-mini-btn"
-          onClick={() => {
-            app.closePanelHub();
-            window.dispatchEvent(new CustomEvent('polaris:ask', { detail: `请帮我升级优化插件「${plugin.name}」（id: ${plugin.id}）：` }));
-          }}
-        >
-          AI 升级
-        </button>
-      </div>
-
-      {mode === 'run' && (
-        <SandboxedAppFrame
-          key={`${plugin.id}-${rev}`}
-          title={plugin.name}
-          src={plugin.uiPath}
-          pluginId={plugin.id}
-          height={frameH}
-          className="pp-plugin-iframe pp-panel-iframe"
-          onResize={(h) => setFrameH(Math.max(220, Math.min(900, h)))}
-          onClose={() => app.closePanelHub()}
-        />
-      )}
-
-      {mode === 'code' && (
-        <div className="pp-stack">
-          <textarea
-            className="pp-input pp-input-block pp-mono"
-            rows={16}
-            value={codeDraft}
-            onChange={(e) => setCodeDraft(e.target.value)}
-            placeholder="编辑插件 index.html 源码…"
-          />
-          <div className="pp-row">
-            <Button small variant="primary" onClick={() => void saveCode()}>
-              热保存并运行
-            </Button>
-            <Button small variant="soft" onClick={() => setMode('run')}>
-              取消
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {mode === 'kv' && (
-        <div className="pp-stack">
-          {kvEntries.length === 0 ? (
-            <div className="pp-card pp-muted pp-small">该插件暂未写入本地 KV 数据（通过 window.polaris.kv.set 持久化）。</div>
-          ) : (
-            kvEntries.map((e) => (
-              <div key={e.key} className="pp-card pp-row">
-                <div className="pp-grow">
-                  <div className="pp-mono pp-small"><strong>{e.key}</strong></div>
-                  <div className="pp-muted pp-mono pp-small">{JSON.stringify(e.value)}</div>
-                </div>
-                <button
-                  type="button"
-                  className="pp-mini-btn danger"
-                  onClick={async () => {
-                    await app.pluginKvDel(plugin.id, e.key);
-                    void openKv();
-                  }}
-                >
-                  删
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** HTML 应用架面板 */
-function AppsShelfPanel(): React.JSX.Element {
-  const artifacts = useStore(app.store, (s) => s.artifacts);
-  const [q, setQ] = useState('');
-  const [activeApp, setActiveApp] = useState<ArtifactDoc | null>(null);
-
-  const filtered = useMemo(() => {
-    const s = q.trim().toLowerCase();
-    return s ? artifacts.filter((a) => a.title.toLowerCase().includes(s)) : artifacts;
-  }, [artifacts, q]);
-
-  if (activeApp) {
-    return (
-      <div className="pp-stack">
-        <div className="pp-row pp-wrap-row">
-          <Button small variant="soft" onClick={() => setActiveApp(null)}>
-            <Icon name="back" size={14} /> 返回
-          </Button>
-          <span className="pp-grow pp-card-title pp-ellipsis">{activeApp.title}</span>
-          <Button
-            small
-            variant="soft"
-            onClick={() => void app.upgradeArtifactToPlugin(activeApp.id)}
-          >
-            升为插件
-          </Button>
-          <Button
-            small
-            variant="soft"
-            onClick={() => {
-              app.updateSettings({
-                ui: { ...app.state.settings.ui, dockPanelId: `app:${activeApp.id}` },
-                galleryDock: {
-                  ...app.state.settings.galleryDock,
-                  position: app.state.settings.galleryDock.position === 'hidden' ? 'floating' : app.state.settings.galleryDock.position,
-                  collapsed: false,
-                },
-              });
-              app.toast('已停靠到主屏悬浮/停靠区', 'info');
-            }}
-          >
-            停靠
-          </Button>
-        </div>
-        <HtmlPreviewCard title={activeApp.title} html={activeApp.html} height={420} appId={activeApp.id} />
-      </div>
-    );
-  }
-
-  return (
-    <div className="pp-stack">
-      <div className="pp-row">
-        <input className="pp-input pp-grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索已保存的 HTML 交互应用…" />
-        <Button
-          small
-          variant="primary"
-          onClick={() => {
-            app.closePanelHub();
-            window.dispatchEvent(new CustomEvent('polaris:ask', { detail: '请帮我用 render_html 做一个实用的手机交互小工具：' }));
-          }}
-        >
-          让 AI 做一个
-        </Button>
-      </div>
-      {filtered.length === 0 ? (
-        <div className="pp-card pp-muted">
-          应用架目前为空。对 AI 说「帮我做一个番茄钟/计算器/待办看板交互页面」，AI 调用 render_html 后会自动保存到这里。
-        </div>
-      ) : (
-        <div className="pp-stack">
-          {filtered.map((a) => (
-            <div key={a.id} className="pp-card pp-row">
-              <button type="button" className="pp-app-main pp-grow" onClick={() => setActiveApp(a)}>
-                <div className="pp-card-title">
-                  {a.pinned ? '📌 ' : ''}
-                  {a.title}
-                </div>
-                <div className="pp-muted pp-small">
-                  v{a.version} · {relativeTime(a.updatedAt)} · {(a.html.length / 1024).toFixed(1)} KB
-                </div>
-              </button>
-              <IconButton label={a.pinned ? '取消置顶' : '置顶'} onClick={() => void app.togglePinArtifact(a.id)}>
-                <Icon name="pin" size={16} />
-              </IconButton>
-              <IconButton label="删除应用" onClick={() => void app.deleteArtifact(a.id)}>
-                <Icon name="trash" size={16} />
-              </IconButton>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
+const DOCK_POS_ITEMS: Array<{ pos: StageDockPos; label: string; galleryOnly?: boolean }> = [
+  { pos: 'top', label: '顶部' },
+  { pos: 'aboveInput', label: '底栏' },
+  { pos: 'floating', label: '悬浮' },
+  { pos: 'background', label: '壁纸', galleryOnly: true },
+  { pos: 'hidden', label: '取消停靠' },
+];
 
 export function PanelHub(): React.JSX.Element | null {
   const open = useStore(app.store, (s) => s.panelHubOpen);
+  const view = useStore(app.store, (s) => s.panelHubView);
   const activePanelId = useStore(app.store, (s) => s.activePanelId);
   const plugins = useStore(app.store, (s) => s.plugins);
-  const visiblePanels = useStore(app.store, (s) => s.settings.ui.visiblePanels);
+  const settings = useStore(app.store, (s) => s.settings);
+  const visiblePanels = settings.ui.visiblePanels;
   const artifactsCount = useStore(app.store, (s) => s.artifacts.length);
   const galleryCount = useStore(app.store, (s) => s.galleryItems.length);
+
   const [reloadSeq, setReloadSeq] = useState(0);
-  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [editingPins, setEditingPins] = useState(false);
+  const [dockBarOpen, setDockBarOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const [pluginMode, setPluginMode] = useState<PluginViewMode>('run');
+  const [hasBackup, setHasBackup] = useState(false);
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const fs = useFullscreenLayer(stageRef);
 
   const uiPlugins = useMemo(() => plugins.filter((p) => !!p.uiPath), [plugins]);
-  const allBuiltinTabs = useMemo(
-    () => [
-      { id: 'pet', label: '桌宠工坊' },
-      { id: 'browser', label: '轻浏览器' },
-      { id: 'recorder', label: '录屏演播' },
-      { id: 'files', label: '临时文件' },
-      { id: 'phone', label: '手机中枢' },
-      { id: 'map', label: '地图·地铁' },
-      { id: 'gallery', label: `画廊${galleryCount ? `(${galleryCount})` : ''}` },
-      { id: 'apps', label: `应用架${artifactsCount ? `(${artifactsCount})` : ''}` },
-      { id: 'ledger', label: '记账' },
-      { id: 'translate', label: '翻译' },
-      { id: 'token-ledger', label: '台账' },
-      { id: 'suggestions', label: '开场白' },
-      { id: 'personal-hub', label: '空间' },
-    ],
-    [artifactsCount, galleryCount],
-  );
-  const visibleSet = useMemo(() => new Set(['pet', ...visiblePanels]), [visiblePanels]);
-  const tabs = useMemo(() => {
-    const byId = new Map(allBuiltinTabs.map((t) => [t.id, t]));
-    const ordered: Array<{ id: string; label: string }> = [];
-    const seen = new Set<string>();
-    for (const id of ['pet', ...visiblePanels]) {
-      if (seen.has(id)) continue;
-      const t = byId.get(id);
-      if (t) {
-        seen.add(id);
-        ordered.push(t);
-      }
-    }
-    // 若通过直达命令打开了收在「更多」里的面板，也临时展示在顶栏方便识别
-    if (!visibleSet.has(activePanelId) && byId.has(activePanelId)) {
-      ordered.push(byId.get(activePanelId)!);
-    }
-    return [...ordered, ...uiPlugins.map((p) => ({ id: `plugin:${p.id}`, label: p.name }))];
-  }, [allBuiltinTabs, visiblePanels, visibleSet, activePanelId, uiPlugins]);
-  const hiddenBuiltinTabs = useMemo(
-    () => allBuiltinTabs.filter((t) => !visibleSet.has(t.id)),
-    [allBuiltinTabs, visibleSet],
-  );
+  const byId = useMemo(() => new Map(BUILTIN_PANELS.map((p) => [p.id, p])), []);
+  const pluginById = useMemo(() => new Map(uiPlugins.map((p) => [p.id, p])), [uiPlugins]);
 
   useEffect(() => {
-    if (!open) return;
+    setDockBarOpen(false);
+    setManageOpen(false);
+    setPluginMode('run');
+    if (fs.fullscreen) fs.exit();
+  }, [activePanelId, view, open]);
+
+  // 打开管理栏时查询该插件是否有历史快照可回滚
+  useEffect(() => {
+    if (!manageOpen || !activePanelId.startsWith('plugin:')) {
+      setHasBackup(false);
+      return;
+    }
+    const pid = activePanelId.slice('plugin:'.length);
+    let alive = true;
+    void app.listPluginBackups(pid).then((list) => {
+      if (alive) setHasBackup(list.length > 0);
+    }).catch(() => {
+      if (alive) setHasBackup(false);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [manageOpen, activePanelId]);
+
+  useEffect(() => {
+    if (!open) {
+      setSearch('');
+      setEditingPins(false);
+      return;
+    }
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') app.closePanelHub();
+      if (e.key === 'Escape' && !fs.fullscreen) app.closePanelHub();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  }, [open, fs.fullscreen]);
 
   if (!open) return null;
 
+  const activeMeta: BuiltinPanelMeta | null = byId.get(activePanelId) ?? null;
   const activePlugin = activePanelId.startsWith('plugin:')
-    ? uiPlugins.find((p) => p.id === activePanelId.slice('plugin:'.length)) ?? null
+    ? pluginById.get(activePanelId.slice('plugin:'.length)) ?? null
     : null;
+
+  const badgeOf = (id: string): string => {
+    if (id === 'gallery' && galleryCount > 0) return String(galleryCount);
+    if (id === 'apps' && artifactsCount > 0) return String(artifactsCount);
+    return '';
+  };
+
+  // 支持内置面板与自建插件平权置顶到「常用置顶」
+  const pinnedIds = visiblePanels.filter((id) => {
+    if (id.startsWith('plugin:')) return pluginById.has(id.slice('plugin:'.length));
+    const m = byId.get(id);
+    return m && !m.hiddenInHub;
+  });
+  const pinnedSet = new Set(pinnedIds);
+
+  const togglePin = (id: string): void => {
+    const next = pinnedSet.has(id) ? visiblePanels.filter((x) => x !== id) : [...visiblePanels, id];
+    app.updateSettings({ ui: { ...settings.ui, visiblePanels: next } });
+  };
+
+  const openPanelItem = (id: string): void => {
+    if (editingPins) {
+      togglePin(id);
+      return;
+    }
+    app.setActivePanel(id);
+  };
+
+  const q = search.trim().toLowerCase();
+  const matchBuiltin = (p: BuiltinPanelMeta): boolean =>
+    !q || p.title.toLowerCase().includes(q) || p.shortTitle.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q);
+  const filteredPlugins = q
+    ? uiPlugins.filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.id.toLowerCase().includes(q) ||
+          (p.description ?? '').toLowerCase().includes(q),
+      )
+    : uiPlugins;
+
+  const canDock = view === 'panel' && (activeMeta?.dockable === true || Boolean(activePlugin));
+  const isDockedHere =
+    canDock &&
+    settings.galleryDock.position !== 'hidden' &&
+    (settings.ui.dockPanelId === activePanelId || (!settings.ui.dockPanelId && activePanelId === 'gallery'));
+
+  const applyDock = (pos: StageDockPos): void => {
+    app.updateSettings({
+      ui: { ...settings.ui, dockPanelId: activePanelId },
+      galleryDock: {
+        ...settings.galleryDock,
+        position: pos,
+        pinned: pos === 'top' || pos === 'floating',
+        collapsed: false,
+      },
+    });
+    setDockBarOpen(false);
+    app.toast(pos === 'hidden' ? '已取消主屏停靠' : `已停靠到主屏「${DOCK_POS_ITEMS.find((x) => x.pos === pos)?.label ?? pos}」`, 'info');
+  };
+
+  const exportPlugin = async (includeData: boolean): Promise<void> => {
+    if (!activePlugin) return;
+    const bundle = await app.exportPluginBundle(activePlugin.id, { includeData });
+    if (!bundle) return app.toast('未找到该插件', 'error');
+    const text = typeof bundle === 'string' ? bundle : JSON.stringify(bundle, null, 2);
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activePlugin.id}${includeData ? '-with-data' : ''}.polaris-plugin.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setManageOpen(false);
+    app.toast(includeData ? '已导出插件包（含数据）' : '已导出插件包', 'info');
+  };
+
+  const rollbackPlugin = async (): Promise<void> => {
+    if (!activePlugin) return;
+    const ok = await app.openSandboxConfirm({
+      title: `回退插件「${activePlugin.name}」到上一版？`,
+      message: '将恢复上一次热部署或源码修改前的代码与清单，不影响已保存的插件数据。',
+      confirmLabel: '确认回退',
+    });
+    if (!ok) return;
+    const res = await app.rollbackPlugin(activePlugin.id);
+    setManageOpen(false);
+    if (res.ok) {
+      setPluginMode('run');
+      setReloadSeq((n) => n + 1);
+      app.toast(`已回退插件「${activePlugin.name}」`, 'info');
+    } else {
+      app.toast(res.error || '回退失败', 'error');
+    }
+  };
+
+  const uninstallPlugin = async (): Promise<void> => {
+    if (!activePlugin) return;
+    const ok = await app.openSandboxConfirm({
+      title: `卸载插件「${activePlugin.name}」？`,
+      message: '卸载会移除插件界面与工具，私有数据默认保留在本地（重新安装同 ID 插件仍可恢复）。',
+      confirmLabel: '卸载',
+    });
+    if (!ok) return;
+    const pid = activePlugin.id;
+    const name = activePlugin.name;
+    setManageOpen(false);
+    if (fs.fullscreen) fs.exit();
+    await app.removePlugin(pid);
+    app.showPanelHubHome();
+    app.toast(`已卸载插件「${name}」`, 'info');
+  };
+
+  const panelTitle = activeMeta?.title ?? activePlugin?.name ?? '工作台';
+  const isPluginFill = Boolean(activePlugin && pluginMode === 'run');
 
   return (
     <div className="pp-sheet-backdrop" onClick={() => app.closePanelHub()} role="presentation">
-      <div className="pp-sheet pp-panelhub" role="dialog" aria-modal="true" aria-label="工作台面板中心" onClick={(e) => e.stopPropagation()}>
-        <div className="pp-sheet-head">
-          <span className="pp-sheet-title">工作台</span>
-          <div className="pp-row">
-            {hiddenBuiltinTabs.length > 0 && (
-              <button
-                type="button"
-                className={`pp-mini-btn${moreToolsOpen ? ' on' : ''}`}
-                aria-label="更多内置工具"
-                onClick={() => setMoreToolsOpen((v) => !v)}
-              >
-                更多({hiddenBuiltinTabs.length})
-              </button>
-            )}
-            <IconButton label="刷新当前面板" onClick={() => setReloadSeq((n) => n + 1)}>
-              <Icon name="refresh" size={17} />
-            </IconButton>
-            <IconButton label="关闭工作台" onClick={() => app.closePanelHub()}>
-              <Icon name="x" />
-            </IconButton>
-          </div>
-        </div>
-
-        {moreToolsOpen && hiddenBuiltinTabs.length > 0 && (
-          <div className="pp-dock-more-bar">
-            <div className="pp-dock-pos-row">
-              {hiddenBuiltinTabs.map((t) => (
+      <div
+        className="pp-sheet pp-panelhub"
+        role="dialog"
+        aria-modal="true"
+        aria-label="工作台面板中心"
+        data-testid="panel-hub"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {view === 'home' ? (
+          <>
+            <div className="pp-sheet-head">
+              <span className="pp-sheet-title">工作台</span>
+              <div className="pp-row">
                 <button
-                  key={t.id}
                   type="button"
-                  className={`pp-mini-btn${activePanelId === t.id ? ' on' : ''}`}
-                  onClick={() => {
-                    app.setActivePanel(t.id);
-                    setMoreToolsOpen(false);
-                  }}
+                  className={`pp-mini-btn${editingPins ? ' on' : ''}`}
+                  onClick={() => setEditingPins((v) => !v)}
                 >
-                  {t.label}
+                  {editingPins ? '完成置顶' : '编辑置顶'}
                 </button>
-              ))}
+                <IconButton label="关闭工作台" onClick={() => app.closePanelHub()}>
+                  <Icon name="x" />
+                </IconButton>
+              </div>
+            </div>
+
+            <div className="pp-sheet-body pp-panelhub-body pp-stack" data-testid="panel-hub-home">
+              <div className="pp-hub-search">
+                <Icon name="search" size={16} />
+                <input
+                  className="pp-input pp-grow"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="搜索面板或插件…"
+                  aria-label="搜索面板"
+                />
+                {search && (
+                  <button type="button" className="pp-mini-btn" onClick={() => setSearch('')}>
+                    清空
+                  </button>
+                )}
+              </div>
+
+              {editingPins && (
+                <div className="pp-note pp-small">轻点下方任意内置面板或自建插件卡片，即可置顶或取消置顶到「常用」。</div>
+              )}
+
+              {/* 常用置顶（内置 + 自建插件平权） */}
+              {!q && pinnedIds.length > 0 && (
+                <section className="pp-hub-sec">
+                  <div className="pp-hub-sec-title">常用置顶</div>
+                  <div className="pp-hub-pins">
+                    {pinnedIds.map((id) => {
+                      if (id.startsWith('plugin:')) {
+                        const pl = pluginById.get(id.slice('plugin:'.length));
+                        if (!pl) return null;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            className={`pp-hub-pin${editingPins ? ' is-editing' : ''}`}
+                            data-testid={`hub-pin-plugin-${pl.id}`}
+                            onClick={() => openPanelItem(id)}
+                          >
+                            {pl.emoji ? <span className="pp-hub-emoji">{pl.emoji}</span> : <Icon name="code" size={16} />}
+                            <span className="pp-ellipsis">{pl.name}</span>
+                          </button>
+                        );
+                      }
+                      const m = byId.get(id);
+                      if (!m) return null;
+                      const badge = badgeOf(m.id);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={`pp-hub-pin${editingPins ? ' is-editing' : ''}`}
+                          data-testid={`hub-pin-${m.id}`}
+                          onClick={() => openPanelItem(m.id)}
+                        >
+                          <Icon name={m.icon} size={16} />
+                          <span className="pp-ellipsis">{m.shortTitle}</span>
+                          {badge && <span className="pp-hub-badge">{badge}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* 3 个内置分类宫格 */}
+              {PANEL_CATEGORIES.map((cat) => {
+                const list = HUB_BUILTIN_PANELS.filter((p) => p.category === cat.id && matchBuiltin(p));
+                if (!list.length) return null;
+                return (
+                  <section key={cat.id} className="pp-hub-sec">
+                    <div className="pp-hub-sec-title">{cat.label}</div>
+                    <div className="pp-hub-grid">
+                      {list.map((p) => {
+                        const badge = badgeOf(p.id);
+                        const isPinned = pinnedSet.has(p.id);
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className={`pp-hub-card${editingPins && isPinned ? ' is-pinned' : ''}`}
+                            data-testid={`hub-card-${p.id}`}
+                            onClick={() => openPanelItem(p.id)}
+                          >
+                            <div className="pp-hub-card-top">
+                              <span className="pp-hub-ic">
+                                <Icon name={p.icon} size={18} />
+                              </span>
+                              {editingPins ? (
+                                <span className={`pp-hub-pin-tag${isPinned ? ' on' : ''}`}>
+                                  {isPinned ? '已置顶' : '+ 置顶'}
+                                </span>
+                              ) : badge ? (
+                                <span className="pp-hub-badge">{badge}</span>
+                              ) : null}
+                            </div>
+                            <strong className="pp-hub-card-title">{p.title}</strong>
+                            <span className="pp-hub-card-desc">{p.desc}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+
+              {/* 扩展插件 */}
+              <section className="pp-hub-sec">
+                <div className="pp-row">
+                  <div className="pp-hub-sec-title pp-grow">扩展插件（{filteredPlugins.length}）</div>
+                  <button
+                    type="button"
+                    className="pp-mini-btn"
+                    onClick={() => {
+                      app.closePanelHub();
+                      window.dispatchEvent(
+                        new CustomEvent('polaris:ask', {
+                          detail: '请帮我用 plugin_deploy 热部署一个带独立交互面板的插件：',
+                        }),
+                      );
+                    }}
+                  >
+                    + AI 开发插件
+                  </button>
+                </div>
+                {filteredPlugins.length === 0 ? (
+                  <div className="pp-card pp-muted pp-small">
+                    {q ? '没有匹配的插件' : '暂无已安装的 UI 插件，可点右上角让 AI 现场热部署。'}
+                  </div>
+                ) : (
+                  <div className="pp-hub-grid">
+                    {filteredPlugins.map((p) => {
+                      const pidKey = `plugin:${p.id}`;
+                      const isPinned = pinnedSet.has(pidKey);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className={`pp-hub-card${editingPins && isPinned ? ' is-pinned' : ''}${p.enabled === false ? ' is-disabled' : ''}`}
+                          data-testid={`hub-card-plugin-${p.id}`}
+                          onClick={() => openPanelItem(pidKey)}
+                        >
+                          <div className="pp-hub-card-top">
+                            <span
+                              className="pp-hub-ic"
+                              style={p.color ? { background: `color-mix(in srgb, ${p.color} 18%, transparent)`, color: p.color } : undefined}
+                            >
+                              {p.emoji ? <span className="pp-hub-emoji-lg">{p.emoji}</span> : <Icon name="code" size={18} />}
+                            </span>
+                            {editingPins ? (
+                              <span className={`pp-hub-pin-tag${isPinned ? ' on' : ''}`}>
+                                {isPinned ? '已置顶' : '+ 置顶'}
+                              </span>
+                            ) : (
+                              <span className="pp-hub-badge">
+                                {p.enabled === false ? '已停用' : p.tools?.length ? `${p.tools.length}工具` : '插件'}
+                              </span>
+                            )}
+                          </div>
+                          <strong className="pp-hub-card-title">{p.name}</strong>
+                          <span className="pp-hub-card-desc">
+                            {p.description ? p.description : `v${p.version} · ${p.id}`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          </>
+        ) : (
+          <div
+            ref={stageRef}
+            className={`pp-panelhub-stage pp-fs-layer${fs.fullscreen ? ' is-fullscreen' : ''}`}
+            data-testid="panel-hub-stage"
+          >
+            {(!fs.fullscreen || !fs.chromeHidden) && (
+              <div className={`pp-sheet-head${fs.fullscreen ? ' pp-fs-bar' : ''}`}>
+                <div className="pp-row pp-min0 pp-grow" style={{ gap: 6 }}>
+                  {!fs.fullscreen && (
+                    <button
+                      type="button"
+                      className="pp-mini-btn"
+                      data-testid="panel-hub-back"
+                      onClick={() => app.showPanelHubHome()}
+                    >
+                      ← 全部
+                    </button>
+                  )}
+                  {activePlugin?.emoji && <span className="pp-hub-emoji">{activePlugin.emoji}</span>}
+                  <span className="pp-sheet-title pp-ellipsis">{panelTitle}</span>
+                  {activePlugin && pluginMode !== 'run' && (
+                    <button type="button" className="pp-mini-btn on" onClick={() => setPluginMode('run')}>
+                      返回运行
+                    </button>
+                  )}
+                </div>
+                <div className="pp-row" style={{ gap: 4 }}>
+                  {fs.fullscreen && (
+                    <button
+                      type="button"
+                      className="pp-mini-btn"
+                      title="隐藏顶栏，沉浸查看"
+                      onClick={() => fs.setChromeHidden(true)}
+                    >
+                      沉浸
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`pp-mini-btn${fs.fullscreen ? ' on pp-fs-exit-btn' : ''}`}
+                    data-testid="panel-hub-fullscreen-btn"
+                    aria-label={fs.fullscreen ? '退出全屏' : '全屏'}
+                    onClick={() => fs.toggle()}
+                  >
+                    <Icon name={fs.fullscreen ? 'minimize' : 'maximize'} size={13} />
+                    {fs.fullscreen ? ' 退出全屏' : ''}
+                  </button>
+                  {!fs.fullscreen && canDock && (
+                    <button
+                      type="button"
+                      className={`pp-mini-btn${isDockedHere || dockBarOpen ? ' on' : ''}`}
+                      data-testid="panel-hub-dock-btn"
+                      onClick={() => {
+                        setDockBarOpen((v) => !v);
+                        setManageOpen(false);
+                      }}
+                    >
+                      停靠
+                    </button>
+                  )}
+                  {!fs.fullscreen && activePlugin && (
+                    <button
+                      type="button"
+                      className={`pp-mini-btn${manageOpen ? ' on' : ''}`}
+                      data-testid="panel-hub-manage-btn"
+                      aria-label="管理插件"
+                      onClick={() => {
+                        setManageOpen((v) => !v);
+                        setDockBarOpen(false);
+                      }}
+                    >
+                      <Icon name="more" size={14} />
+                    </button>
+                  )}
+                  <IconButton label="刷新当前面板" onClick={() => setReloadSeq((n) => n + 1)}>
+                    <Icon name="refresh" size={16} />
+                  </IconButton>
+                  {!fs.fullscreen && (
+                    <IconButton label="关闭工作台" onClick={() => app.closePanelHub()}>
+                      <Icon name="x" />
+                    </IconButton>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {fs.fullscreen && fs.chromeHidden && (
+              <div className="pp-fs-float-bar">
+                <button
+                  type="button"
+                  className="pp-fs-float-exit"
+                  data-testid="panel-hub-fs-float-show"
+                  onClick={() => fs.setChromeHidden(false)}
+                >
+                  顶栏
+                </button>
+                <button
+                  type="button"
+                  className="pp-fs-float-exit is-primary"
+                  data-testid="panel-hub-fs-float-exit"
+                  onClick={() => fs.exit()}
+                >
+                  <Icon name="minimize" size={13} /> 退出全屏
+                </button>
+              </div>
+            )}
+
+            {!fs.fullscreen && dockBarOpen && canDock && (
+              <div className="pp-dock-more-bar" data-testid="panel-hub-dock-bar">
+                <div className="pp-dock-pos-row">
+                  {DOCK_POS_ITEMS.filter((x) => !x.galleryOnly || activePanelId === 'gallery').map((it) => {
+                    const isCur =
+                      it.pos === 'hidden'
+                        ? !isDockedHere
+                        : isDockedHere && settings.galleryDock.position === it.pos;
+                    return (
+                      <button
+                        key={it.pos}
+                        type="button"
+                        className={`pp-mini-btn${isCur ? ' on' : ''}`}
+                        onClick={() => applyDock(it.pos)}
+                      >
+                        {it.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {!fs.fullscreen && manageOpen && activePlugin && (
+              <div className="pp-dock-more-bar pp-plugin-manage-bar" data-testid="panel-hub-manage-bar">
+                <div className="pp-dock-pos-row">
+                  <button
+                    type="button"
+                    className={`pp-mini-btn${pluginMode === 'run' ? ' on' : ''}`}
+                    onClick={() => { setPluginMode('run'); setManageOpen(false); }}
+                  >
+                    运行
+                  </button>
+                  <button
+                    type="button"
+                    className={`pp-mini-btn${pluginMode === 'code' ? ' on' : ''}`}
+                    onClick={() => { setPluginMode('code'); setManageOpen(false); }}
+                  >
+                    源码
+                  </button>
+                  <button
+                    type="button"
+                    className={`pp-mini-btn${pluginMode === 'kv' ? ' on' : ''}`}
+                    onClick={() => { setPluginMode('kv'); setManageOpen(false); }}
+                  >
+                    存储
+                  </button>
+                  <button
+                    type="button"
+                    className="pp-mini-btn"
+                    onClick={() => {
+                      setManageOpen(false);
+                      app.closePanelHub();
+                      window.dispatchEvent(
+                        new CustomEvent('polaris:ask', {
+                          detail: `请帮我升级优化插件「${activePlugin.name}」（id: ${activePlugin.id}）：`,
+                        }),
+                      );
+                    }}
+                  >
+                    AI 升级
+                  </button>
+                  <button
+                    type="button"
+                    className="pp-mini-btn"
+                    onClick={() => void exportPlugin(false)}
+                  >
+                    导出包
+                  </button>
+                  <button
+                    type="button"
+                    className="pp-mini-btn"
+                    onClick={() => void exportPlugin(true)}
+                  >
+                    含数据备份
+                  </button>
+                  {hasBackup && (
+                    <button type="button" className="pp-mini-btn" onClick={() => void rollbackPlugin()}>
+                      回退上一版
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="pp-mini-btn"
+                    onClick={() => {
+                      app.setPluginEnabled(activePlugin.id, activePlugin.enabled === false);
+                      setManageOpen(false);
+                    }}
+                  >
+                    {activePlugin.enabled === false ? '启用插件' : '停用工具'}
+                  </button>
+                </div>
+                <div className="pp-plugin-manage-danger">
+                  <span className="pp-small pp-muted">
+                    v{activePlugin.version} · {activePlugin.id}
+                    {activePlugin.tools?.length ? ` · ${activePlugin.tools.length} 个 AI 工具` : ''}
+                  </span>
+                  <button type="button" className="pp-mini-btn danger" onClick={() => void uninstallPlugin()}>
+                    卸载插件
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className={`pp-sheet-body pp-panelhub-body${isPluginFill ? ' is-fill' : ''}${fs.fullscreen ? ' is-fs' : ''}`}>
+              <PanelContent
+                panelId={activePanelId}
+                surface="hub"
+                reloadKey={reloadSeq}
+                fullscreen={fs.fullscreen}
+                onSetFullscreen={(on) => (on ? fs.enter() : fs.exit())}
+                pluginMode={pluginMode}
+                onPluginModeChange={setPluginMode}
+                onClose={() => (fs.fullscreen ? fs.exit() : app.closePanelHub())}
+              />
             </div>
           </div>
         )}
-
-        <div className="pp-tabs pp-panelhub-tabs" role="tablist">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={activePanelId === t.id}
-              className={`pp-tab${activePanelId === t.id ? ' is-active' : ''}`}
-              onClick={() => app.setActivePanel(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="pp-sheet-body pp-panelhub-body">
-          <PanelBoundary key={`${activePanelId}-${reloadSeq}`}>
-            <Suspense fallback={<div className="pp-card pp-muted">正在加载面板…</div>}>
-              {activePanelId === 'pet' && <LazyPetStudioPanel />}
-              {activePanelId === 'browser' && <LazyBrowserPanel />}
-              {activePanelId === 'recorder' && <LazyRecorderPanel />}
-              {activePanelId === 'files' && <LazyTempFilesPanel />}
-              {activePanelId === 'phone' && <LazyPhoneControlPanel />}
-              {activePanelId === 'ledger' && <LazyLedgerPanel />}
-              {activePanelId === 'map' && <LazyMapTransitPanel />}
-              {activePanelId === 'gallery' && <LazyGalleryPanel />}
-              {activePanelId === 'translate' && <LazyTranslatePanel />}
-              {activePanelId === 'token-ledger' && <LazyTokenLedgerPanel />}
-              {activePanelId === 'suggestions' && <LazySuggestionsPanel />}
-              {activePanelId === 'personal-hub' && <LazyPersonalHubPanel />}
-              {activePanelId === 'apps' && <AppsShelfPanel />}
-              {activePlugin && <PluginPanelView plugin={activePlugin} />}
-              {activePanelId.startsWith('plugin:') && !activePlugin && (
-                <div className="pp-card pp-muted">该插件面板不存在或已卸载。</div>
-              )}
-            </Suspense>
-          </PanelBoundary>
-        </div>
       </div>
     </div>
   );

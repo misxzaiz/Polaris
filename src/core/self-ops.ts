@@ -14,6 +14,7 @@ import { getProviderModels, normalizeSettings, resolveImageGenConfig, type Setti
 import { formatDistance, formatDuration, g2w, w2g } from './map-engine.ts';
 import { panelRuntime } from './panel-runtime.ts';
 import type { ArtifactDoc, GalleryItemDoc, InteractiveCardPayload, InteractiveField, ModelRef, ThinkingEffort } from './types.ts';
+import { buildMemoryTools, type MemoryToolsHost } from './memory/tools.ts';
 
 export interface ConfigSnapshot {
   id: string;
@@ -49,6 +50,8 @@ export interface SelfOpsHost {
   runAppAction?: (action: string, params: Record<string, unknown>) => Promise<unknown>;
   /** 可选：列出所有已知内建与插件面板清单 */
   listKnownPanels?: () => Array<{ id: string; title: string; kind: 'builtin' | 'plugin' }>;
+  /** 可选：新版结构化长期记忆与跨会话检索宿主 */
+  memoryToolsHost?: MemoryToolsHost;
 }
 
 /** 脱敏后的设置视图：严禁向模型暴露任何明文 API Key / Token / Secret。 */
@@ -115,6 +118,14 @@ export function sanitizeSettingsForAi(s: Settings): Record<string, unknown> {
       apiKey: s.stt.apiKey ? '***' : '',
       hasApiKey: !!s.stt.apiKey,
     },
+    tts: {
+      ...s.tts,
+      providers: s.tts.providers.map((p) => ({
+        ...p,
+        apiKey: p.apiKey ? '***' : '',
+        hasApiKey: !!p.apiKey,
+      })),
+    },
     vision: {
       ...s.vision,
       apiKey: s.vision.apiKey ? '***' : '',
@@ -126,6 +137,7 @@ export function sanitizeSettingsForAi(s: Settings): Record<string, unknown> {
       hasApiKey: !!s.webSearch.apiKey,
     },
     followup: s.followup,
+    translate: s.translate,
     ui: s.ui,
     appearance: s.appearance,
     ctxPolicy: s.ctxPolicy,
@@ -139,7 +151,7 @@ const BLOCKED_TOP_KEYS = new Set(['providers', 'pluginSecrets', 'v']);
 /** 安全深度合并配置补丁，并走 normalizeSettings 保证类型与范围合法。 */
 export function deepMergeSettingsPatch(cur: Settings, patch: Record<string, unknown>): Settings {
   const next: Record<string, unknown> = { ...cur };
-  const nestedObjKeys = new Set(['runtime', 'timeouts', 'attachments', 'novel', 'caps', 'study', 'appearance', 'ctxPolicy', 'followup']);
+  const nestedObjKeys = new Set(['runtime', 'timeouts', 'attachments', 'novel', 'caps', 'study', 'appearance', 'ctxPolicy', 'followup', 'translate']);
   for (const [k, v] of Object.entries(patch)) {
     if (BLOCKED_TOP_KEYS.has(k)) continue;
     if (k === 'ui' && v && typeof v === 'object' && !Array.isArray(v)) {
@@ -164,6 +176,21 @@ export function deepMergeSettingsPatch(cur: Settings, patch: Record<string, unkn
       const st = { ...(v as Record<string, unknown>) };
       if (!st.apiKey || st.apiKey === '***') delete st.apiKey;
       next.stt = { ...cur.stt, ...st };
+      continue;
+    }
+    if (k === 'tts' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const tt = { ...(v as Record<string, unknown>) };
+      if (Array.isArray(tt.providers)) {
+        const prevMap = new Map(cur.tts.providers.map((p) => [p.id, p]));
+        tt.providers = (tt.providers as Array<Record<string, unknown>>).map((p) => {
+          const prev = prevMap.get(String(p?.id ?? ''));
+          if (!p?.apiKey || p.apiKey === '***') {
+            return { ...p, apiKey: prev?.apiKey ?? '' };
+          }
+          return p;
+        });
+      }
+      next.tts = { ...cur.tts, ...tt };
       continue;
     }
     if (k === 'vision' && v && typeof v === 'object' && !Array.isArray(v)) {
@@ -762,13 +789,14 @@ export async function queryWeather(
 
 const POLARIS_SDK_DOC =
   '页面已自动注入 v2.0 完整 window.polaris 宿主能力总线与亮/暗色 CSS 变量（--bg/--surface/--surface-2/--text/--muted/--border/--accent）：' +
-  '1) polaris.storage.kv.{get,set,del,keys,clear} & polaris.storage.collection(name).{list,get,insert,update,remove,query} 本地持久化表存储；' +
+  '1) polaris.storage.kv.{get,set,del,keys,clear}、polaris.storage.collection(name).{list,get,insert,update,remove,query} 及 polaris.storage.onChange(fn) 监听 AI 写入实时刷新；' +
   '2) polaris.ai.complete({prompt,system?,maxTokens?}) 在面板内直接调大模型推理；' +
   '3) polaris.media.draw({prompt,size?,usePersona?}) & polaris.media.gallery.list() 直接生图与读画廊；' +
   '4) polaris.device.{info,location,clipboard:{read,write},notify,vibrate,speak,openUrl,saveFile} 手机原生能力；' +
   '5) polaris.net.http({url,method,headers,body}) 经宿主安全中继联网（免 CORS）；' +
-  '6) polaris.host.{getTheme,getViewport,openPanel,dockPanel,ask(text,{send:true}),memory:{list,add},session:{current},toast,resize,close}；' +
-  '7) polaris.panel.registerActions([{name,description,parameters}], async (action,params)=>{...}) 与 polaris.panel.setStateSnapshot(obj) 暴露给 AI，让 AI 能直接读取并操作该面板！';
+  '6) polaris.host.{getTheme,getViewport,getLayoutMode,isFullscreen,setFullscreen,onLayoutChange,openPanel,dockPanel,ask(text,{send:true}),memory:{list,add},session:{current},toast,resize,close}；' +
+  '7) polaris.panel.registerActions([{name,description,parameters}], async (action,params)=>{...}) 与 polaris.panel.setStateSnapshot(obj) 暴露给 AI 双向操控。' +
+  '移动端布局约定：按 390px 窄屏触控友好设计，优先流式或 height:100% 弹性布局，严禁写 min-height:100vh（会造成内嵌卡底部空片）。';
 
 export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
   const htmlPreview: Capability = {
@@ -1454,61 +1482,69 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
           return `已更新模型 ${modelId} 的能力配置并热生效。`;
         },
       },
-      {
-        name: 'memory_list',
-        label: '读取长期记忆',
-        description: '查看当前保存的所有长期记忆条目。',
-        parameters: { type: 'object', properties: {} },
-        capability: 'self_ops',
-        risk: 'read',
-        run: async () => {
-          const items = host.getMemory();
-          return items.length ? items.map((m, i) => `${i + 1}. ${m}`).join('\n') : '当前没有长期记忆。';
-        },
-      },
-      {
-        name: 'memory_add',
-        label: '记住偏好',
-        description: '把一条长期偏好、用户信息或习惯写入长期记忆，后续所有对话都会自动记住。',
-        parameters: {
-          type: 'object',
-          properties: { text: { type: 'string', description: '要记住的一句话' } },
-          required: ['text'],
-        },
-        capability: 'self_ops',
-        mutating: true,
-        risk: 'safe-write',
-        summary: (a) => str(a, 'text').slice(0, 60),
-        run: async (a) => {
-          const text = str(a, 'text');
-          if (!text) throw new Error('缺少参数：text');
-          const cur = host.getMemory();
-          if (!cur.includes(text)) host.saveMemory([...cur, text]);
-          return `已写入长期记忆：「${text}」。`;
-        },
-      },
-      {
-        name: 'memory_remove',
-        label: '忘记一条记忆',
-        description: '按关键词或完整文本删除一条长期记忆。',
-        parameters: {
-          type: 'object',
-          properties: { match: { type: 'string', description: '要删除的记忆内容或子串' } },
-          required: ['match'],
-        },
-        capability: 'self_ops',
-        mutating: true,
-        risk: 'safe-write',
-        summary: (a) => str(a, 'match'),
-        run: async (a) => {
-          const m = str(a, 'match').toLowerCase();
-          if (!m) throw new Error('缺少参数：match');
-          const cur = host.getMemory();
-          const next = cur.filter((x) => !x.toLowerCase().includes(m));
-          host.saveMemory(next);
-          return `已移除 ${cur.length - next.length} 条匹配的长期记忆。`;
-        },
-      },
+      ...(host.memoryToolsHost
+        ? buildMemoryTools(host.memoryToolsHost)
+        : [
+            {
+              name: 'memory_list',
+              label: '读取长期记忆',
+              description: '查看当前保存的所有长期记忆条目。',
+              parameters: { type: 'object', properties: {} },
+              capability: 'self_ops',
+              risk: 'read' as const,
+              run: async () => {
+                const items = host.getMemory();
+                return items.length ? items.map((m, i) => `${i + 1}. ${m}`).join('\n') : '当前没有长期记忆。';
+              },
+            },
+            {
+              name: 'memory_add',
+              label: '记住偏好',
+              description: '把一条长期偏好、用户信息或习惯写入长期记忆，后续所有对话都会自动记住。',
+              parameters: {
+                type: 'object',
+                properties: { text: { type: 'string', description: '要记住的一句话' } },
+                required: ['text'],
+              },
+              capability: 'self_ops',
+              mutating: true,
+              risk: 'safe-write' as const,
+              summary: (a: Record<string, unknown>) => str(a, 'text').slice(0, 60),
+              run: async (a: Record<string, unknown>) => {
+                const text = str(a, 'text');
+                if (!text) throw new Error('缺少参数：text');
+                const cur = host.getMemory();
+                if (!cur.includes(text)) host.saveMemory([...cur, text]);
+                return `已写入长期记忆：「${text}」。`;
+              },
+            },
+            {
+              name: 'memory_remove',
+              label: '忘记一条记忆',
+              description: '按精确关键词删除一条长期记忆（命中多条时返回候选列表防误删）。',
+              parameters: {
+                type: 'object',
+                properties: { match: { type: 'string', description: '要删除的记忆内容或精确关键词' } },
+                required: ['match'],
+              },
+              capability: 'self_ops',
+              mutating: true,
+              risk: 'safe-write' as const,
+              summary: (a: Record<string, unknown>) => str(a, 'match'),
+              run: async (a: Record<string, unknown>) => {
+                const m = str(a, 'match').toLowerCase();
+                if (!m) throw new Error('缺少参数：match');
+                const cur = host.getMemory();
+                const hits = cur.filter((x) => x.toLowerCase().includes(m));
+                if (hits.length > 1) {
+                  return `关键词「${m}」命中了 ${hits.length} 条记忆，为防误删未执行，请传入更精确的内容：\n${hits.map((x, i) => `${i + 1}. ${x}`).join('\n')}`;
+                }
+                const next = cur.filter((x) => !x.toLowerCase().includes(m));
+                host.saveMemory(next);
+                return `已移除 ${cur.length - next.length} 条匹配的长期记忆。`;
+              },
+            },
+          ]),
       {
         name: 'plugin_list',
         label: '查看已装插件',
@@ -1530,19 +1566,24 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         name: 'plugin_deploy',
         label: '热部署插件与应用',
         description:
-          `在手机上直接热部署或升级一个可交互插件（manifest + 可选静态前端文件 files 如 {"index.html": "..."}）。部署后无需重启 App，工具与工作台面板立即生效！${POLARIS_SDK_DOC}`,
+          `在手机上直接热部署或升级一个可交互插件（manifest + 可选静态前端文件 files 如 {"index.html": "..."}）。部署后无需重启 App，工具与工作台面板立即生效，并默认在当前对话直接内嵌展示面板！` +
+          `manifest.tools 支持 4 类零 eval 一等工具：http（联网 API）、storage（本地 collection/kv 读写，免弹窗毫秒执行并自动刷新面板，如 {collection:"todos",op:"insert",defaults:{done:false,createdAt:"$now"},showPanel:true}）、panelAction（直通 polaris.panel.registerActions）、openView（带参内嵌打开面板）。建议附带 emoji 与 color 提高辨识度。${POLARIS_SDK_DOC}`,
         parameters: {
           type: 'object',
           properties: {
             manifest: {
               type: 'object',
-              description: '插件清单 { id, name, version, description?, uiPath?, tools: [...] }；若纯 UI 面板应用可传空 tools 数组并附带 files["index.html"]',
+              description:
+                '插件清单 { id, name, version, emoji?, color?, description?, uiPath?, tools: [...] }；纯 UI 面板可传 tools: []，本地应用强烈建议在 tools 中声明 storage/panelAction 工具供 AI 后续直接操作',
             },
             files: {
               type: 'object',
               description: '可选：静态文件映射（如 {"index.html": "<!doctype html>..."}），托管于 /~plugins/<id>/',
             },
-            openPanel: { type: 'boolean', description: '部署后是否同时在消息流内嵌展示该插件面板' },
+            openPanel: {
+              type: 'boolean',
+              description: '部署带 UI 的插件后是否在对话内嵌展示面板（默认 true；仅显式传 false 时不内嵌）',
+            },
           },
           required: ['manifest'],
         },
@@ -1556,16 +1597,18 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
             : undefined;
           const r = await host.deployPlugin(a.manifest, files);
           if (!r.ok || !r.manifest) throw new Error(r.error || '插件热部署失败');
-          const msg = `插件「${r.manifest.name}」(${r.manifest.id} v${r.manifest.version}) 已热部署并立即生效${r.uiUrl ? `，面板入口：${r.uiUrl}` : ''}。`;
-          if (a.openPanel && r.uiUrl) {
+          const msg = `插件「${r.manifest.name}」(${r.manifest.id} v${r.manifest.version}) 已热部署并立即生效${r.uiUrl ? `，面板入口：${r.uiUrl}` : ''}${r.manifest.tools?.length ? `，已注册 ${r.manifest.tools.length} 个 AI 工具` : ''}。`;
+          const shouldEmbed = a.openPanel !== false;
+          if (shouldEmbed && r.uiUrl) {
             return {
               text: msg,
               card: {
                 kind: 'iframe',
                 title: r.manifest.name,
                 data: {
+                  panelId: `plugin:${r.manifest.id}`,
                   src: r.uiUrl,
-                  height: host.getSettings().ui.defaultCardHeight,
+                  height: r.manifest.uiHeight ?? host.getSettings().ui.defaultCardHeight,
                   pluginId: r.manifest.id,
                   html: files?.['index.html'],
                 },
@@ -1578,7 +1621,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
       {
         name: 'plugin_remove',
         label: '卸载插件',
-        description: '卸载指定 ID 的插件并清理其本地静态文件。',
+        description: '卸载指定 ID 的插件并清理其本地静态文件（私有数据默认保留）。',
         parameters: {
           type: 'object',
           properties: { id: { type: 'string', description: '插件 ID' } },
@@ -1595,44 +1638,89 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
           return `已卸载插件「${id}」。`;
         },
       },
-      {
-        name: 'panel_open',
-        label: '打开交互面板',
-        description: '打开或内嵌展示工作台面板：map（地图与地铁出行）、apps（HTML 应用架）、gallery（画廊）、或 plugin:<插件id>。',
-        parameters: {
-          type: 'object',
-          properties: {
-            panelId: { type: 'string', description: '面板 ID：map / apps / gallery / plugin:<id>' },
-            mode: { type: 'string', enum: ['inline', 'sheet', 'dock'], description: 'inline=消息流内嵌卡，sheet=弹出工作台面板，dock=停靠悬浮' },
-            title: { type: 'string', description: '卡片标题（可选）' },
-          },
-          required: ['panelId'],
-        },
-        capability: 'self_ops',
-        risk: 'safe-write',
-        summary: (a) => str(a, 'panelId'),
-        run: async (a): Promise<string | ToolOutput> => {
-          const panelId = str(a, 'panelId');
-          if (!panelId) throw new Error('缺少参数：panelId');
-          const mode = str(a, 'mode') || 'inline';
-          if (mode === 'sheet' || mode === 'dock') {
-            host.openPanel(panelId, mode);
-            return `已在${mode === 'dock' ? '停靠区' : '工作台'}打开面板「${panelId}」。`;
-          }
-          return {
-            text: `已内嵌打开面板「${panelId}」。`,
-            card: {
-              kind: 'panel',
-              title: str(a, 'title') || (panelId === 'map' ? '地图与出行' : panelId === 'apps' ? 'HTML 应用架' : panelId === 'gallery' ? '画廊' : panelId),
-              data: { panelId, height: host.getSettings().ui.defaultCardHeight },
+      (() => {
+        const listPanels = (): Array<{ id: string; title: string; kind: 'builtin' | 'plugin' }> =>
+          host.listKnownPanels
+            ? host.listKnownPanels()
+            : [
+                { id: 'map', title: '地图·地铁', kind: 'builtin' },
+                { id: 'ledger', title: '日常记账', kind: 'builtin' },
+                { id: 'translate', title: '多语翻译', kind: 'builtin' },
+                { id: 'browser', title: '轻浏览器', kind: 'builtin' },
+                { id: 'personal-hub', title: '个人空间', kind: 'builtin' },
+                { id: 'gallery', title: '本地画廊', kind: 'builtin' },
+                { id: 'apps', title: 'HTML应用架', kind: 'builtin' },
+                { id: 'pet', title: '桌宠工坊', kind: 'builtin' },
+                { id: 'recorder', title: '录屏演播', kind: 'builtin' },
+                { id: 'phone', title: '手机中枢', kind: 'builtin' },
+                { id: 'files', title: '临时文件箱', kind: 'builtin' },
+                { id: 'token-ledger', title: 'Token台账', kind: 'builtin' },
+                { id: 'suggestions', title: '开场建议', kind: 'builtin' },
+                ...host
+                  .listPlugins()
+                  .filter((p) => !!p.uiPath)
+                  .map((p) => ({ id: `plugin:${p.id}`, title: p.name, kind: 'plugin' as const })),
+              ];
+        const descPanels = listPanels()
+          .map((p) => `${p.id}(${p.title})`)
+          .join('、')
+          .slice(0, 1200);
+        return {
+          name: 'panel_open',
+          label: '打开/内嵌交互面板',
+          description: `把任意内置面板或已装插件面板直接内嵌展示在 AI 对话中（默认 mode="inline"，用户可在对话里直接交互、折叠、全屏，也可切到工作台或停靠主屏）。可用面板：${descPanels}`,
+          parameters: {
+            type: 'object',
+            properties: {
+              panelId: { type: 'string', description: `面板 ID（内置或 plugin:<id>），可用：${descPanels}` },
+              mode: { type: 'string', enum: ['inline', 'sheet', 'dock'], description: 'inline=直接嵌在 AI 对话中（默认，推荐），sheet=弹出工作台，dock=停靠主屏' },
+              title: { type: 'string', description: '卡片标题（可选，缺省自动用面板名）' },
+              height: { type: 'number', description: '可选初始高度（px，inline 模式下插件会自动测高适配）' },
+              initialData: { type: 'object', description: '可选：传递给插件面板的初始数据对象' },
             },
-          };
-        },
-      },
+            required: ['panelId'],
+          },
+          capability: 'self_ops',
+          risk: 'safe-write' as const,
+          summary: (a: Record<string, unknown>) => str(a, 'panelId'),
+          run: async (a: Record<string, unknown>): Promise<string | ToolOutput> => {
+            const panelId = str(a, 'panelId');
+            if (!panelId) throw new Error('缺少参数：panelId');
+            const mode = str(a, 'mode') || 'inline';
+            const initData =
+              a.initialData && typeof a.initialData === 'object' && !Array.isArray(a.initialData)
+                ? (a.initialData as Record<string, unknown>)
+                : undefined;
+            if (mode === 'sheet' || mode === 'dock') {
+              host.openPanel(panelId, mode, initData);
+              return `已在${mode === 'dock' ? '停靠区' : '工作台'}打开面板「${panelId}」。`;
+            }
+            const known = listPanels();
+            const matched = known.find((p) => p.id === panelId);
+            const pluginId = panelId.startsWith('plugin:') ? panelId.slice('plugin:'.length) : undefined;
+            const plugin = pluginId ? host.listPlugins().find((p) => p.id === pluginId) : undefined;
+            const customH = typeof a.height === 'number' && Number.isFinite(a.height) ? a.height : undefined;
+            return {
+              text: `已在对话中内嵌展示面板「${str(a, 'title') || matched?.title || plugin?.name || panelId}」。`,
+              card: {
+                kind: 'panel',
+                title: str(a, 'title') || matched?.title || plugin?.name || panelId,
+                data: {
+                  panelId,
+                  ...(pluginId ? { pluginId } : {}),
+                  ...(plugin?.uiPath ? { src: plugin.uiPath } : {}),
+                  height: customH ?? plugin?.uiHeight ?? host.getSettings().ui.defaultCardHeight,
+                  ...(initData ? { initialData: initData } : {}),
+                },
+              },
+            };
+          },
+        };
+      })(),
       {
         name: 'panel_list',
         label: '查看可操控面板',
-        description: '列出所有可用面板（全部 9 个内建面板：study/ledger/map/gallery/translate/token-ledger/suggestions/personal-hub/apps，以及已热部署的 plugin:<id>），含运行状态与 AI 可执行 actions 清单。',
+        description: '列出所有可用面板（全部 13 个内建面板及已热部署的 plugin:<id>），含运行状态与 AI 可执行 actions 清单。',
         parameters: { type: 'object', properties: {} },
         capability: 'self_ops',
         risk: 'read',
@@ -1645,10 +1733,15 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
             { id: 'map', title: '地图·地铁', kind: 'builtin' },
             { id: 'gallery', title: '本地画廊', kind: 'builtin' },
             { id: 'translate', title: '多语翻译', kind: 'builtin' },
-            { id: 'token-ledger', title: 'Token台账', kind: 'builtin' },
-            { id: 'suggestions', title: '开场建议', kind: 'builtin' },
+            { id: 'browser', title: '轻浏览器', kind: 'builtin' },
             { id: 'personal-hub', title: '个人空间', kind: 'builtin' },
             { id: 'apps', title: 'HTML应用架', kind: 'builtin' },
+            { id: 'pet', title: '桌宠工坊', kind: 'builtin' },
+            { id: 'recorder', title: '录屏演播', kind: 'builtin' },
+            { id: 'phone', title: '手机中枢', kind: 'builtin' },
+            { id: 'files', title: '临时文件箱', kind: 'builtin' },
+            { id: 'token-ledger', title: 'Token台账', kind: 'builtin' },
+            { id: 'suggestions', title: '开场建议', kind: 'builtin' },
             ...host
               .listPlugins()
               .filter((p) => !!p.uiPath)
@@ -1739,7 +1832,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
           '- 界面与外观：ui.preset({preset:"minimal"|"standard"|"full"})、ui.set_chrome({showOrbs?,showEmptyCards?,showResumePill?,showTopbarModel?,showTopbarBadge?,compactMessages?,reduceMotion?,density?,showContextRing?})、ui.set_theme({theme?,scheme?,fontSize?,bubbleGlass?})、ui.set_css({css,append?})、ui.set_panels({panels:string[]|add?:string|remove?:string|reset?:true})、ui.toast({text,kind?})\n' +
           '- 页面与弹层导航：nav.page({page:"chat"|"settings",section?})、nav.settings({section})、nav.drawer({open})、nav.panel_open({panelId,mode?,props?})、nav.panel_close({})、nav.session_settings({open,tab?})、nav.context_meter({open})\n' +
           '- 会话与上下文：session.list({})、session.new({})、session.select({sessionId})、session.rename({title,sessionId?})、session.pin({pinned?,sessionId?})、session.fork({upToMsgId?,sessionId?})、session.delete({sessionId})、session.unlock_model({sessionId?})、session.compact({sessionId?})、session.compact_images({keepRecent?,sessionId?})、session.set_ctx_policy({autoCompact?,threshold?,keepRecent?,sessionId?})、session.export_markdown({sessionId?})、session.clear_queue({sessionId?})、session.stop({sessionId?})\n' +
-          '- 插件/应用/斜杠/学习/小说/模型/能力：plugin.read_file / plugin.patch_file / plugin.kv_get / plugin.kv_set / plugin.kv_keys / plugin.kv_clear / plugin.export_bundle；artifact.pin / artifact.delete / artifact.upgrade_to_plugin；slash.list / slash.upsert / slash.remove；study.toggle_mode / study.start / study.resume / study.dock_board；novel.stop；gallery.remove_item / gallery.remove_persona；model.test / model.probe / model.remove；caps.refresh / caps.status；backup.export。',
+          '- 插件/应用/斜杠/学习/小说/模型/能力：plugin.read_file / plugin.edit_file({pluginId,file?,oldText,newText,replaceAll?})（局部精准改码，优先使用）/ plugin.patch_file（整文件覆写）/ plugin.rollback({pluginId}) / plugin.set_enabled({pluginId,enabled}) / plugin.col_op({pluginId,collection,op,id?,doc?,patch?,filter?}) / plugin.kv_get / plugin.kv_set / plugin.kv_keys / plugin.kv_clear / plugin.export_bundle；artifact.pin / artifact.delete / artifact.upgrade_to_plugin；slash.list / slash.upsert / slash.remove；study.toggle_mode / study.start / study.resume / study.dock_board；novel.stop；gallery.remove_item / gallery.remove_persona；model.test / model.probe / model.remove；caps.refresh / caps.status；backup.export。',
         parameters: {
           type: 'object',
           properties: {

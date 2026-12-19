@@ -16,6 +16,8 @@ import android.content.pm.ResolveInfo;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
@@ -88,6 +90,9 @@ final class NativeActions {
 
         /** 切换粘性沉浸全屏（隐藏状态栏与导航栏，边缘滑动临时呼出） */
         void setFullscreen(boolean enabled);
+
+        /** 轻量直推语音音量振幅给前端波形（不经过 Events 100 条环形队列） */
+        void dispatchVoiceLevel(float level, boolean speaking);
     }
 
     static final String UNSUPPORTED = "unsupported";
@@ -102,9 +107,12 @@ final class NativeActions {
 
     private static List<String> buildSupported() {
         java.util.ArrayList<String> list = new java.util.ArrayList<>(Arrays.asList(
-                "clipboard.read", "clipboard.write", "notify", "vibrate", "open.url", "location.get", "speak", "listen",
+                "clipboard.read", "clipboard.write", "notify", "vibrate", "open.url", "location.get",
+                "speak", "speak.stop", "speak.voices",
+                "audio.play", "audio.pause", "audio.resume", "audio.stop", "audio.params",
+                "listen",
                 "speech.stop", "speech.cancel", "speech.info", "speech.open_engine_settings",
-                "audio.record.start", "audio.record.stop", "audio.record.cancel",
+                "audio.record.start", "audio.record.stop", "audio.record.cancel", "audio.record.snapshot",
                 "permission.request", "photo.take", "data.save", "keep_awake", "window.fullscreen",
                 "proactive.schedule", "proactive.cancel", "proactive.consume_pending",
                 "proactive.sync_snapshot", "proactive.drain_inbox",
@@ -136,9 +144,18 @@ final class NativeActions {
     private final PhoneControlActions phoneCtrl;
     private final BrowserEngine browserEngine;
     private int notificationSeq = 1000;
-    private MediaRecorder activeRecorder;
-    private File activeRecordFile;
+    private static final int REC_SAMPLE_RATE = 16000;
+    private static final int REC_MAX_PCM_BYTES = REC_SAMPLE_RATE * 2 * 120; // 最长 120 秒 (~3.84MB)
+    private final Object pcmLock = new Object();
+    private volatile boolean pcmRecording = false;
+    private AudioRecord activeAudioRecord;
+    private Thread activeRecordThread;
+    private ByteArrayOutputStream activePcmBuf;
     private long activeRecordStartMs;
+    private volatile long activeLastSpokeMs;
+    private volatile int activeLastSpokeBytes;
+    private volatile double activeNoiseFloor = 0.0025;
+    private long lastRmsEmitMs;
     private SpeechRecognizer activeRecognizer;
     private Callback activeSpeechCb;
     private String activeSpeechPartial = "";
@@ -181,14 +198,22 @@ final class NativeActions {
             case "open.url": host.onMain(() -> openUrl(args, cb)); break;
             case "location.get": host.onMain(() -> location(cb)); break;
             case "speak": speak(args, cb); break;
+            case "speak.stop": speaker.stop(cb); break;
+            case "speak.voices": speaker.listVoices(cb); break;
+            case "audio.play": io.execute(() -> speaker.playAudio(args, cb)); break;
+            case "audio.pause": speaker.pauseAudio(cb); break;
+            case "audio.resume": speaker.resumeAudio(cb); break;
+            case "audio.stop": speaker.stop(cb); break;
+            case "audio.params": speaker.setAudioParams(args, cb); break;
             case "listen": host.onMain(() -> listen(cb)); break;
             case "speech.stop": host.onMain(() -> speechStop(cb)); break;
             case "speech.cancel": host.onMain(() -> speechCancel(cb)); break;
             case "speech.info": host.onMain(() -> speechInfo(cb)); break;
             case "speech.open_engine_settings": host.onMain(() -> speechOpenEngineSettings(args, cb)); break;
             case "audio.record.start": host.onMain(() -> audioRecordStart(cb)); break;
-            case "audio.record.stop": host.onMain(() -> audioRecordStop(cb)); break;
+            case "audio.record.stop": host.onMain(() -> audioRecordStop(args, cb)); break;
             case "audio.record.cancel": host.onMain(() -> audioRecordCancel(cb)); break;
+            case "audio.record.snapshot": io.execute(() -> audioRecordSnapshot(args, cb)); break;
             case "permission.request": host.onMain(() -> requestPermission(args, cb)); break;
             case "photo.take": host.onMain(() -> takePhoto(cb)); break;
             case "data.save": host.onMain(() -> saveDocument(args, cb)); break;
@@ -491,7 +516,7 @@ final class NativeActions {
             cb.fail(BAD_REQUEST, "要朗读的文字不能为空");
             return;
         }
-        speaker.speak(text, cb);
+        speaker.speak(text, args, cb);
     }
 
     private static boolean isXiaomiSpeechPkg(String pkg) {
@@ -765,7 +790,13 @@ final class NativeActions {
                 try { events.emit(Events.SPEECH_PARTIAL, obj("state", "listening", "text", "")); } catch (Exception ignored) {}
             }
             @Override public void onBeginningOfSpeech() {}
-            @Override public void onRmsChanged(float rmsdB) {}
+            @Override public void onRmsChanged(float rmsdB) {
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastRmsEmitMs < 75) return;
+                lastRmsEmitMs = now;
+                float norm = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f));
+                host.dispatchVoiceLevel(norm, norm > 0.18f);
+            }
             @Override public void onBufferReceived(byte[] buffer) {}
             @Override public void onEndOfSpeech() {
                 try { events.emit(Events.SPEECH_PARTIAL, obj("state", "processing", "text", activeSpeechPartial)); } catch (Exception ignored) {}
@@ -889,35 +920,95 @@ final class NativeActions {
         });
     }
 
-    /** 原生录音开始（MediaRecorder 录 16kHz 单声道 AAC M4A，不依赖任何系统语音引擎或 Google 服务；主源失败自动回退 VOICE_RECOGNITION）。 */
-    @SuppressWarnings("deprecation")
+    /** 原生录音开始（AudioRecord 采 16kHz 16-bit Mono PCM，实时推送声波并支持录音中 WAV 快照预览，零系统语音引擎依赖）。 */
+    @SuppressWarnings("MissingPermission")
     private void audioRecordStart(Callback cb) {
         if (!host.hasPermission(Manifest.permission.RECORD_AUDIO)) {
             cb.fail(PERMISSION, "需要麦克风权限才能录音");
             return;
         }
         releaseRecorder(true);
+        int minBuf = AudioRecord.getMinBufferSize(REC_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        int bufBytes = Math.max(minBuf * 2, 4096);
         int[] sources = new int[]{MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION};
         Exception lastErr = null;
         for (int src : sources) {
-            File outFile = null;
-            MediaRecorder rec = null;
+            AudioRecord rec = null;
             try {
-                outFile = File.createTempFile("voice-", ".m4a", context.getCacheDir());
-                rec = Build.VERSION.SDK_INT >= 31 ? new MediaRecorder(context) : new MediaRecorder();
-                rec.setAudioSource(src);
-                rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-                rec.setAudioChannels(1);
-                rec.setAudioSamplingRate(16000);
-                rec.setAudioEncodingBitRate(32000);
-                rec.setMaxDuration(120_000);
-                rec.setOutputFile(outFile.getAbsolutePath());
-                rec.prepare();
-                rec.start();
-                activeRecorder = rec;
-                activeRecordFile = outFile;
-                activeRecordStartMs = SystemClock.elapsedRealtime();
+                rec = new AudioRecord(src, REC_SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes);
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                    rec.release();
+                    continue;
+                }
+                rec.startRecording();
+                ByteArrayOutputStream pcmOut = new ByteArrayOutputStream(REC_SAMPLE_RATE * 2 * 10);
+                synchronized (pcmLock) {
+                    activeAudioRecord = rec;
+                    activePcmBuf = pcmOut;
+                    activeRecordStartMs = SystemClock.elapsedRealtime();
+                    activeLastSpokeMs = 0;
+                    activeLastSpokeBytes = 0;
+                    activeNoiseFloor = 0.0025;
+                    pcmRecording = true;
+                }
+                final AudioRecord workerRec = rec;
+                Thread t = new Thread(() -> {
+                    short[] frame = new short[1024];
+                    byte[] raw = new byte[frame.length * 2];
+                    long lastEmit = 0;
+                    long calibStart = SystemClock.elapsedRealtime();
+                    double noiseAcc = 0;
+                    int noiseCnt = 0;
+                    while (pcmRecording) {
+                        int n;
+                        try {
+                            n = workerRec.read(frame, 0, frame.length);
+                        } catch (Exception e) {
+                            break;
+                        }
+                        if (n <= 0) continue;
+                        double sumSq = 0;
+                        for (int i = 0; i < n; i++) {
+                            short s = frame[i];
+                            sumSq += (double) s * s;
+                            raw[i * 2] = (byte) (s & 0xff);
+                            raw[i * 2 + 1] = (byte) ((s >>> 8) & 0xff);
+                        }
+                        double rms = Math.sqrt(sumSq / n) / 32768.0;
+                        long now = SystemClock.elapsedRealtime();
+                        // 前 200ms 采样环境底噪，之后缓慢自适应低能量底噪
+                        if (now - calibStart <= 200) {
+                            noiseAcc += rms;
+                            noiseCnt++;
+                            if (noiseCnt > 0) activeNoiseFloor = Math.max(0.0015, Math.min(0.015, noiseAcc / noiseCnt));
+                        } else if (rms < activeNoiseFloor * 1.6) {
+                            activeNoiseFloor = activeNoiseFloor * 0.94 + rms * 0.06;
+                        }
+                        double speechThresh = Math.max(0.004, activeNoiseFloor * 2.4);
+                        boolean speaking = rms > speechThresh;
+                        float level = (float) Math.min(1.0, Math.pow(rms * 11.0, 0.62));
+                        int curSize;
+                        synchronized (pcmLock) {
+                            if (activePcmBuf != pcmOut) break;
+                            if (pcmOut.size() + n * 2 > REC_MAX_PCM_BYTES) {
+                                pcmRecording = false;
+                                break;
+                            }
+                            pcmOut.write(raw, 0, n * 2);
+                            curSize = pcmOut.size();
+                        }
+                        if (speaking) {
+                            activeLastSpokeMs = now;
+                            activeLastSpokeBytes = curSize;
+                        }
+                        if (now - lastEmit >= 75) {
+                            lastEmit = now;
+                            host.dispatchVoiceLevel(level, speaking);
+                        }
+                    }
+                }, "polaris-voice-pcm");
+                activeRecordThread = t;
+                t.start();
                 ok(cb, () -> obj("recording", true));
                 return;
             } catch (Exception e) {
@@ -925,57 +1016,125 @@ final class NativeActions {
                 if (rec != null) {
                     try { rec.release(); } catch (Exception ignored) {}
                 }
-                if (outFile != null) outFile.delete();
             }
         }
         releaseRecorder(true);
         cb.fail(FAILED, "无法启动录音：" + (lastErr != null ? lastErr.getMessage() : "未知错误"));
     }
 
-    /** 停止原生录音并返回 M4A 的 Base64 字节，同时清理临时缓存文件。 */
-    private void audioRecordStop(Callback cb) {
-        MediaRecorder rec = activeRecorder;
-        File file = activeRecordFile;
-        long durMs = activeRecordStartMs > 0 ? Math.max(0, SystemClock.elapsedRealtime() - activeRecordStartMs) : 0;
-        activeRecorder = null;
-        activeRecordFile = null;
-        activeRecordStartMs = 0;
-        if (rec == null || file == null) {
+    /** 录音中途无损读取 [fromBytes .. total] 区间 PCM 封装 WAV 快照，供前端增量滑窗实时转写。 */
+    private void audioRecordSnapshot(JSONObject args, Callback cb) {
+        int reqFrom = args != null ? Math.max(0, args.optInt("fromBytes", 0)) : 0;
+        reqFrom = reqFrom - (reqFrom % 2);
+        byte[] allPcm;
+        long lastSpoke;
+        int lastSpokeBytes;
+        synchronized (pcmLock) {
+            if (!pcmRecording || activePcmBuf == null) {
+                ok(cb, () -> obj("base64", "", "pcmBytes", 0, "totalPcmBytes", 0, "fromBytes", 0, "slicePcmBytes", 0));
+                return;
+            }
+            allPcm = activePcmBuf.toByteArray();
+            lastSpoke = activeLastSpokeMs;
+            lastSpokeBytes = activeLastSpokeBytes;
+        }
+        int total = allPcm.length;
+        int start = Math.min(reqFrom, total);
+        int sliceLen = total - start;
+        final long silenceRunMs = lastSpoke > 0 ? Math.max(0, SystemClock.elapsedRealtime() - lastSpoke) : 0L;
+        final boolean hasSpeech = lastSpokeBytes > start;
+        if (sliceLen < 4800) {
+            final int finalStart = start;
+            final int finalSlice = sliceLen;
+            ok(cb, () -> obj(
+                    "base64", "",
+                    "pcmBytes", total,
+                    "totalPcmBytes", total,
+                    "fromBytes", finalStart,
+                    "slicePcmBytes", finalSlice,
+                    "silenceRunMs", silenceRunMs,
+                    "hasSpeech", hasSpeech));
+            return;
+        }
+        byte[] slice = start == 0 ? allPcm : Arrays.copyOfRange(allPcm, start, total);
+        byte[] wav = wrapPcm16Wav(slice, REC_SAMPLE_RATE, 1);
+        final String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
+        final int finalStart = start;
+        final int finalSlice = sliceLen;
+        ok(cb, () -> obj(
+                "base64", b64,
+                "mime", "audio/wav",
+                "filename", "voice.wav",
+                "pcmBytes", total,
+                "totalPcmBytes", total,
+                "fromBytes", finalStart,
+                "slicePcmBytes", finalSlice,
+                "silenceRunMs", silenceRunMs,
+                "lastSpeechMsAgo", silenceRunMs,
+                "hasSpeech", hasSpeech));
+    }
+
+    /** 停止原生录音并返回 [fromBytes .. end] 区间或完整 WAV 的 Base64 字节。 */
+    private void audioRecordStop(JSONObject args, Callback cb) {
+        int reqFrom = args != null ? Math.max(0, args.optInt("fromBytes", 0)) : 0;
+        reqFrom = reqFrom - (reqFrom % 2);
+        AudioRecord rec;
+        Thread th;
+        ByteArrayOutputStream buf;
+        long durMs;
+        long lastSpoke;
+        int lastSpokeBytes;
+        synchronized (pcmLock) {
+            rec = activeAudioRecord;
+            th = activeRecordThread;
+            buf = activePcmBuf;
+            durMs = activeRecordStartMs > 0 ? Math.max(0, SystemClock.elapsedRealtime() - activeRecordStartMs) : 0;
+            lastSpoke = activeLastSpokeMs;
+            lastSpokeBytes = activeLastSpokeBytes;
+            pcmRecording = false;
+            activeAudioRecord = null;
+            activeRecordThread = null;
+            activePcmBuf = null;
+            activeRecordStartMs = 0;
+            activeLastSpokeMs = 0;
+            activeLastSpokeBytes = 0;
+        }
+        if (rec == null || buf == null) {
             cb.fail(BAD_REQUEST, "当前没有正在进行的录音");
             return;
         }
-        try {
-            rec.stop();
-        } catch (RuntimeException e) {
-            // 录音时间太短（<300ms）时 Android MediaRecorder.stop() 会抛 RuntimeException
-            try { rec.release(); } catch (Exception ignored) {}
-            file.delete();
-            cb.fail(CANCELLED, "说话时间太短，请按住或稍多说几个字再结束");
-            return;
-        }
-        try { rec.release(); } catch (Exception ignored) {}
+        final int fromOffset = reqFrom;
         io.execute(() -> {
             try {
-                if (!file.isFile() || file.length() < 64) {
-                    cb.fail(FAILED, "录音文件为空");
+                try { rec.stop(); } catch (Exception ignored) {}
+                if (th != null) {
+                    try { th.join(450); } catch (InterruptedException ignored) {}
+                }
+                try { rec.release(); } catch (Exception ignored) {}
+                byte[] allPcm = buf.toByteArray();
+                if (allPcm.length < 4800) {
+                    cb.fail(CANCELLED, "说话时间太短，请按住或稍多说几个字再结束");
                     return;
                 }
-                if (file.length() > 16 * 1024 * 1024) {
-                    cb.fail(FAILED, "录音文件过大（超过 16MB）");
-                    return;
-                }
-                ByteArrayOutputStream buf = new ByteArrayOutputStream((int) file.length());
-                try (FileInputStream fis = new FileInputStream(file)) {
-                    byte[] tmp = new byte[16 * 1024];
-                    int n;
-                    while ((n = fis.read(tmp)) >= 0) buf.write(tmp, 0, n);
-                }
-                final String b64 = Base64.encodeToString(buf.toByteArray(), Base64.NO_WRAP);
-                ok(cb, () -> obj("base64", b64, "mime", "audio/mp4", "filename", "voice.m4a", "durationMs", durMs));
+                int start = Math.min(fromOffset, allPcm.length);
+                byte[] slice = start == 0 ? allPcm : Arrays.copyOfRange(allPcm, start, allPcm.length);
+                byte[] wav = wrapPcm16Wav(slice, REC_SAMPLE_RATE, 1);
+                final String b64 = Base64.encodeToString(wav, Base64.NO_WRAP);
+                final long silenceRunMs = lastSpoke > 0 ? Math.max(0, SystemClock.elapsedRealtime() - lastSpoke) : 0L;
+                final boolean hasSpeech = lastSpokeBytes > start;
+                ok(cb, () -> obj(
+                        "base64", b64,
+                        "mime", "audio/wav",
+                        "filename", "voice.wav",
+                        "durationMs", durMs,
+                        "pcmBytes", allPcm.length,
+                        "totalPcmBytes", allPcm.length,
+                        "fromBytes", start,
+                        "slicePcmBytes", slice.length,
+                        "silenceRunMs", silenceRunMs,
+                        "hasSpeech", hasSpeech));
             } catch (Exception e) {
                 cb.fail(FAILED, "读取录音失败：" + e.getMessage());
-            } finally {
-                file.delete();
             }
         });
     }
@@ -985,17 +1144,60 @@ final class NativeActions {
         ok(cb, () -> obj("cancelled", true));
     }
 
-    private void releaseRecorder(boolean deleteFile) {
-        if (activeRecorder != null) {
-            try { activeRecorder.stop(); } catch (Exception ignored) {}
-            try { activeRecorder.release(); } catch (Exception ignored) {}
-            activeRecorder = null;
+    private void releaseRecorder(boolean clear) {
+        AudioRecord rec;
+        Thread th;
+        synchronized (pcmLock) {
+            pcmRecording = false;
+            rec = activeAudioRecord;
+            th = activeRecordThread;
+            activeAudioRecord = null;
+            activeRecordThread = null;
+            if (clear) activePcmBuf = null;
+            activeRecordStartMs = 0;
+            activeLastSpokeMs = 0;
         }
-        if (deleteFile && activeRecordFile != null) {
-            activeRecordFile.delete();
+        if (rec != null) {
+            try { rec.stop(); } catch (Exception ignored) {}
+            if (th != null && Thread.currentThread() != th) {
+                try { th.join(250); } catch (InterruptedException ignored) {}
+            }
+            try { rec.release(); } catch (Exception ignored) {}
         }
-        activeRecordFile = null;
-        activeRecordStartMs = 0;
+    }
+
+    private static byte[] wrapPcm16Wav(byte[] pcm, int sampleRate, int channels) {
+        int dataLen = pcm.length;
+        int byteRate = sampleRate * channels * 2;
+        int blockAlign = channels * 2;
+        byte[] out = new byte[44 + dataLen];
+        out[0] = 'R'; out[1] = 'I'; out[2] = 'F'; out[3] = 'F';
+        putLe32(out, 4, 36 + dataLen);
+        out[8] = 'W'; out[9] = 'A'; out[10] = 'V'; out[11] = 'E';
+        out[12] = 'f'; out[13] = 'm'; out[14] = 't'; out[15] = ' ';
+        putLe32(out, 16, 16);
+        putLe16(out, 20, 1);
+        putLe16(out, 22, channels);
+        putLe32(out, 24, sampleRate);
+        putLe32(out, 28, byteRate);
+        putLe16(out, 32, blockAlign);
+        putLe16(out, 34, 16);
+        out[36] = 'd'; out[37] = 'a'; out[38] = 't'; out[39] = 'a';
+        putLe32(out, 40, dataLen);
+        System.arraycopy(pcm, 0, out, 44, dataLen);
+        return out;
+    }
+
+    private static void putLe16(byte[] b, int off, int v) {
+        b[off] = (byte) (v & 0xff);
+        b[off + 1] = (byte) ((v >>> 8) & 0xff);
+    }
+
+    private static void putLe32(byte[] b, int off, int v) {
+        b[off] = (byte) (v & 0xff);
+        b[off + 1] = (byte) ((v >>> 8) & 0xff);
+        b[off + 2] = (byte) ((v >>> 16) & 0xff);
+        b[off + 3] = (byte) ((v >>> 24) & 0xff);
     }
 
     // ------------------------------------------------------------ 权限

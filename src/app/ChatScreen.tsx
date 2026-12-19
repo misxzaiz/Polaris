@@ -1,7 +1,8 @@
 /** 对话主屏（v1.3 旗舰打磨版）：磨砂顶栏、跨会话待办提醒条、悬浮回底胶囊、焕新空状态与并发流式渲染。 */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
+import { ChatProgressRail } from './ChatProgressRail.tsx';
 import { AssistantBlock, UserBubble } from './MessageItem.tsx';
 import { Composer } from './Composer.tsx';
 import { FollowupChips } from './FollowupChips.tsx';
@@ -9,23 +10,52 @@ import { StageDock, NovelStatusBar } from './StageDock.tsx';
 import { StudyStudio } from './StudyStudio.tsx';
 import { WebBrowserDock } from './panels/BrowserPanel.tsx';
 import { resolveActiveModel } from '../core/settings.ts';
+import { extractCommandPrefix } from '../core/capabilities.ts';
 import { SUGGESTIONS_NS, loadSuggestionPool } from '../core/suggestions.ts';
 import { Button, Icon, IconButton } from './ui.tsx';
+import { resolveClickToSpeechAnchor } from './voiceHighlight.ts';
 import type { ToolDef } from '../core/loop.ts';
 
 function ApprovalCard(): React.JSX.Element | null {
   const sessionId = useStore(app.store, (s) => s.sessionId);
+  const plugins = useStore(app.store, (s) => s.plugins);
   const approval = useStore(app.store, (s) => (s.sessionId ? s.turns[s.sessionId]?.approval ?? null : null));
   if (!approval || !sessionId) return null;
-  const detail = Object.entries(approval.args)
-    .filter(([, v]) => typeof v === 'string' && !!v && v !== approval.summary)
-    .map(([k, v]) => `${k}: ${String(v).length > 300 ? `${String(v).slice(0, 300)}…` : String(v)}`)
-    .join('\n');
+
+  const isPluginDeploy = approval.name === 'plugin_deploy';
+  const manifestRaw = isPluginDeploy ? approval.args.manifest : null;
+  const manifestObj =
+    manifestRaw && typeof manifestRaw === 'object' && !Array.isArray(manifestRaw)
+      ? (manifestRaw as Record<string, unknown>)
+      : null;
+  const existingPlugin = manifestObj && typeof manifestObj.id === 'string'
+    ? plugins.find((p) => p.id === manifestObj.id) ?? null
+    : null;
+  const filesObj =
+    isPluginDeploy && approval.args.files && typeof approval.args.files === 'object' && !Array.isArray(approval.args.files)
+      ? (approval.args.files as Record<string, unknown>)
+      : null;
+  const deployTools = Array.isArray(manifestObj?.tools)
+    ? (manifestObj.tools as Array<Record<string, unknown>>)
+    : [];
+  const deployPerms = Array.isArray(manifestObj?.permissions)
+    ? (manifestObj.permissions as string[]).filter((x) => typeof x === 'string')
+    : [];
+
+  const detail = isPluginDeploy
+    ? ''
+    : Object.entries(approval.args)
+        .filter(([, v]) => typeof v === 'string' && !!v && v !== approval.summary)
+        .map(([k, v]) => `${k}: ${String(v).length > 300 ? `${String(v).slice(0, 300)}…` : String(v)}`)
+        .join('\n');
+  const cmdPrefix = approval.name === 'computer_exec' ? extractCommandPrefix(String(approval.args.cmd ?? '')) : '';
   const titleText =
     approval.risk === 'config'
       ? `AI 想要修改配置：${approval.label}`
       : approval.risk === 'plugin'
-        ? `AI 想要热部署/管理插件：${approval.label}`
+        ? existingPlugin
+          ? `AI 想要升级插件：${String(manifestObj?.name || approval.summary || approval.label)}`
+          : `AI 想要安装新插件：${String(manifestObj?.name || approval.summary || approval.label)}`
         : `AI 想在你的电脑上执行：${approval.label}`;
   return (
     <div className="pp-approval" role="alertdialog" aria-label="需要你的确认">
@@ -33,8 +63,47 @@ function ApprovalCard(): React.JSX.Element | null {
         <Icon name={approval.risk === 'computer' ? 'cpu' : 'sliders'} size={18} />
         <span>{titleText}</span>
       </div>
-      {approval.summary && <pre className="pp-pre pp-approval-cmd">{approval.summary}</pre>}
-      {detail && <pre className="pp-pre pp-approval-detail">{detail}</pre>}
+      {isPluginDeploy && manifestObj ? (
+        <div className="pp-stack" style={{ gap: 6 }}>
+          <div className="pp-small" style={{ color: 'var(--text)' }}>
+            {typeof manifestObj.emoji === 'string' ? `${manifestObj.emoji} ` : ''}
+            <strong>{String(manifestObj.name || manifestObj.id || '插件')}</strong>
+            {' '}
+            <span className="pp-muted">
+              ({String(manifestObj.id || '')} · {existingPlugin ? `v${existingPlugin.version} → v${String(manifestObj.version || '')}` : `v${String(manifestObj.version || '1.0.0')}`})
+            </span>
+          </div>
+          {typeof manifestObj.description === 'string' && manifestObj.description && (
+            <div className="pp-small pp-muted">{manifestObj.description}</div>
+          )}
+          <div className="pp-tools-chips">
+            {(filesObj && Object.keys(filesObj).length > 0) || manifestObj.uiPath ? (
+              <span className="pp-chip"><span className="pp-chip-text">含交互面板</span></span>
+            ) : null}
+            {deployTools.length > 0 && (
+              <span className="pp-chip">
+                <span className="pp-chip-text">
+                  提供 {deployTools.length} 个 AI 工具：{deployTools.map((t) => String(t.label || t.name || '')).slice(0, 4).join('、')}
+                </span>
+              </span>
+            )}
+            {deployPerms.length > 0 && (
+              <span className="pp-chip">
+                <span className="pp-chip-text">声明权限：{deployPerms.join(' / ')}</span>
+              </span>
+            )}
+          </div>
+          <details className="pp-ctx-compact-item">
+            <summary>查看原始清单与文件（{filesObj ? Object.keys(filesObj).length : 0} 个文件）</summary>
+            <pre className="pp-pre pp-approval-detail">{JSON.stringify(manifestObj, null, 2).slice(0, 1200)}</pre>
+          </details>
+        </div>
+      ) : (
+        <>
+          {approval.summary && <pre className="pp-pre pp-approval-cmd">{approval.summary}</pre>}
+          {detail && <pre className="pp-pre pp-approval-detail">{detail}</pre>}
+        </>
+      )}
       <div className="pp-approval-btns">
         <Button variant="soft" onClick={() => app.respondApproval(false, false, sessionId)}>
           拒绝
@@ -43,8 +112,17 @@ function ApprovalCard(): React.JSX.Element | null {
           允许
         </Button>
       </div>
+      {cmdPrefix && (
+        <button
+          type="button"
+          className="pp-approval-skip"
+          onClick={() => app.respondApproval(true, false, sessionId, { allowCmdPrefix: cmdPrefix })}
+        >
+          允许，且本会话自动放行「{cmdPrefix}」类命令
+        </button>
+      )}
       <button type="button" className="pp-approval-skip" onClick={() => app.respondApproval(true, true, sessionId)}>
-        允许，之后不再逐条确认（可在会话设置里切换自主权限）
+        允许，本会话之后不再逐条确认
       </button>
     </div>
   );
@@ -205,6 +283,7 @@ export function ChatScreen(): React.JSX.Element {
   const stickyPx = settings.ui.stickyScrollPx;
 
   const listRef = useRef<HTMLDivElement>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [showToBottom, setShowToBottom] = useState(false);
 
@@ -244,15 +323,17 @@ export function ChatScreen(): React.JSX.Element {
     if (el) el.scrollTop = el.scrollHeight;
   }, [sessionId]);
 
-  // 贴底跟滚：仅订阅当前会话
+  // 贴底跟滚：语音自动跟滚激活时让步，避免与朗读定位争抢滚动条
   const mark = useRef(0);
   useEffect(() => {
     const el = listRef.current;
-    if (!el || !stick.current) return;
+    if (!el || !stick.current || app.isVoiceScrollLocked()) return;
     if (mark.current) return;
     mark.current = window.requestAnimationFrame(() => {
       mark.current = 0;
-      if (listRef.current && stick.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+      if (listRef.current && stick.current && !app.isVoiceScrollLocked()) {
+        listRef.current.scrollTop = listRef.current.scrollHeight;
+      }
     });
     return () => {
       if (mark.current) window.cancelAnimationFrame(mark.current);
@@ -271,6 +352,29 @@ export function ChatScreen(): React.JSX.Element {
   }, [visibleMessages]);
 
   const showEmpty = visibleMessages.length === 0 && !activeTurn;
+
+  // 异步图片/卡片撑高跟滚：仅当用户处于贴底态且未被语音跟滚接管时生效
+  useEffect(() => {
+    const thread = threadRef.current;
+    const list = listRef.current;
+    if (!thread || !list || typeof ResizeObserver === 'undefined') return;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      if (raf || !stick.current || app.isVoiceScrollLocked()) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        if (listRef.current && stick.current && !app.isVoiceScrollLocked()) {
+          listRef.current.scrollTop = listRef.current.scrollHeight;
+        }
+      });
+    });
+    ro.observe(thread);
+    return () => {
+      ro.disconnect();
+      if (raf) window.cancelAnimationFrame(raf);
+    };
+  }, [sessionId, showEmpty]);
+
   const hasBgWallpaper = settings.galleryDock.position === 'background';
   const glassClass = hasBgWallpaper && settings.appearance.bubbleGlass ? ' is-wallpaper-glass' : '';
 
@@ -281,6 +385,46 @@ export function ChatScreen(): React.JSX.Element {
     setShowToBottom(false);
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
+
+  const scrollToMessageEl = useCallback((target: HTMLElement, opts?: { flash?: boolean; onlyIfAbove?: boolean }): void => {
+    const list = listRef.current;
+    if (!list) return;
+    const relTop = Math.round(target.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop);
+    const targetTop = Math.max(0, relTop - 10);
+    if (opts?.onlyIfAbove && targetTop >= list.scrollTop - 4) return;
+    stick.current = false;
+    list.scrollTo({ top: targetTop, behavior: 'smooth' });
+    if (opts?.flash) {
+      target.classList.remove('pp-msg-flash');
+      void target.offsetWidth;
+      target.classList.add('pp-msg-flash');
+      window.setTimeout(() => target.classList.remove('pp-msg-flash'), 800);
+    }
+  }, []);
+
+  const ensureBubbleTopVisible = useCallback(
+    (target: HTMLElement): void => scrollToMessageEl(target, { onlyIfAbove: true }),
+    [scrollToMessageEl],
+  );
+
+  const scrollToAssistantTop = useCallback(
+    (target: HTMLElement): void => scrollToMessageEl(target, { flash: true }),
+    [scrollToMessageEl],
+  );
+
+  const scrollToMessageId = useCallback(
+    (msgId: string): void => {
+      const list = listRef.current;
+      if (!list) return;
+      for (const el of list.querySelectorAll<HTMLElement>('[data-msg-id]')) {
+        if (el.dataset.msgId === msgId) {
+          scrollToMessageEl(el, { flash: true });
+          break;
+        }
+      }
+    },
+    [scrollToMessageEl],
+  );
 
   return (
     <div className={`pp-screen${glassClass}${studyActive ? ' is-study-focus' : ''}`}>
@@ -322,7 +466,7 @@ export function ChatScreen(): React.JSX.Element {
             <span className="pp-panel-badge">{artifactsCount > 9 ? '9+' : artifactsCount}</span>
           )}
         </IconButton>
-        <IconButton label="设置" onClick={() => app.openSettings('models')}>
+        <IconButton label="设置" onClick={() => app.openSettings('home')}>
           <Icon name="settings" size={19} />
         </IconButton>
       </header>
@@ -360,15 +504,45 @@ export function ChatScreen(): React.JSX.Element {
               <EmptyState />
             )
           ) : (
-            <div className="pp-thread">
+            <div
+              ref={threadRef}
+              className="pp-thread"
+              onClick={(e) => {
+                if (!settings.tts.tapToPlay || !sessionId) return;
+                const sel = window.getSelection?.();
+                if (sel && sel.toString().trim().length > 0) return;
+                const anchor = resolveClickToSpeechAnchor(e.target, e.clientX, e.clientY);
+                if (!anchor) return;
+                void app.playVoiceFromMessage(sessionId, anchor.messageId, {
+                  continuous: settings.tts.continuous,
+                  textBlockIdx: anchor.textBlockIdx,
+                  mdBlockIdx: anchor.mdBlockIdx,
+                  listItemIdx: anchor.listItemIdx,
+                  charOffset: anchor.charOffset,
+                });
+              }}
+              onDoubleClick={(e) => {
+                if (settings.tts.tapToPlay || !sessionId) return;
+                const anchor = resolveClickToSpeechAnchor(e.target, e.clientX, e.clientY);
+                if (!anchor) return;
+                void app.playVoiceFromMessage(sessionId, anchor.messageId, {
+                  continuous: settings.tts.continuous,
+                  textBlockIdx: anchor.textBlockIdx,
+                  mdBlockIdx: anchor.mdBlockIdx,
+                  listItemIdx: anchor.listItemIdx,
+                  charOffset: anchor.charOffset,
+                });
+              }}
+            >
               {visibleMessages.map((m) =>
                 m.role === 'user' ? (
-                  <UserBubble key={m.id} msg={m} busy={!!activeTurn} />
+                  <UserBubble key={m.id} msg={m} busy={!!activeTurn} onEnsureTopVisible={ensureBubbleTopVisible} />
                 ) : (
                   <AssistantBlock
                     key={m.id}
                     msg={m}
                     toolMap={toolMap}
+                    onScrollToTop={scrollToAssistantTop}
                     onRegenerate={m.id === lastAssistantId && !activeTurn ? () => app.regenerate() : undefined}
                     onContinue={
                       m.id === lastAssistantId && !activeTurn && m.stopped === 'max_steps'
@@ -396,6 +570,13 @@ export function ChatScreen(): React.JSX.Element {
             </div>
           )}
         </div>
+
+        <ChatProgressRail
+          listRef={listRef}
+          messages={visibleMessages}
+          disabled={showEmpty}
+          onJumpToMessage={scrollToMessageId}
+        />
 
         {showToBottom && !showEmpty && (
           <button type="button" className={`pp-tobottom${activeTurn ? ' is-live' : ''}`} onClick={scrollToBottom} aria-label="回到底部">
@@ -430,6 +611,19 @@ export function ChatScreen(): React.JSX.Element {
           <Button small variant="ghost" onClick={() => app.dismissInbox()}>
             忽略
           </Button>
+          {inbox.text?.trim() && (
+            <Button
+              small
+              variant="ghost"
+              onClick={() => {
+                const t = inbox.text!.trim();
+                app.dismissInbox();
+                app.openQuickTranslate(t, { source: 'share' });
+              }}
+            >
+              翻译
+            </Button>
+          )}
           <Button small variant="ghost" onClick={() => void app.acceptInbox()}>
             加入输入框
           </Button>

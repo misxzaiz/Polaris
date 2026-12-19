@@ -27,12 +27,21 @@ final class Events {
     static final String OVERLAY_TAP = "overlay-tap";
     static final String OVERLAY_ACTION = "overlay-action";
     static final String BROWSER_LAYOUT = "browser-layout";
+    static final String BROWSER_TRANSLATE = "browser-translate";
     static final String SCREEN_RECORD = "screen-record";
     static final String SPEECH_PARTIAL = "speech-partial";
     static final String A11Y_USER_AWAY = "a11y-user-away";
     static final String PROACTIVE_TICK = "proactive-tick";
     static final String NAVIGATE = "navigate";
     static final String CHATROOM_QUICK_REPLY = "chatroom-quick-reply";
+    static final String TTS_START = "tts-start";
+    static final String TTS_DONE = "tts-done";
+    static final String TTS_ERROR = "tts-error";
+    static final String TTS_RANGE = "tts-range";
+    static final String AUDIO_DONE = "audio-done";
+    static final String AUDIO_ERROR = "audio-error";
+    static final String AUDIO_NOISY = "audio-noisy";
+    static final String MEDIA_CONTROL = "media-control";
 
     private static final int KEEP = 100;
 

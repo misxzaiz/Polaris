@@ -258,47 +258,21 @@ export function readZipEntries(bytes: Uint8Array, limit = 200): { entries: ZipEn
   };
 }
 
-async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('当前运行环境不支持 deflate-raw 解压');
-  }
-  const ds = new DecompressionStream('deflate-raw');
-  const writer = ds.writable.getWriter();
-  const copy = new Uint8Array(compressed.byteLength);
-  copy.set(compressed);
-  await writer.write(copy);
-  await writer.close();
-  const chunks: Uint8Array[] = [];
-  const reader = ds.readable.getReader();
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.byteLength;
-  }
-  return out;
-}
+/**
+ * 并发驱动 WHATWG TransformStream（CompressionStream / DecompressionStream）：
+ * 必须先启动 readable 消费再写入 writable，避免产物超出内部高水位时 writer.write/close 死锁。
+ */
+async function runByteTransform(
+  stream: TransformStream<BufferSource, Uint8Array>,
+  input: Uint8Array,
+): Promise<Uint8Array> {
+  const writer = stream.writable.getWriter();
+  const reader = stream.readable.getReader();
+  const copy = new Uint8Array(input.byteLength);
+  copy.set(input);
 
-async function deflateRaw(plain: Uint8Array): Promise<Uint8Array | null> {
-  if (typeof CompressionStream === 'undefined') return null;
-  try {
-    const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    const copy = new Uint8Array(plain.byteLength);
-    copy.set(plain);
-    await writer.write(copy);
-    await writer.close();
+  const readPromise = (async () => {
     const chunks: Uint8Array[] = [];
-    const reader = cs.readable.getReader();
     let total = 0;
     for (;;) {
       const { done, value } = await reader.read();
@@ -315,6 +289,37 @@ async function deflateRaw(plain: Uint8Array): Promise<Uint8Array | null> {
       off += c.byteLength;
     }
     return out;
+  })();
+
+  const writePromise = (async () => {
+    await writer.write(copy);
+    await writer.close();
+  })();
+
+  try {
+    const [, out] = await Promise.all([writePromise, readPromise]);
+    return out;
+  } catch (err) {
+    void writer.abort(err).catch(() => {});
+    void reader.cancel(err).catch(() => {});
+    throw err;
+  } finally {
+    try { writer.releaseLock(); } catch { /* ignore */ }
+    try { reader.releaseLock(); } catch { /* ignore */ }
+  }
+}
+
+async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('当前运行环境不支持 deflate-raw 解压');
+  }
+  return await runByteTransform(new DecompressionStream('deflate-raw') as unknown as TransformStream<BufferSource, Uint8Array>, compressed);
+}
+
+async function deflateRaw(plain: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof CompressionStream === 'undefined') return null;
+  try {
+    return await runByteTransform(new CompressionStream('deflate-raw') as unknown as TransformStream<BufferSource, Uint8Array>, plain);
   } catch {
     return null;
   }
@@ -933,6 +938,8 @@ async function buildMediaItemFromBytes(
     existingTempPath?: string;
     source?: 'upload' | 'draw' | 'screenshot' | 'ai';
     inlineText?: string;
+    /** 调用方已持有规范化表格数据时直接传入，避免对刚生成的 .xlsx 做冗余二次解压解析 */
+    preParsedSheets?: SheetTabData[];
   },
 ): Promise<MediaCardItem> {
   const sniff = sniffMediaBytes(input.bytes, input.name, input.mimeHint);
@@ -965,12 +972,15 @@ async function buildMediaItemFromBytes(
   };
 
   if (sniff.kind === 'sheet') {
-    if (sniff.ext === 'xlsx') {
+    if (input.preParsedSheets?.length) {
+      item.sheets = trimSheetsForCard(input.preParsedSheets);
+    } else if (sniff.ext === 'xlsx') {
       try {
         const sheets = await parseXlsxBytes(input.bytes);
         if (sheets.length) item.sheets = trimSheetsForCard(sheets);
-      } catch {
-        /* 损坏的 xlsx 仍保留下载能力 */
+      } catch (err) {
+        /* 损坏的 xlsx 仍保留下载能力，但记录告警便于真机 Logcat 排查 */
+        console.warn('[media] parseXlsxBytes failed:', baseName, err instanceof Error ? err.message : String(err));
       }
     } else if (decodedText !== undefined) {
       const sheet = parseDelimitedTable(decodedText, sniff.ext === 'tsv' ? '\t' : ',');
@@ -1136,6 +1146,7 @@ export function buildMediaTools(host: MediaToolHost): ToolDef[] {
     name: 'push_media',
     capability: 'media',
     label: '发送媒体/文件卡片',
+    timeoutMs: 60_000,
     description:
       '把图片、视频、语音/音频、Excel(xlsx/csv/tsv)、PDF、文本代码、压缩包(zip/docx/pptx)、APK 等文件以富交互卡片发送到对话中（支持缩放、播放、表格多Sheet搜索排序统计、目录树、全屏与保存）。' +
       '支持多种来源：temp:... 手机临时文件、gallery:<id> 画廊图、https:// 媒体直链、saf:<路径>、computer:<路径>；' +
@@ -1210,6 +1221,7 @@ export function buildMediaTools(host: MediaToolHost): ToolDef[] {
     name: 'make_sheet',
     capability: 'media',
     label: '生成 Excel 表格',
+    timeoutMs: 60_000,
     description:
       '直接在手机本地生成真正的 Excel (.xlsx) 或 CSV (.csv) 表格文件并推送交互式表格卡片到对话中。' +
       '用户可在对话里切换多工作表、全列搜索、点击表头排序、查看数值汇总统计、全屏查看，并一键保存 .xlsx 或导出 CSV。' +
@@ -1269,9 +1281,8 @@ export function buildMediaTools(host: MediaToolHost): ToolDef[] {
         mimeHint: mimeForExt(format),
         inlineText,
         source: 'ai',
+        preParsedSheets: sheets,
       });
-      // 确保卡片拿到最完整的已规范化工作表预览
-      item.sheets = trimSheetsForCard(sheets);
 
       const totalRows = sheets.reduce((s, sh) => s + sh.rows.length, 0);
       return {

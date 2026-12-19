@@ -230,13 +230,15 @@ export function buildPersonaSummary(memory: string[], maxChars = 420): string {
 export function buildFollowupPrompt(opts: {
   messages: Msg[];
   memory: string[];
+  /** 可选：统一记忆引擎组装的精简画像（优先于 memory[] 兜底） */
+  personaSummary?: string;
   template?: string;
   recentSuggestions?: string[];
   maxTurns?: number;
 }): string {
   const tpl = opts.template?.trim() ? opts.template.trim() : DEFAULT_FOLLOWUP_TEMPLATE;
   const ctx = buildFollowupContext(opts.messages, opts.maxTurns ?? 6);
-  const persona = buildPersonaSummary(opts.memory);
+  const persona = opts.personaSummary?.trim() || buildPersonaSummary(opts.memory);
   const recent = (opts.recentSuggestions ?? []).filter((x) => typeof x === 'string' && !!x.trim()).slice(-8);
   const dedupe = recent.length
     ? `\n\n近期已给过的建议（不要再重复类似方向）：\n${recent.join('\n')}`

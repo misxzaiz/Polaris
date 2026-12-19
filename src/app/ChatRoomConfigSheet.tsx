@@ -499,7 +499,7 @@ export function ChatRoomConfigSheet(): React.JSX.Element | null {
                   className="pp-mini-btn"
                   onClick={() => {
                     close();
-                    app.openSettings('capabilities');
+                    app.openSettings('services');
                   }}
                 >
                   搜索引擎

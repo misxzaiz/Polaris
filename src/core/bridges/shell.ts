@@ -12,19 +12,46 @@ import { BridgeError, type DeviceInfo, type EventCursor, type HostEvent, type Na
 /** 本地服务自己出错时用的状态码（避开上游可能返回的常规值） */
 export const RELAY_ERROR_STATUS = 580;
 
+/** 需要拉起系统弹窗/人工长交互的原生动作，给予更充裕的前端等待窗口（10 分钟） */
+const LONG_INTERACTION_NATIVE_ACTIONS = new Set([
+  'data.save',
+  'photo.take',
+  'saf.pick',
+  'speech.listen',
+  'screen_record.start',
+]);
+
+const DEFAULT_NATIVE_TIMEOUT_MS = 60_000;
+const LONG_NATIVE_TIMEOUT_MS = 10 * 60_000;
+
+function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = 'name' in err ? String((err as { name?: unknown }).name || '') : '';
+  return name === 'TimeoutError' || name === 'AbortError';
+}
+
 export function createShellBridge(cached?: DeviceInfo): NativeBridge {
   let device: DeviceInfo | null = cached ?? null;
 
   async function native<T>(action: string, args?: Record<string, unknown>): Promise<T> {
+    const timeoutMs = LONG_INTERACTION_NATIVE_ACTIONS.has(action)
+      ? LONG_NATIVE_TIMEOUT_MS
+      : DEFAULT_NATIVE_TIMEOUT_MS;
     let r: Response;
     try {
       r = await fetch(`/~native/${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(args ?? {}),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
-    } catch {
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        const sec = Math.round(timeoutMs / 1000);
+        console.warn(`[shell-bridge] native/${action} timed out after ${sec}s`);
+        throw new BridgeError('timeout', `原生操作「${action}」超时（${sec} 秒），请重试`);
+      }
+      console.warn(`[shell-bridge] native/${action} unreachable:`, err instanceof Error ? err.message : String(err));
       throw new BridgeError('unreachable', '连不上应用的本地服务，请重启 App');
     }
     const j = (await r.json().catch(() => null)) as { ok?: boolean; data?: T; error?: string; message?: string } | null;

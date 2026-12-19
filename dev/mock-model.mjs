@@ -65,7 +65,22 @@ export function createMockModel({ delayMs = 8, chunkBytes = 20, slowMs = 120 } =
       const summary = String(r.content ?? '').replace(/\s+/g, ' ').slice(0, 80);
       return { kind: 'text', reasoning: '工具已经返回了结果，我来据此回答。', text: `我调用了工具，结果是：${summary}\n\n以上是 Mock 模型根据工具结果整理的回答。` };
     }
+    const sysText = messages.filter((m) => m.role === 'system').map((m) => textOf(m.content)).join('\n');
+    if (sysText.includes('专业翻译引擎')) {
+      const mLang = /翻译为([^\s，。]+)/.exec(sysText);
+      const lang = mLang ? mLang[1] : '中文';
+      return { kind: 'text', text: `[Mock译→${lang}] ${user.slice(0, 120)}` };
+    }
+    if (sysText.includes('专业网页翻译引擎')) {
+      const blocks = [...user.matchAll(/<<<(\d+)>>>\n([\s\S]*?)(?=\n\n<<<\d+>>>|$)/g)];
+      const body = blocks.map((b) => `<<<${b[1]}>>>\n[页译] ${b[2].trim().slice(0, 80)}`).join('\n');
+      return { kind: 'text', text: body || `[页译] ${user.slice(0, 120)}` };
+    }
     if (user.includes('#slow')) return { kind: 'text', text: '这是一段很慢的输出。'.repeat(40), slow: true };
+    if (user.includes('#long-reply')) {
+      const paras = Array.from({ length: 18 }, (_, i) => `### 第 ${i + 1} 节长回复段落\n这是用于验证长消息顶部跳转按钮与阅读进度的段落内容，确保整体高度远超手机半屏阈值。`);
+      return { kind: 'text', text: paras.join('\n\n') };
+    }
     if (user.includes('#long-think')) {
       return {
         kind: 'text',

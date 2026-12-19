@@ -129,11 +129,11 @@ try {
   });
 
   await step('能力页：手机能力与电脑并列成卡片，电脑显示已连接', async () => {
-    await P.click(S.tab('能力')); // 上一步结束时已经在设置页里
-    // 对话模型 1 张 + 手机/电脑能力 8 张 + 扩展内置能力 5 张 + 生活能力 3 张（记账/翻译/建议池）= 17 张
-    await P.waitFor(() => document.querySelectorAll('.pp-cap').length >= 17, { timeoutMs: 8000 });
+    await flows.openSettings(P, 'capabilities');
+    // 手机/电脑能力 8 张 + 扩展内置能力 5 张 + 生活能力 3 张（记账/翻译/建议池）= 16+ 张
+    await P.waitFor(() => document.querySelectorAll('.pp-cap').length >= 16, { timeoutMs: 8000 });
     const t = await bodyText();
-    for (const name of ['对话模型', '剪贴板', '通知', '设备', '定位', '语音', '网页', '时间', '电脑', 'HTML 预览与应用', '地图与地铁出行', '画图与动态画廊', '交互表单与确认卡', 'AI 自主控制与热部署', '日常记账', '多语翻译', '开场建议池']) {
+    for (const name of ['剪贴板', '通知', '设备', '定位', '语音', '网页', '时间', '电脑', 'HTML 预览与应用', '地图与地铁出行', '画图与动态画廊', '交互表单与确认卡', 'AI 自主控制与热部署', '日常记账', '多语翻译', '开场建议池']) {
       assert.ok(t.includes(name), `缺少能力卡片：${name}`);
     }
     assert.match(t, /已连接 E2E 测试机 · Windows/);
@@ -141,10 +141,12 @@ try {
     await shot('03-capabilities.png');
   });
 
-  await step('回到对话：开场建议里出现了电脑', async () => {
+  await step('回到对话：开场建议里出现了电脑，且主屏顶部无冗余电脑状态条', async () => {
     await flows.backToChat(P);
     await P.waitFor('.pp-empty');
     assert.ok((await bodyText()).includes('在电脑上执行'));
+    const compBarCount = await P.evaluate(() => document.querySelectorAll('.pp-comp-bar').length);
+    assert.equal(compBarCount, 0, '连接电脑后主屏顶部不应出现电脑状态条');
   });
 
   await step('独立对话：流式输出 + Markdown 渲染（表格/代码/列表/转义）', async () => {
@@ -330,8 +332,8 @@ try {
   });
 
   await step('长任务模式：开启后多步工具轮正文保持纯净，不再末尾拼任务摘要', async () => {
-    // 打开长任务模式（通用设置）
-    await flows.openSettings(P, '通用');
+    // 打开长任务模式（对话行为与权限）
+    await flows.openSettings(P, 'behavior');
     await P.waitFor(() => !!document.querySelector('[aria-label="长任务模式"]'), { timeoutMs: 4000 });
     await P.click('[aria-label="长任务模式"]');
     await flows.backToChat(P);
@@ -339,7 +341,7 @@ try {
     assert.ok(await waitDone());
     const a = await lastAssistant();
     assert.ok(!a.text.includes('任务摘要'), `正文不应拼接冗余任务摘要，实际：${a.text}`);
-    await flows.openSettings(P, '通用');
+    await flows.openSettings(P, 'behavior');
     await P.click('[aria-label="长任务模式"]');
     await flows.backToChat(P);
   });
@@ -410,7 +412,7 @@ try {
   await step('v0.2 审批「允许，之后不再逐条确认」：后续执行不再弹确认', async () => {
     await send('#call computer_exec {"cmd":"echo skip-once"}');
     await waitApproval();
-    await P.click({ text: '允许，之后不再逐条确认' });
+    await P.click({ text: '之后不再逐条确认' });
     assert.ok(await waitDone());
     assert.match(lastToolResult(), /skip-once/);
     // 再执行一次（新的对话轮）：不再有审批卡
@@ -530,7 +532,7 @@ try {
   await step('电脑只是一项能力：断开电脑后，对话照常', async () => {
     await P.click({ text: '断开连接' });
     await P.waitFor(() => document.body.innerText.includes('已断开'));
-    await P.click(S.tab('能力'));
+    await flows.openSettings(P, 'capabilities');
     await P.waitFor(() => /电脑[\s\S]*?未连接/.test(document.querySelector('.pp-cap-list')?.innerText ?? ''), { timeoutMs: 8000 });
     assert.match(await P.evaluate(() => document.querySelector('.pp-cap-list').innerText), /电脑[\s\S]*?未连接/);
     await P.evaluate(() => [...document.querySelectorAll('.pp-cap')].find((n) => n.textContent.startsWith('电脑'))?.scrollIntoView({ block: 'center' }));
@@ -606,11 +608,11 @@ try {
     assert.ok(btns.includes('语音输入'));
     assert.ok(btns.includes('发送'));
 
-    // 打开会话设置上拉面板并切换至「执行·权限」开启自由模式
+    // 打开会话设置上拉面板（精简 2 Tab）并切换至「对话与模式」开启自由模式
     await P.click('[aria-label="会话设置"]');
     await P.waitFor('.pp-sheet');
-    assert.match(await sheetText(), /模型[\s\S]*提示·输入[\s\S]*执行·权限/);
-    await P.click({ text: '执行·权限', root: '.pp-sheet' });
+    assert.match(await sheetText(), /模型与思考[\s\S]*对话与模式/);
+    await P.click({ text: '对话与模式', root: '.pp-sheet' });
     await P.click({ text: '自由', root: '.pp-sheet' });
     await shot('12-session-settings.png');
     await P.click(S.sheetClose);
@@ -675,9 +677,11 @@ try {
     await shot('15-html-preview.png');
 
     await P.click('[aria-label="工作台面板"]');
-    await P.waitFor('.pp-panelhub');
-    assert.match(await sheetText(), /地图·地铁[\s\S]*画廊[\s\S]*应用架/);
+    await P.waitFor('[data-testid="panel-hub-home"]');
+    assert.match(await sheetText(), /地图·地铁[\s\S]*本地画廊[\s\S]*HTML 应用架/);
+    await P.click('[data-testid="hub-card-map"]');
     await P.waitFor('.lm-stage', { timeoutMs: 5000 });
+    assert.equal(await P.evaluate(() => document.querySelectorAll('.pp-panelhub-tabs').length), 0, '单面板沉浸视图不应出现外层横滑 Tab 堆叠');
     await P.click({ text: '测距', root: '.pp-panelhub' });
     await P.waitFor(() => (document.querySelector('.pp-panelhub')?.innerText ?? '').includes('结束测距'));
     await shot('16-panel-map.png');
@@ -685,7 +689,9 @@ try {
     assert.match(await sheetText(), /地铁·公交/);
     await P.click({ text: '天气', root: '.pp-panelhub' });
     assert.match(await sheetText(), /查天气/);
-    await P.click({ text: '应用架(1)', root: '.pp-panelhub' });
+    await P.click('[data-testid="panel-hub-back"]');
+    await P.waitFor('[data-testid="panel-hub-home"]');
+    await P.click('[data-testid="hub-card-apps"]');
     assert.match(await sheetText(), /交互计数器/);
     await shot('17-panel-apps.png');
     await P.click('[aria-label="关闭工作台"]');
@@ -712,8 +718,8 @@ try {
 
   await step('v1.2 画廊直连画图模型（零电脑服务）+ AI draw 工具出图', async () => {
     await P.click('[aria-label="工作台面板"]');
-    await P.waitFor('.pp-panelhub');
-    await P.click({ text: '画廊', root: '.pp-panelhub' });
+    await P.waitFor('[data-testid="panel-hub-home"]');
+    await P.click('[data-testid="hub-card-gallery"]');
     await P.waitFor(() => (document.querySelector('.pp-panelhub')?.innerText ?? '').includes('独立生图接口'), { timeoutMs: 6000 });
     await P.click({ text: '独立生图接口', root: '.pp-panelhub' });
     await P.type('.pp-panelhub input[placeholder="https://api.openai.com/v1"]', modelUrl);
@@ -765,10 +771,12 @@ try {
     assert.ok(await waitDone());
     await P.waitFor('.pp-plugin-iframe', { timeoutMs: 8000 });
     await P.click('[aria-label="工作台面板"]');
-    await P.waitFor('.pp-panelhub');
+    await P.waitFor('[data-testid="panel-hub-home"]');
     assert.match(await sheetText(), /热部署小看板/);
-    await P.click({ text: '热部署小看板', root: '.pp-panelhub' });
-    await P.waitFor('.pp-panel-iframe[src^="/~preview/doc/"]', { timeoutMs: 6000 });
+    await P.evaluate(() => document.querySelector('[data-testid="hub-card-plugin-hello_app"]')?.scrollIntoView({ block: 'center' }));
+    await sleep(80);
+    await P.click('[data-testid="hub-card-plugin-hello_app"]');
+    await P.waitFor('.pp-panel-iframe[src^="/~preview/doc/"]', { timeoutMs: 8000 });
     const plugFrameInfo = await P.evaluate(async () => {
       const f = document.querySelector('.pp-panel-iframe');
       const r = f.getBoundingClientRect();
@@ -850,8 +858,13 @@ try {
     await P.click({ text: '隐藏', exact: true, root: '.pp-dock-more-bar' });
     await P.waitFor(() => !document.querySelector('.pp-dock-top'), { timeoutMs: 3000 });
 
-    // 4. 在 320px 下检查设置「通用」页的分段按钮不再横向溢出
-    await flows.openSettings(P, '通用');
+    // 4. 在 320px 下检查设置首页、外观页与外部服务密钥页均无横向溢出
+    await flows.openSettings(P);
+    await P.waitFor('[data-testid="settings-home"]');
+    const homeOverflow = await P.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(homeOverflow <= 1, `320px 设置首页横向溢出：${homeOverflow}`);
+
+    await flows.openSettings(P, 'appearance');
     await sleep(150);
     const segAudit = await P.evaluate(() => {
       const segs = [...document.querySelectorAll('.pp-seg')];
@@ -860,8 +873,16 @@ try {
         badSegs: segs.filter((s) => s.scrollWidth > s.clientWidth + 2).map((s) => ({ sw: s.scrollWidth, cw: s.clientWidth, txt: s.textContent })),
       };
     });
-    assert.ok(segAudit.docOverflow <= 1, `320px 通用设置横向溢出：${JSON.stringify(segAudit)}`);
+    assert.ok(segAudit.docOverflow <= 1, `320px 外观设置横向溢出：${JSON.stringify(segAudit)}`);
     assert.equal(segAudit.badSegs.length, 0, `320px 分段控件溢出：${JSON.stringify(segAudit)}`);
+
+    await flows.openSettings(P, 'services');
+    await P.waitFor('[data-testid="settings-services-page"]');
+    const svcText = await P.evaluate(() => document.querySelector('[data-testid="settings-services-page"]')?.innerText ?? '');
+    assert.match(svcText, /联网搜索引擎[\s\S]*语音输入[\s\S]*高德地图[\s\S]*多语翻译[\s\S]*Supabase/);
+    const svcOverflow = await P.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(svcOverflow <= 1, `320px 外部服务页横向溢出：${svcOverflow}`);
+
     await flows.backToChat(P);
     await P.cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await sleep(100);
@@ -1094,13 +1115,8 @@ try {
     assert.equal(afterSendCount, targetBubbles, '点击建议发送圆钮应直接发出消息');
     await P.waitFor('[data-testid="followup-chips"] .pp-followup-chip', { timeoutMs: 8000 });
 
-    // 3. 会话设置 -> 提示·输入：展开模型与模板 + 关闭开关即隐藏且后续不再生成
-    await P.click('[aria-label="会话设置"]');
-    await P.waitFor('.pp-ss-tabs', { timeoutMs: 4000 });
-    await P.evaluate(() => {
-      const btn = [...document.querySelectorAll('.pp-ss-tab')].find((b) => b.textContent?.includes('提示·输入'));
-      btn?.click();
-    });
+    // 3. 设置 -> 对话行为与权限：展开模型与模板 + 关闭开关即隐藏且后续不再生成
+    await flows.openSettings(P, 'behavior');
     await P.waitFor('[data-testid="followup-settings-card"]', { timeoutMs: 4000 });
     await P.click('[data-testid="followup-adv-toggle"]');
     await P.waitFor('[data-testid="followup-model-select"]', { timeoutMs: 4000 });
@@ -1109,7 +1125,7 @@ try {
     // 关闭开关
     await P.click('[data-testid="followup-settings-card"] .pp-toggle');
     await sleep(120);
-    await P.click('.pp-sheet-head button[aria-label="关闭"]');
+    await flows.backToChat(P);
     await sleep(150);
     const hiddenNow = await P.evaluate(() => !document.querySelector('[data-testid="followup-chips"]'));
     assert.equal(hiddenNow, true, '关闭继续对话建议开关后应立即隐藏胶囊');
@@ -1122,10 +1138,175 @@ try {
     assert.equal(stillHidden, true, '开关关闭时回复后不应再生成建议胶囊');
 
     // 恢复开启
-    await P.click('[aria-label="会话设置"]');
+    await flows.openSettings(P, 'behavior');
     await P.waitFor('[data-testid="followup-settings-card"]', { timeoutMs: 4000 });
     await P.click('[data-testid="followup-settings-card"] .pp-toggle');
-    await P.click('.pp-sheet-head button[aria-label="关闭"]');
+    await flows.backToChat(P);
+  });
+
+  await step('长对话导航：用户超长消息默认半屏折叠 + AI 长回复回顶钮 + 生图入折叠菜单 + 侧边极窄进度条跳转', async () => {
+    await P.click('[aria-label="开启新会话"]');
+    await P.waitFor('.pp-empty');
+
+    // 第 1 轮：发送超长用户消息（> 46dvh 折叠上限），验证默认半屏折叠 + 展开 + 收起不误触操作条
+    const longUser = Array.from({ length: 24 }, (_, i) => `第 ${i + 1} 行用户长粘贴内容：用于验证默认半屏折叠与羽化渐隐效果，不会撑爆手机屏幕。`).join('\n');
+    await send(longUser);
+    assert.ok(await waitDone());
+    await P.waitFor('[data-testid="user-msg-expand"]', { timeoutMs: 5000 });
+    const foldedMetrics = await P.evaluate(() => {
+      const clip = document.querySelector('.pp-bubble-clip.is-folded');
+      return clip ? { h: Math.round(clip.getBoundingClientRect().height), sh: clip.scrollHeight } : null;
+    });
+    assert.ok(foldedMetrics && foldedMetrics.h <= 365 && foldedMetrics.sh > foldedMetrics.h + 50, `用户超长消息应默认折叠到半屏以内：${JSON.stringify(foldedMetrics)}`);
+
+    await P.click('[data-testid="user-msg-expand"]');
+    await P.waitFor('[data-testid="user-msg-collapse"]', { timeoutMs: 4000 });
+    const expandedInfo = await P.evaluate(() => ({
+      actsOpen: !!document.querySelector('.pp-user-acts'),
+      h: Math.round(document.querySelector('.pp-bubble-clip')?.getBoundingClientRect().height ?? 0),
+    }));
+    assert.equal(expandedInfo.actsOpen, false, '点「展开全文」不应误触气泡操作栏');
+    assert.ok(expandedInfo.h > foldedMetrics.h + 100, '展开后气泡高度应明显增大');
+
+    await P.click('[data-testid="user-msg-collapse"]');
+    await P.waitFor('[data-testid="user-msg-expand"]', { timeoutMs: 4000 });
+
+    // 第 2 轮：AI 长回复，验证底栏出现「回到本条消息顶部」按钮、不外露生图按钮、生图在「更多」菜单里
+    await send('#long-reply 第二轮超长答复');
+    assert.ok(await waitDone());
+    await P.waitFor('[data-testid="msg-scroll-top"]', { timeoutMs: 5000 });
+    const exposedDrawCount = await P.evaluate(
+      () => document.querySelectorAll('.pp-actions [aria-label*="画廊"]').length,
+    );
+    assert.equal(exposedDrawCount, 0, '生图/排入画廊按钮应统一收进折叠菜单，不再外露在消息底栏');
+
+    // 点击最后一条长回复的「回到本条消息顶部」确认滚动位置上移至该条消息顶部附近
+    await P.evaluate(() => {
+      const list = document.querySelector('.pp-list');
+      if (list) list.scrollTop = list.scrollHeight;
+    });
+    const beforeScroll = await P.evaluate(() => document.querySelector('.pp-list')?.scrollTop ?? 0);
+    await clickLast('[data-testid="msg-scroll-top"]');
+    await sleep(550);
+    const afterScroll = await P.evaluate(() => {
+      const list = document.querySelector('.pp-list');
+      const msgs = [...document.querySelectorAll('.pp-msg-assistant')];
+      const target = msgs.at(-1);
+      const relTop = list && target ? Math.round(target.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop) : 0;
+      return {
+        scrollTop: Math.round(list?.scrollTop ?? 0),
+        targetTop: relTop,
+      };
+    });
+    assert.ok(afterScroll.scrollTop < beforeScroll - 150, `点击回到本条顶部后应明显上滚：before=${beforeScroll} after=${JSON.stringify(afterScroll)}`);
+    assert.ok(Math.abs(afterScroll.scrollTop - Math.max(0, afterScroll.targetTop - 10)) <= 40, `应定位到本条消息顶部附近：${JSON.stringify(afterScroll)}`);
+
+    // 打开「更多消息操作」验证生图在折叠菜单中
+    await clickLast('[aria-label="更多消息操作"]');
+    await P.waitFor(S.sheet);
+    assert.match(await sheetText(), /分片排入本地画廊/);
+    await P.click(S.sheetClose);
+    await P.waitFor(() => !document.querySelector('.pp-sheet'));
+
+    // 第 3 轮：凑齐 3 轮对话，验证侧边极窄对话进度条出现且点击顶部可快速跳回第 1 轮
+    await send('第三轮简短追问，用于触发侧边进度条');
+    assert.ok(await waitDone());
+    await P.waitFor('[data-testid="chat-progress-rail"]', { timeoutMs: 5000 });
+    await P.evaluate(() => {
+      const list = document.querySelector('.pp-list');
+      if (list) list.scrollTop = list.scrollHeight;
+    });
+    await sleep(150);
+    const railRect = await P.evaluate(() => {
+      const r = document.querySelector('[data-testid="chat-progress-rail"]')?.getBoundingClientRect();
+      return r ? { x: r.left + r.width / 2, topY: r.top + 4, midY: r.top + r.height / 2, w: r.width, overflow: document.documentElement.scrollWidth - window.innerWidth } : null;
+    });
+    assert.ok(railRect && railRect.w <= 24, `侧边进度条宽度应保持极窄不占空间：${JSON.stringify(railRect)}`);
+    assert.ok(railRect.overflow <= 1, `挂载侧边进度条后不应产生横向溢出：${JSON.stringify(railRect)}`);
+
+    // 模拟按住轨道上方触发预览浮签并松手跳回第 1 轮
+    await P.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: railRect.x, y: railRect.topY, button: 'left', clickCount: 1 });
+    await P.waitFor('[data-testid="chat-rail-preview"]', { timeoutMs: 3000 });
+    const previewTxt = await P.evaluate(() => document.querySelector('[data-testid="chat-rail-preview"]')?.innerText ?? '');
+    assert.match(previewTxt, /1 \/ 3[\s\S]*第 1 行用户长粘贴内容/);
+    await P.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: railRect.x, y: railRect.topY, button: 'left', clickCount: 1 });
+    await P.waitFor(() => Math.round(document.querySelector('.pp-list')?.scrollTop ?? 9999) <= 40, { timeoutMs: 3000 });
+    const jumpedTop = await P.evaluate(() => Math.round(document.querySelector('.pp-list')?.scrollTop ?? 9999));
+    assert.ok(jumpedTop <= 40, `点击进度条第 1 轮应快速回到顶部第 1 条消息，实际 scrollTop=${jumpedTop}`);
+  });
+
+  await step('翻译升级：默认目标语持久化 + 应用内划词浮标翻译 + AI 回复原地翻译 + 跨App划词直译', async () => {
+    // 1. 打开翻译面板修改默认目标语为日语并验证持久化
+    await P.click('[aria-label="工作台面板"]');
+    await P.waitFor('[data-testid="panel-hub-home"]');
+    await P.click('[data-testid="hub-card-translate"]');
+    await P.waitFor('[data-testid="translate-default-lang"]');
+    await P.evaluate(() => {
+      const sel = document.querySelector('[data-testid="translate-default-lang"]');
+      if (sel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, 'jp');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    await sleep(120);
+    await P.click('[aria-label="关闭工作台"]');
+    await P.waitFor(() => !document.querySelector('.pp-panelhub'));
+
+    // 2. 应用内划词翻译：选中助手回复一段英文/中文文字 → 浮出「译」胶囊 → 点开译文浮卡（默认译为日语）→ 切中文重译
+    await P.evaluate(() => {
+      const bodies = [...document.querySelectorAll('.pp-msg-assistant .pp-body')];
+      const target = bodies.at(-1);
+      if (!target) return;
+      const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node && (node.textContent?.trim().length ?? 0) < 4) node = walker.nextNode();
+      if (!node) return;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await P.waitFor('[data-testid="translate-sel-chip"]', { timeoutMs: 3000 });
+    await P.click('[data-testid="translate-sel-chip"]');
+    await P.waitFor('[data-testid="translate-quick-card"]', { timeoutMs: 4000 });
+    await P.waitFor(() => (document.querySelector('[data-testid="translate-quick-result"]')?.innerText ?? '').includes('Mock译→日语'), { timeoutMs: 6000 });
+
+    // 在浮卡内一键切为英文重译
+    await P.evaluate(() => {
+      const sel = document.querySelector('[data-testid="translate-quick-lang"]');
+      if (sel) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, 'en');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    await P.waitFor(() => (document.querySelector('[data-testid="translate-quick-result"]')?.innerText ?? '').includes('Mock译→英文'), { timeoutMs: 6000 });
+    await P.click('[aria-label="关闭翻译浮卡"]');
+    await P.waitFor(() => !document.querySelector('[data-testid="translate-quick-card"]'));
+
+    // 3. AI 回复「更多 → 翻译此条回复」原地展开双语译文块
+    await clickLast('[aria-label="更多消息操作"]');
+    await P.waitFor(S.sheet);
+    await P.click({ text: '翻译此条回复', root: '.pp-sheet' });
+    await P.waitFor('[data-testid="msg-inline-translate"]', { timeoutMs: 6000 });
+    await P.waitFor(() => (document.querySelector('[data-testid="msg-inline-translate"]')?.innerText ?? '').includes('Mock译→日语'), { timeoutMs: 6000 });
+
+    // 4. 跨 App 系统划词「Polaris 翻译」（share 事件带 mode: 'translate'）→ 直接弹译文浮卡，不出现 .pp-inbox
+    await fetch(new URL('__share', appUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Cross app selected text', mode: 'translate' }),
+    });
+    await P.evaluate(() => window.dispatchEvent(new Event('polaris:host')));
+    await P.waitFor('[data-testid="translate-quick-card"]', { timeoutMs: 5000 });
+    await P.waitFor(() => (document.querySelector('[data-testid="translate-quick-result"]')?.innerText ?? '').includes('Mock译→日语'), { timeoutMs: 6000 });
+    const hasInbox = await P.evaluate(() => !!document.querySelector('.pp-inbox'));
+    assert.equal(hasInbox, false, '跨 App 划词直译不应污染主屏分享收件条');
+    await P.click('[aria-label="关闭翻译浮卡"]');
+    await P.waitFor(() => !document.querySelector('[data-testid="translate-quick-card"]'));
   });
 
   await step('全程没有 JavaScript 报错', async () => {

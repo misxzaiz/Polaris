@@ -10,6 +10,7 @@ import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { extractJsonStringField } from '../core/htmltext.ts';
 import { SandboxedAppFrame } from './SandboxedAppFrame.tsx';
+import { useFullscreenLayer } from './useFullscreenLayer.ts';
 import { Icon } from './ui.tsx';
 
 export { extractJsonStringField };
@@ -31,7 +32,6 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
   const defaultHeight = useStore(app.store, (s) => s.settings.ui.defaultCardHeight);
   const [tab, setTab] = useState<'preview' | 'code'>('preview');
   const [collapsed, setCollapsed] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [frameHeight, setFrameHeight] = useState<number>(height ?? defaultHeight);
@@ -43,49 +43,15 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
   const lastSendAt = useRef(0);
   const sendTimer = useRef<number | undefined>(undefined);
 
-  // 原生 Popover Top-Layer 伪全屏（不重排 DOM、不重载 iframe，并兼容系统返回键）
-  const enterFs = (): void => {
-    const el = cardRef.current as (HTMLDivElement & { showPopover?: () => void }) | null;
-    if (el && typeof el.showPopover === 'function') {
-      try {
-        el.setAttribute('popover', 'manual');
-        el.showPopover();
-      } catch {
-        /* 回退到 CSS fixed */
-      }
-    }
-    setFullscreen(true);
-    setCollapsed(false);
-    history.pushState({ ppHtmlFs: true }, '');
-  };
-
-  const exitFs = (fromPop = false): void => {
-    const el = cardRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
-    if (el && typeof el.hidePopover === 'function') {
-      try {
-        el.hidePopover();
-      } catch {
-        /* ignore */
-      }
-      el.removeAttribute('popover');
-    }
-    setFullscreen(false);
-    if (!fromPop && history.state?.ppHtmlFs) history.back();
-  };
-
-  useEffect(() => {
-    if (!fullscreen) return;
-    const onPop = (): void => exitFs(true);
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') exitFs(false);
-    };
-    window.addEventListener('popstate', onPop);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('popstate', onPop);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [fullscreen]);
+  // 统一 Popover Top-Layer 零重载全屏（与 App.tsx Android 返回键栈协同）
+  const fs = useFullscreenLayer(cardRef, {
+    onChange: (on) => {
+      if (on) setCollapsed(false);
+    },
+  });
+  const fullscreen = fs.fullscreen;
+  const enterFs = fs.enter;
+  const exitFs = (_fromPop = false): void => fs.exit();
 
   // 流式阶段监听 ready / height / follow
   useEffect(() => {
@@ -233,8 +199,13 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
                   pluginId={pluginId}
                   appId={appId}
                   initialData={initialData}
+                  layoutMode={fullscreen ? 'fill' : 'auto'}
+                  fullscreen={fullscreen}
                   height={fullscreen ? '100%' : frameHeight}
-                  onResize={(h) => setFrameHeight(Math.max(160, Math.min(720, h)))}
+                  minHeight={160}
+                  maxHeight={560}
+                  onResize={(h) => setFrameHeight(h)}
+                  onSetFullscreen={(on) => (on ? enterFs() : exitFs(false))}
                   onClose={() => fullscreen && exitFs(false)}
                 />
               )}

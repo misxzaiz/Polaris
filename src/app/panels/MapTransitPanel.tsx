@@ -655,6 +655,12 @@ export function MapTransitPanel(): React.JSX.Element {
 
       {subTab === 'config' && (
         <div className="pp-stack">
+          <div className="pp-row">
+            <span className="pp-muted pp-small pp-grow">此处配置与「设置 → 外部服务与密钥」实时同步。</span>
+            <button type="button" className="pp-mini-btn" onClick={() => app.openSettings('services')}>
+              全部密钥
+            </button>
+          </div>
           <Field label="底图源">
             <div className="pp-seg">
               {([
