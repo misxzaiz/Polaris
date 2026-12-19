@@ -53,6 +53,7 @@ jobs:
         with:
           node-version: '20'
           cache: 'pnpm'
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
       # ---- Setup: Rust ----
       - name: Setup Rust
@@ -143,16 +144,18 @@ jobs:
 
       # ---- Build: Frontend ----
       - name: Install frontend dependencies
+        working-directory: desktop
         run: pnpm install --frozen-lockfile
 
       - name: Build frontend
+        working-directory: desktop
         run: pnpm run build
 
       # ---- Sync to polaris-mobile ----
       - name: Sync frontend to polaris-mobile
         run: |
           rm -rf polaris-mobile/dist
-          cp -r dist polaris-mobile/dist
+          cp -r desktop/dist polaris-mobile/dist
 
       # ---- Install polaris-mobile deps ----
       - name: Install polaris-mobile dependencies

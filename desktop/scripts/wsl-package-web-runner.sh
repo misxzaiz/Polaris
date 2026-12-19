@@ -42,10 +42,10 @@ echo ''
 
 # Step 4
 echo '[4/6] 安装前端依赖...'
-if [ -d "$WSL_SRC_DIR/node_modules" ]; then
+if [ -d "$WSL_SRC_DIR/desktop/node_modules" ]; then
   echo '  node_modules 已存在，跳过'
 else
-  cd "$WSL_SRC_DIR" && pnpm install
+  cd "$WSL_SRC_DIR/desktop" && pnpm install
 fi
 echo '[4/6] OK'
 echo ''
@@ -53,13 +53,13 @@ echo ''
 # Step 5
 echo '[5/6] 执行 Web 打包（首次可能需要数分钟）...'
 echo ''
-cd "$WSL_SRC_DIR" && pnpm run package:web
+cd "$WSL_SRC_DIR/desktop" && pnpm run package:web
 echo '[5/6] OK'
 echo ''
 
 # Step 6
 echo '[6/6] 压缩产物并复制到 Windows...'
-cd "$WSL_SRC_DIR"
+cd "$WSL_SRC_DIR/desktop"
 rm -f "$OUTPUT_NAME"
 tar czf "$OUTPUT_NAME" polaris-web/
 cp "$OUTPUT_NAME" /mnt/d/space/base/Polaris/

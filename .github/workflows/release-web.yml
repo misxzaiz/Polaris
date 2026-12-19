@@ -58,6 +58,7 @@ jobs:
         with:
           node-version: '20'
           cache: 'pnpm'
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -65,21 +66,24 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: './desktop/src-tauri -> target'
 
       # ------------------------------------------------------------------
       # 编译
       # ------------------------------------------------------------------
       - name: Install frontend dependencies
+        working-directory: desktop
         run: pnpm install --frozen-lockfile
 
       - name: Build Web (compile + package)
+        working-directory: desktop
         run: pnpm run package:web
 
       # ------------------------------------------------------------------
       # 准备分发包
       # ------------------------------------------------------------------
       - name: Prepare archive
+        working-directory: desktop
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
@@ -92,13 +96,10 @@ jobs:
 
           if [ "$PLATFORM" = "win" ]; then
             7z a "${ARCHIVE_NAME}.zip" polaris-web/ > /dev/null
-            mv "${ARCHIVE_NAME}.zip" "${ARCHIVE_NAME}.tar.gz" 2>/dev/null || true
-            echo "ARCHIVE=${ARCHIVE_NAME}.zip" >> $GITHUB_ENV
-            cp "polaris-web/${ARCHIVE_NAME}.zip" "." 2>/dev/null || \
-              7z a "${ARCHIVE_NAME}.zip" polaris-web/ > /dev/null
+            echo "ARCHIVE=desktop/${ARCHIVE_NAME}.zip" >> $GITHUB_ENV
           else
             tar czf "${ARCHIVE_NAME}.tar.gz" polaris-web/
-            echo "ARCHIVE=${ARCHIVE_NAME}.tar.gz" >> $GITHUB_ENV
+            echo "ARCHIVE=desktop/${ARCHIVE_NAME}.tar.gz" >> $GITHUB_ENV
           fi
 
           echo "Archive: ${ARCHIVE_NAME}"

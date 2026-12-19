@@ -20,23 +20,23 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, "..");
+const desktopRoot = path.resolve(__dirname, "..", "desktop");
 const mobileDist = path.join(__dirname, "dist");
 
-console.log(`[build-dist] 仓库根: ${repoRoot}`);
+console.log(`[build-dist] 桌面端目录: ${desktopRoot}`);
 console.log(`[build-dist] 移动端 dist: ${mobileDist}`);
 
-// 1. 在仓库根构建前端（最新源码）
-console.log("[build-dist] 在仓库根执行 pnpm build ...");
+// 1. 在 desktop/ 构建前端（最新源码）
+console.log("[build-dist] 在 desktop/ 执行 pnpm build ...");
 execSync("pnpm build", {
-  cwd: repoRoot,
+  cwd: desktopRoot,
   stdio: "inherit",
 });
 
 // 2. 清空移动端旧 dist（含历史孤儿 chunk），再同步最新产物
-console.log("[build-dist] 同步 dist → polaris-mobile/dist ...");
+console.log("[build-dist] 同步 desktop/dist → polaris-mobile/dist ...");
 rmSync(mobileDist, { recursive: true, force: true });
 mkdirSync(mobileDist, { recursive: true });
-cpSync(path.join(repoRoot, "dist"), mobileDist, { recursive: true });
+cpSync(path.join(desktopRoot, "dist"), mobileDist, { recursive: true });
 
 console.log("[build-dist] 完成：移动端 dist 已更新为最新构建");

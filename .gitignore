@@ -2,7 +2,7 @@
 node_modules/
 .pnp
 .pnp.js
-package-lock.json  # 项目使用 pnpm，忽略 npm 的 lock 文件
+desktop/package-lock.json  # desktop 使用 pnpm，忽略 npm 的 lock 文件；lite/ 与 phone/ 保留各自 package-lock.json
 polaris-mobile/node_modules/
 polaris-mobile/dist/
 polaris-mobile/src-tauri/target/
@@ -20,13 +20,13 @@ dist-ssr/
 polaris-web/
 *.tar.gz
 
-# Tauri
+# Tauri (Desktop)
 /src-tauri/target/
-# 注意：Cargo.lock 必须入库。桌面端 Tauri 是二进制应用，CI 全新克隆会从零解析依赖，
-# tauri = "2.0" 这类宽松区间会浮到最新版（曾导致 2.12.0 vs @tauri-apps/api 2.11.1 硬失败），
-# 而 pnpm-lock 把 JS 侧钉死，两端版本不一致会让 `tauri build` 直接失败。
+/desktop/src-tauri/target/
 /src-tauri/gen/schemas/
+/desktop/src-tauri/gen/schemas/
 /src-tauri/dist-web/
+/desktop/src-tauri/dist-web/
 
 # Scratch / debugging notes (local-only)
 temp/
@@ -105,6 +105,7 @@ Desktop.ini
 .kirocrates/polaris-knowledge-mcp/target/
 crates/*/target/
 src-tauri/crates/*/target/
+desktop/src-tauri/crates/*/target/
 ngrok
 
 # CodeX / AI tools generated logs
@@ -115,6 +116,7 @@ ngrok
 
 # Auto-generated Tauri bindings
 /src-tauri/gen/
+/desktop/src-tauri/gen/
 
 # Local debugging artifacts
 nul
@@ -126,11 +128,14 @@ secrets/
 *.jks
 *.keystore
 /src-tauri/target-test/
+/desktop/src-tauri/target-test/
 /src-tauri/target-capbash-test/
+/desktop/src-tauri/target-capbash-test/
 /target-capbash-test/
 
 # Local scratch (debug dumps etc.)
 scripts/tmp/
+desktop/scripts/tmp/
 .polaris-preview-smoke.svg
 # Local NDK linker config（含机器绝对路径，不入库）
 polaris-mobile/src-tauri/.cargo/
@@ -143,6 +148,37 @@ opencode.json
 release-local/
 # 常规版本构建产物（APK/EXE/MSI，体积大且可再生，不入库）
 release/
+
+# --- Monorepo 子项目（lite/ 与 phone/）凭据、运行态与构建产物防护 ---
+**/.polaris-lite/
+**/.polaris-lite-dev/
+**/.polaris-lite-pm2/
+**/.polaris-lite-settle-test/
+**/.polaris/
+**/android-signing/
+**/plite-keystore.properties
+**/local.properties
+**/local.env
+**/.tmp-*
+**/tmp-cookies.txt
+**/tmp-sub.yaml
+**/vite.config.ts.timestamp-*
+lite/public/plugins/
+lite/local-market/
+lite/plugins/local-chat/
+lite/versions/
+lite/polaris-lite-portable/
+lite/polaris-lite-portable.zip
+lite/gui-test-screenshots/
+phone/release/*.apk
+phone/android/.gradle/
+phone/android/.kotlin/
+phone/android/build/
+phone/android/app/build/
+phone/android/app/src/main/assets/www/
+phone/.e2e/
+phone/.build/
+phone/.web-plugins/
 
 # Local 3D render experiments (scratch frames / minified libs, not product code)
 glass-micro-world/

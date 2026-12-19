@@ -1,10 +1,18 @@
-name: CI
+name: CI (Desktop)
 
 on:
   push:
     branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/ci.yml'
+      - 'commitlint.config.mjs'
   pull_request:
     branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/ci.yml'
+      - 'commitlint.config.mjs'
 
 jobs:
   commitlint:
@@ -43,11 +51,14 @@ jobs:
         with:
           node-version: '20'
           cache: 'pnpm'
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
       - name: Install dependencies
+        working-directory: desktop
         run: pnpm install --frozen-lockfile
 
       - name: Run security audit
+        working-directory: desktop
         run: pnpm run security:audit
 
   lint:
@@ -68,11 +79,14 @@ jobs:
         with:
           node-version: '20'
           cache: 'pnpm'
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
       - name: Install dependencies
+        working-directory: desktop
         run: pnpm install --frozen-lockfile
 
       - name: Run ESLint
+        working-directory: desktop
         run: pnpm run lint
 
   test:
@@ -94,18 +108,21 @@ jobs:
         with:
           node-version: '20'
           cache: 'pnpm'
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
       - name: Install dependencies
+        working-directory: desktop
         run: pnpm install --frozen-lockfile
 
       - name: Run tests
+        working-directory: desktop
         run: pnpm run test:coverage
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
-          path: coverage/
+          path: desktop/coverage/
           retention-days: 7
 
   build-check:
@@ -127,14 +144,18 @@ jobs:
         with:
           node-version: '20'
           cache: 'pnpm'
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
       - name: Install dependencies
+        working-directory: desktop
         run: pnpm install --frozen-lockfile
 
       - name: TypeScript type check
+        working-directory: desktop
         run: pnpm typecheck
 
       - name: Build
+        working-directory: desktop
         run: pnpm run build
 
   rust-gate:
@@ -145,7 +166,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 与 release-web.yml 一致：web-only 构建无需 webkit2gtk，仅 libssl-dev（git2/openssl 编译用）
+      # 与 release-web.yml 一致：web-only 构建无需 webkit2gtk
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
@@ -159,19 +180,16 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: './desktop/src-tauri -> target'
 
       # AGENTS.md §3.4「发布前必跑」的机器门槛：web-only 门控破坏在此拦截（阻塞）
       - name: Check web-only build (no default features)
-        working-directory: src-tauri
+        working-directory: desktop/src-tauri
         run: cargo check --no-default-features --bin polaris-web --bin polaris-mcp
 
-      # clippy 门槛形态（AGENTS.md §八：-D warnings -A dead_code）；
-      # clippy 机器门槛（AGENTS.md §八）：-D warnings -A dead_code。
-      # 2026-10-30 存量清理完成（266→35，剩余全部 dead_code）后由 advisory 转阻塞；
-      # 新代码出现 dead_code 类告警时在该项上用 #[allow(dead_code)] 或模块级豁免
+      # clippy 门槛形态（AGENTS.md §八：-D warnings -A dead_code）
       - name: Clippy (blocking)
-        working-directory: src-tauri
+        working-directory: desktop/src-tauri
         run: cargo clippy --lib -- -D warnings -A dead_code
 
   tauri-build:
@@ -200,6 +218,7 @@ jobs:
         with:
           node-version: '20'
           cache: 'pnpm'
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -207,14 +226,16 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: './desktop/src-tauri -> target'
 
       - name: Install frontend dependencies
+        working-directory: desktop
         run: pnpm install --frozen-lockfile
 
       - name: Build Tauri app
         uses: tauri-apps/tauri-action@v0
         with:
+          projectPath: desktop
           # No tagName/releaseName means only build, no release
           uploadWorkflowArtifacts: true
         env:

@@ -4,9 +4,9 @@
 version: 2
 
 updates:
-  # npm dependencies
+  # Desktop npm dependencies
   - package-ecosystem: "npm"
-    directory: "/"
+    directory: "/desktop"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -21,26 +21,57 @@ updates:
     labels:
       - "dependencies"
     groups:
-      # Group minor/patch updates for development dependencies
       dev-dependencies:
         dependency-type: "development"
         update-types:
           - "minor"
           - "patch"
-      # Group minor/patch updates for production dependencies
       prod-dependencies:
         dependency-type: "production"
         update-types:
           - "minor"
           - "patch"
     ignore:
-      # Ignore major version updates for stable packages
       - dependency-name: "react"
         update-types: ["version-update:semver-major"]
       - dependency-name: "react-dom"
         update-types: ["version-update:semver-major"]
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
+
+  # Lite npm dependencies
+  - package-ecosystem: "npm"
+    directory: "/lite"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "02:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "misxzaiz"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    labels:
+      - "dependencies"
+
+  # Phone npm dependencies
+  - package-ecosystem: "npm"
+    directory: "/phone"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "02:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "misxzaiz"
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    labels:
+      - "dependencies"
 
   # GitHub Actions
   - package-ecosystem: "github-actions"

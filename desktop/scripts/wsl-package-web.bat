@@ -11,7 +11,7 @@ REM ============================================================
 setlocal enabledelayedexpansion
 
 set "SCRIPT_DIR=%~dp0"
-set "PROJECT_DIR=%~dp0.."
+set "PROJECT_DIR=%~dp0..\.."
 set "WSL_DISTRO=Ubuntu"
 set "WSL_SRC_DIR=/home/qusc/polaris"
 
@@ -80,7 +80,7 @@ echo [4/6] 安装前端依赖...
 
 wsl -d !WSL_DISTRO! -e bash -c "
   source \$HOME/.cargo/env
-  cd '!WSL_SRC_DIR!'
+  cd '!WSL_SRC_DIR!/desktop'
   if [ ! -d node_modules ]; then
     pnpm install
   else
@@ -102,7 +102,7 @@ echo.
 
 wsl -d !WSL_DISTRO! -e bash -c "
   source \$HOME/.cargo/env
-  cd '!WSL_SRC_DIR!'
+  cd '!WSL_SRC_DIR!/desktop'
   pnpm run package:web
 "
 if !errorlevel! neq 0 (
@@ -120,7 +120,7 @@ set "OUTPUT_TAR=polaris-web-linux.tar.gz"
 set "OUTPUT_TAR_PATH=%PROJECT_DIR%\!OUTPUT_TAR!"
 
 wsl -d !WSL_DISTRO! -e bash -c "
-  cd '!WSL_SRC_DIR!'
+  cd '!WSL_SRC_DIR!/desktop'
   if [ -f '!OUTPUT_TAR!' ]; then
     rm -f '!OUTPUT_TAR!'
   fi

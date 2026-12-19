@@ -39,10 +39,10 @@ if (!version) {
   process.exit(1);
 }
 
-// 3. 复制 MSI → release-local/
+// 3. 复制 MSI → <仓库根>/release-local/
 const msiName = `polaris_${version}_x64_en-US.msi`;
 const msiSrc = path.join(repoRoot, "src-tauri", "target", "release", "bundle", "msi", msiName);
-const releaseLocal = path.join(repoRoot, "release-local");
+const releaseLocal = path.resolve(repoRoot, "..", "release-local");
 mkdirSync(releaseLocal, { recursive: true });
 copyFileSync(msiSrc, path.join(releaseLocal, msiName));
 console.log(`[build-win] ✅ 已复制: ${path.join(releaseLocal, msiName)}`);
