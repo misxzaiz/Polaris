@@ -46,7 +46,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "leaflet": "^1.9.4",
     "pm2": "^7.1.2",
-    "typescript": "^5.9.3",
+    "typescript": "^7.0.2",
     "vite": "^5.4.11"
   }
 }
