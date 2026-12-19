@@ -116,14 +116,15 @@ export function createServerPart(options = {}) {
   // 因此：9826 默认开；PLITE_DEPLOY_PANEL=1 可强制开（dev 5000 联调）；
   // PLITE_DEPLOY_PANEL=0 可强制关。9825/5000 默认全部 404。
   const port = String(process.env.PORT ?? '').trim();
-  const enabled = typeof options.enabled === 'boolean'
-    ? options.enabled
-    : (process.env.PLITE_DEPLOY_PANEL === '1'
-      || (port === '9826' && process.env.PLITE_DEPLOY_PANEL !== '0'));
   // R3：便携包自更新模式（PLITE_UPDATER=1，start.cmd 默认开启）。
   // 与 PLITE_DEPLOY_PANEL 正交：便携包没有 9826 clone，deploy 端点复用同一骨架，
   // 但 target/worker 走 portable 分支（GitHub 回退 + 无 pm2 的 detached worker）。
   const portableUpdater = process.env.PLITE_UPDATER === '1';
+  const enabled = typeof options.enabled === 'boolean'
+    ? options.enabled
+    : (process.env.PLITE_DEPLOY_PANEL === '1'
+      || portableUpdater
+      || (port === '9826' && process.env.PLITE_DEPLOY_PANEL !== '0'));
 
   const audit = (entry) => {
     try {
