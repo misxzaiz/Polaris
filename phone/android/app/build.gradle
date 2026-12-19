@@ -15,6 +15,20 @@ android {
         versionName '11.5.0'
     }
 
+    signingConfigs {
+        debug {
+            // CI 通过 PHONE_DEBUG_KEYSTORE_FILE 显式指定与本地一致的固定 debug.keystore，
+            // 避免 AGP 默认路径差异或构建缓存导致签名漂移
+            def customKs = System.getenv('PHONE_DEBUG_KEYSTORE_FILE')
+            if (customKs) {
+                storeFile file(customKs)
+                storePassword System.getenv('PHONE_DEBUG_STORE_PASSWORD') ?: 'android'
+                keyAlias System.getenv('PHONE_DEBUG_KEY_ALIAS') ?: 'androiddebugkey'
+                keyPassword System.getenv('PHONE_DEBUG_KEY_PASSWORD') ?: 'android'
+            }
+        }
+    }
+
     buildTypes {
         // 对外分发的就是这一种：调试签名，但行为与正式包一致（仅在调试包里打开 WebView 调试口）
         debug {

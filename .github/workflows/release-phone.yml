@@ -45,7 +45,7 @@ jobs:
         with:
           gradle-version: '8.14.3'
 
-      # 还原与本地一致的固定 debug.keystore，避免每次 CI 随机生成新证书导致无法覆盖安装
+      # 还原与本地一致的固定 debug.keystore，并通过 PHONE_DEBUG_KEYSTORE_FILE 显式传给 Gradle
       - name: Restore Android debug keystore
         shell: bash
         run: |
@@ -54,11 +54,11 @@ jobs:
             echo "FAIL: 缺少 Secret PHONE_DEBUG_KEYSTORE_BASE64，禁止回退到随机签名"
             exit 1
           }
-          mkdir -p "$HOME/.android"
-          printf '%s' "${{ secrets.PHONE_DEBUG_KEYSTORE_BASE64 }}" | base64 -d > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
+          KS_FILE="$RUNNER_TEMP/phone-debug.keystore"
+          printf '%s' "${{ secrets.PHONE_DEBUG_KEYSTORE_BASE64 }}" | base64 -d > "$KS_FILE"
+          chmod 600 "$KS_FILE"
 
-          KT_OUT="$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey)"
+          KT_OUT="$(keytool -list -v -keystore "$KS_FILE" -storepass android -alias androiddebugkey)"
           echo "=== Keystore info ==="
           printf '%s\n' "$KT_OUT" | grep -E "Alias name|Valid from|Signature algorithm|SHA256:" || true
 
@@ -68,6 +68,7 @@ jobs:
             echo "FAIL: 无法从 keystore 读取 SHA256 指纹"
             exit 1
           fi
+          echo "PHONE_DEBUG_KEYSTORE_FILE=$KS_FILE" >> "$GITHUB_ENV"
           echo "EXPECTED_CERT_SHA256=$EXPECTED_FP" >> "$GITHUB_ENV"
 
       - name: Install dependencies & build APK
