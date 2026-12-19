@@ -282,7 +282,7 @@ export function StudyPanel() {
   const effStyleKey = lessonVoice?.styleKey || pref.styleKey || 'default';
   const effStyle = (SPEECH_STYLES.find((s) => s.key === effStyleKey) ?? SPEECH_STYLES[0]).style;
 
-  // 互引 ref（playAt ↔ continueWithNextLesson 循环依赖解法）
+  // 互引 ref（playAt <-> continueWithNextLesson 循环依赖解法）
   const playAtRef = useRef<((p: number) => void) | null>(null);
   const continueNextRef = useRef<(() => Promise<boolean>) | null>(null);
 
@@ -741,7 +741,7 @@ export function StudyPanel() {
 
       <div className="sb-audiobar">
         <button type="button" className={`sb-btn sb-btn--primary${ttsOn ? ' sb-speak--on' : ''}`} disabled={ttsBusy && !ttsOn} onClick={() => (ttsOn ? stopAudio() : void startTts(cur))}>
-          {ttsOn ? '⏸ 停止连播' : '▶ 开始连播'}
+          {ttsOn ? '停止连播' : '开始连播'}
         </button>
         <button type="button" className="sb-btn" disabled={!audio || audio.seg <= 0} onClick={() => { if (audio) speakSeg(audio.seg - 1); }}>上一段</button>
         <button type="button" className="sb-btn" disabled={!audio || audio.seg >= lesson.sections.length - 1} onClick={() => { if (audio) speakSeg(audio.seg + 1); }}>下一段</button>
@@ -799,7 +799,7 @@ export function StudyPanel() {
             disabled={!!view.stat?.done}
             title={view.stat?.done ? '本课已标记学完' : '记录为已学完'}
             onClick={() => { void mark('read'); void mark('done', { done: true }); }}
-          >{view.stat?.done ? '已学完 ✓' : '标记本课已学完'}</button>
+          >{view.stat?.done ? '已学完' : '标记本课已学完'}</button>
           <button type="button" className="sb-btn" onClick={() => void mark('read')}>记录读完一次</button>
         </div>
       </div>

@@ -39,15 +39,12 @@ updates:
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
 
-  # Lite npm dependencies
+  # Lite npm dependencies (group minor/patch only; ignore breaking major bumps)
   - package-ecosystem: "npm"
     directory: "/lite"
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "02:00"
-      timezone: "Asia/Shanghai"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 3
     reviewers:
       - "misxzaiz"
     commit-message:
@@ -55,16 +52,21 @@ updates:
       include: "scope"
     labels:
       - "dependencies"
+    groups:
+      lite-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
-  # Phone npm dependencies
+  # Phone npm dependencies (group minor/patch only; ignore breaking major bumps)
   - package-ecosystem: "npm"
     directory: "/phone"
     schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "02:00"
-      timezone: "Asia/Shanghai"
-    open-pull-requests-limit: 5
+      interval: "monthly"
+    open-pull-requests-limit: 3
     reviewers:
       - "misxzaiz"
     commit-message:
@@ -72,6 +74,14 @@ updates:
       include: "scope"
     labels:
       - "dependencies"
+    groups:
+      phone-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   # GitHub Actions
   - package-ecosystem: "github-actions"

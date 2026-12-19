@@ -470,11 +470,12 @@ fn merge_section_value(config: &Config, section: &str, patch_val: &Value) -> Res
                     ));
                 }
                 // web.token 传入空串时归一化为 null（清空 token），便于开关无鉴权或重新设置
-                if section == "web" && k == "token" {
-                    if v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) {
-                        effective.insert(k.clone(), Value::Null);
-                        continue;
-                    }
+                if section == "web"
+                    && k == "token"
+                    && v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false)
+                {
+                    effective.insert(k.clone(), Value::Null);
+                    continue;
                 }
                 effective.insert(k.clone(), v.clone());
             }

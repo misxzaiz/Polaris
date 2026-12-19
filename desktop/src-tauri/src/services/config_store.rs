@@ -23,7 +23,9 @@ use std::os::fd::AsRawFd;
 /// （`health_status_async` 是无 self 的关联函数，全局缓存让四个入口统一受益）。
 const CLAUDE_DETECT_TTL: Duration = Duration::from_secs(300);
 
-static CLAUDE_DETECT_CACHE: OnceLock<Mutex<Option<(Instant, Option<String>)>>> = OnceLock::new();
+type ClaudeDetectCache = OnceLock<Mutex<Option<(Instant, Option<String>)>>>;
+
+static CLAUDE_DETECT_CACHE: ClaudeDetectCache = OnceLock::new();
 
 fn claude_detect_cache() -> &'static Mutex<Option<(Instant, Option<String>)>> {
     CLAUDE_DETECT_CACHE.get_or_init(|| Mutex::new(None))

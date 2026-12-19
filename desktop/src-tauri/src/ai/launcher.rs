@@ -62,7 +62,8 @@ fn load_session_mcp_whitelist(config_dir: &Path) -> Option<Vec<String>> {
     use std::sync::{Mutex, OnceLock};
     use std::time::SystemTime;
 
-    static CACHE: OnceLock<Mutex<Option<(SystemTime, Option<Vec<String>>)>>> = OnceLock::new();
+    type McpWhitelistCache = OnceLock<Mutex<Option<(SystemTime, Option<Vec<String>>)>>>;
+    static CACHE: McpWhitelistCache = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(None));
 
     let config_path = config_dir.join("config.json");

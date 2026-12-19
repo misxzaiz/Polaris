@@ -166,11 +166,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 与 release-web.yml 一致：web-only 构建无需 webkit2gtk
+      # rust-gate 含全量 clippy --lib（默认 feature 含 tauri-app），需装 webkit2gtk/gtk3 系统开发库
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev pkg-config
+          sudo apt-get install -y libssl-dev pkg-config libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -236,6 +236,8 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         with:
           projectPath: desktop
+          # CI 构建检查不签 updater 产物（避免缺 TAURI_SIGNING_PRIVATE_KEY 失败；正式签发走 release.yml）
+          args: --config '{"bundle":{"createUpdaterArtifacts":false}}'
           # No tagName/releaseName means only build, no release
           uploadWorkflowArtifacts: true
         env:

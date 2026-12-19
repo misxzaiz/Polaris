@@ -37,7 +37,7 @@ test('real-engine：max_tokens 兜底 8192（不再裸奔上游默认值）', ()
 
 test('real-engine：length 截断时半截 tool_calls 以 partialToolCalls 上报', () => {
   assert.match(engineSrc, /partialToolCalls/);
-  assert.match(engineSrc, /finishReason && finishReason !== 'tool_calls' \? toolAcc\.size : 0/, 'length 路径必须携带半截工具调用数');
+  assert.match(engineSrc, /finishReason && !toolStop \? toolAcc\.size : 0/, 'length 路径必须携带半截工具调用数');
 });
 
 test('real-engine：400 限值自愈（输出回填重试 / 输入回填不重试）', () => {

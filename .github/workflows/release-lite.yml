@@ -40,7 +40,7 @@ jobs:
           [ -n "$VERSION" ] || VERSION="$(node -p "require('./package.json').version")"
           ARCHIVE="polaris-lite-${VERSION}-portable.tar.gz"
           tar czf "../${ARCHIVE}" \
-            dist/ server/ plugins/ public/ package.json package-lock.json README.md
+            dist/ server/ plugins/ public/ scripts/ package.json package-lock.json README.md
           echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
 
       - name: Upload Release asset

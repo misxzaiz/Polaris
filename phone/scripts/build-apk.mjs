@@ -98,6 +98,12 @@ function findGradle() {
     found.sort((a, b) => b.ver.localeCompare(a.ver, 'en', { numeric: true }));
     if (found.length) return found[0].p;
   }
+  // 回退查 PATH 中的 gradle（CI 上 gradle/actions/setup-gradle 会注入 PATH）
+  const probe = spawnSync(IS_WIN ? 'where' : 'which', [IS_WIN ? 'gradle.bat' : 'gradle'], { encoding: 'utf8' });
+  if (probe.status === 0) {
+    const hit = String(probe.stdout ?? '').split(/\r?\n/).map((s) => s.trim()).find((p) => p && existsSync(p));
+    if (hit) return hit;
+  }
   return null;
 }
 

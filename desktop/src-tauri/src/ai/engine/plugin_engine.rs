@@ -963,7 +963,7 @@ impl PluginEngineRunner {
                             // 表达式仅在事件启用时求值，生产默认 debug 关，洪水期
                             // 每条被抑制的行省一次 300 字符 String 分配
                             tracing::debug!(
-                                "[PluginEngine:{}] 无法解析 stdout 行(10s 窗口内已抑制 {} 条): {}",
+                                "[PluginEngine:{}] 无法解析 stdout 行(10s 窗口内已抑制 {} 条): {preview}",
                                 engine_id,
                                 suppressed_so_far,
                                 preview = tracing::field::display(

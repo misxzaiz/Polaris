@@ -12,7 +12,7 @@
  * skill 用 wprd 免费通道、插件卡走服务端代理 /api/locate/tiles?x&y&z&layer）。
  */
 
-// ── 1. 坐标换算：精确 WGS84 ↔ GCJ02 ─────────────────────────
+// ── 1. 坐标换算：精确 WGS84 <-> GCJ02 ─────────────────────────
 const A = 6378245, EE = 0.00669342162296594323;
 function tLat(x, y) {
   let r = -100 + 2 * x + 3 * y + .2 * y * y + .1 * x * y + .2 * Math.sqrt(Math.abs(x));

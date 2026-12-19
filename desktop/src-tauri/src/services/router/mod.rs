@@ -1076,7 +1076,7 @@ fn should_audit_dispatch_ok(capability: &str, detail: Option<&str>) -> bool {
     if capability != "cap.kv" {
         return true;
     }
-    !matches!(detail.as_deref(), Some(d) if d.starts_with("action=get") || d.starts_with("action=list"))
+    !matches!(detail, Some(d) if d.starts_with("action=get") || d.starts_with("action=list"))
 }
 
 /// 审计 append 失败告警（X4：原三处 `let _ =` 静默吞错，磁盘满/IO 故障时

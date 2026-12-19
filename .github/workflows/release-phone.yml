@@ -44,7 +44,10 @@ jobs:
 
       - name: Install dependencies & build APK
         working-directory: phone
+        shell: bash
         run: |
+          export GRADLE_BIN="$(which gradle)"
+          echo "GRADLE_BIN=$GRADLE_BIN"
           npm ci
           npm run typecheck
           npm test

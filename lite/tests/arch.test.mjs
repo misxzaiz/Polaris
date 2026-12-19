@@ -43,9 +43,10 @@ function collect(relDir) {
 /** 提取文件里所有静态/动态 import 的模块说明符 */
 function specifiers(code) {
   const out = [];
-  for (const m of code.matchAll(/(?:^|\s)(?:import|export)[\s\S]*?from\s*['"]([^'"]+)['"]/g)) out.push(m[1]);
+  // 锚定行首 import/export 语句，避免跨行匹配 JSX/表达式中的 `.from` 属性名
+  for (const m of code.matchAll(/^[ \t]*(?:import|export)\s+(?:type\s+)?(?:[^;'"\n]*?|\{[^}]*\})\s+from\s*['"]([^'"]+)['"]/gm)) out.push(m[1]);
   for (const m of code.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) out.push(m[1]);
-  for (const m of code.matchAll(/^\s*import\s*['"]([^'"]+)['"]/gm)) out.push(m[1]);
+  for (const m of code.matchAll(/^[ \t]*import\s*['"]([^'"]+)['"]/gm)) out.push(m[1]);
   return out;
 }
 

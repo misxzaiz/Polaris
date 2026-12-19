@@ -15,7 +15,12 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFile(resolve(root, rel), 'utf8');
-const slice = (src, start, end) => src.slice(src.indexOf(start), src.indexOf(end));
+const slice = (src, start, end) => {
+  const from = src.indexOf(start);
+  if (from < 0) return '';
+  const to = src.indexOf(end, from + start.length);
+  return to < 0 ? '' : src.slice(from, to);
+};
 
 test('chat-lite: 已建卡分支回填 tool.card 第二帧（不吞完整参数）', async () => {
   // 工具块事件处理已上移 liveTurn.ts（发起端与重开恢复共用同一实现）
@@ -42,7 +47,7 @@ test('codebuddy-engine: tool_call_start 单独透传 argsJson', async () => {
 test('codebuddy-engine: runTurn 逐帧实时上报工具事件（工具卡不得堆到正文末尾）', async () => {
   const src = await read('plugins/codebuddy-engine/server.mjs');
   // 契约：runTurn 签名必须接受 onToolCall / onToolResult
-  const sig = slice(src, 'async runTurn({ model, messages, signal', '})\n');
+  const sig = slice(src, 'async runTurn({ model, messages, signal', '}) {');
   assert.ok(sig.length > 0, '定位 runTurn 签名');
   assert.match(sig, /onToolCall/, 'runTurn 必须接受 onToolCall 回调');
   assert.match(sig, /onToolResult/, 'runTurn 必须接受 onToolResult 回调');

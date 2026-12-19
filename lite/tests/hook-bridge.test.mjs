@@ -23,11 +23,15 @@ function tempEnv(t, hooksSettings) {
   writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify(hooksSettings));
   t.after(() => { try { rmSync(root, { recursive: true, force: true }); } catch { /* 忽略 */ } });
 
-  // 让 workspaceDir()/homedir() 都落到临时区：hook-bridge 用 os.homedir()，
-  // 这里通过 process.env.USERPROFILE 覆盖（Windows 下 homedir 读它）。
+  // 让 workspaceDir()/homedir() 都落到临时区：Windows 读 USERPROFILE，Linux/macOS 读 HOME
   const oldUserProfile = process.env.USERPROFILE;
+  const oldHome = process.env.HOME;
   process.env.USERPROFILE = home;
-  t.after(() => { process.env.USERPROFILE = oldUserProfile; });
+  process.env.HOME = home;
+  t.after(() => {
+    process.env.USERPROFILE = oldUserProfile;
+    process.env.HOME = oldHome;
+  });
 
   const mw = createServerPart({ getSession: () => ({ user: { name: 'tester' } }), dataDir });
   const call = async (path, body) => {
