@@ -1,0 +1,74 @@
+name: Release Notes Smoke
+
+# 发布说明脚本（scripts/release-notes.sh）只在 tag 推送时才被四条 Release 工作流真正执行，
+# 而那时已经是在漫长构建之后。这里在脚本或发布工作流变更时，提前在三种 runner 上轻量验证：
+# ubuntu（GNU 工具）、windows（Git Bash）、macos（BSD 工具 + bash 3.2）。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/release-notes.sh'
+      - '.github/workflows/release*.yml'
+      - '.github/workflows/notes-smoke.yml'
+      - '.gitattributes'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/release-notes.sh'
+      - '.github/workflows/release*.yml'
+      - '.github/workflows/notes-smoke.yml'
+      - '.gitattributes'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Release Notes Script
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # 与 Release 工作流一致：需要完整历史才能定位上一版 tag 与 subtree 并入前的提交
+          fetch-depth: 0
+
+      # 断言只看结构（标题、折叠块、体积上限），不绑定具体提交内容，避免以后打新 tag 后失效。
+      - name: Generate notes for each product
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/release-notes.sh desktop v11.3.0 > notes-desktop.md
+          bash scripts/release-notes.sh lite lite-v0.4.7 > notes-lite.md
+          bash scripts/release-notes.sh phone phone-v5.3.0 > notes-phone.md
+          # 非 tag 触发（workflow_dispatch）：版本号回退到各端 package.json
+          bash scripts/release-notes.sh desktop > notes-dispatch.md
+
+          grep -q '## Polaris Desktop v11.3.0' notes-desktop.md
+          grep -q '## Polaris Lite v0.4.7' notes-lite.md
+          grep -q '## Polaris Phone v5.3.0' notes-phone.md
+          grep -q '## Polaris Desktop v' notes-dispatch.md
+
+          # 正文必须保持精简（v11.3.0 曾因罗列全量提交膨胀到 42KB）
+          for f in notes-desktop.md notes-lite.md notes-phone.md notes-dispatch.md; do
+            grep -q '<details>' "$f"
+            grep -q '</details>' "$f"
+            size="$(wc -c < "$f")"
+            echo "$f: ${size} bytes"
+            [ "$size" -lt 8000 ]
+          done
+
+      - name: Upload generated notes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes-${{ matrix.os }}
+          path: notes-*.md
+          retention-days: 7
