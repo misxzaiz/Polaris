@@ -20,7 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const desktopRoot = path.resolve(__dirname, "..", "desktop");
+const desktopRoot = path.resolve(__dirname, "..");
 const mobileDist = path.join(__dirname, "dist");
 
 console.log(`[build-dist] 桌面端目录: ${desktopRoot}`);

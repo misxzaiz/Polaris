@@ -26,7 +26,7 @@ case "$PRODUCT" in
     TAG_PREFIX="v"
     # 严格 semver：排除 v0.4.5-plite.1 / archive/* / backup/* 这类同仓异系 tag
     TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
-    PATHS="desktop/ polaris-mobile/"
+    PATHS="desktop/"
     MAX_ITEMS=20
     VERSION_FILE="desktop/package.json"
     SUBTREE_ROOT=""

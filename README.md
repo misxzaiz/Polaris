@@ -10,7 +10,7 @@ Polaris 针对不同使用场景提供三种独立构建、各自自治的形态
 
 | 形态 | 目录 | 当前版本 | 核心定位与适用场景 | 技术栈 | 文档 |
 |---|---|---|---|---|---|
-| **Polaris Desktop** | [`desktop/`](desktop/) | `v11.3.0` | **全功能桌面工作台**：多引擎 CLI（Claude Code / Simple AI / OpenCode 等）、多会话网格、CodeMirror 6 编辑器、Git、终端、内置浏览器、MCP 工具链，并自带 `0.0.0.0` + Token 远程 Web 访问与无 GUI 独立 Web 服务 | Tauri 2 + Rust + React 19 + TypeScript + pnpm | [桌面端文档](desktop/README.md) · [Web 部署指南](docs/deployment/README.md) |
+| **Polaris Desktop** | [`desktop/`](desktop/) | `v11.3.0` | **全功能桌面工作台**：多引擎 CLI（Claude Code / Simple AI / OpenCode 等）、多会话网格、CodeMirror 6 编辑器、Git、终端、内置浏览器、MCP 工具链，并自带 `0.0.0.0` + Token 远程 Web 访问与无 GUI 独立 Web 服务 | Tauri 2 + Rust + React 19 + TypeScript + pnpm | [桌面端文档](desktop/README.md) · [Web 部署指南](desktop/docs/deployment/README.md) |
 | **Polaris Lite** | [`lite/`](lite/) | `v0.4.7` | **零业务微核轻量 Web 工作台**：核心零业务、一切皆插件（UI + Server 双入口），无需 Rust/桌面壳，浏览器即开即用，手机与电脑端均友好，适合轻量化自托管与快速扩展 | Node.js 22+ + React 18 + Vite + SQLite | [Lite 文档](lite/README.md) |
 | **Polaris Phone** | [`phone/`](phone/) | `v11.5.0` | **本地优先独立 Android AI 助手**：约 1 MB 纯 Java 原生壳，无需电脑与自建后端，直连 OpenAI / Anthropic 协议，内置 13 个离线工作台面板与 Phone Use 手机自动化，支持可选配对电脑伴生服务 | Pure Java Android + React 18 + Vite 5 + Node Companion | [Phone 文档](phone/README.md) |
 
@@ -20,12 +20,10 @@ Polaris 针对不同使用场景提供三种独立构建、各自自治的形态
 
 ```text
 Polaris/
-├── desktop/           # Polaris Desktop（Tauri 2 桌面客户端 + 内置远程 Web / 独立 polaris-web）
+├── desktop/           # Polaris Desktop（Tauri 2 桌面端 + 独立 Web + 伴生移动端壳与文档）
 ├── lite/              # Polaris Lite（零业务微核 + 双入口插件架构 Web 工作台）
 ├── phone/             # Polaris Phone（纯 Java 1MB Android 壳 + 本地优先 AI 助手与电脑伴生服务）
-├── polaris-mobile/    # Desktop 伴生移动端壳（复用 desktop/dist）
-├── docs/              # 公共打包部署与架构文档
-├── plugins/docs/      # 插件开发规范
+├── scripts/           # 跨端共享脚本（Release Notes 生成与密钥扫描钩子）
 └── .github/workflows/ # 三端按路径隔离的 CI 与分级 Release 工作流
 ```
 

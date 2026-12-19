@@ -26,10 +26,14 @@ export default tseslint.config(
       '**/dist/**',
       '**/build/**',
       '**/gen/**',
-      'polaris-mobile/dist/**',
+      'polaris-mobile/**',
       // 临时脚本目录（一次性诊断/调试脚本，非产品代码）
       'scripts/tmp/**',
       'examples/**',
+      'protos/**',
+      'docs/**',
+      'plans/**',
+      'plugins/**',
       // Claude 工作区（worktrees 内的第三方产物 / dist）
       '.claude/**',
       // ZCode agent 工作区（workflow 草稿/运行记录/可视化产物，非产品代码）

@@ -3,16 +3,16 @@ node_modules/
 .pnp
 .pnp.js
 desktop/package-lock.json  # desktop 使用 pnpm，忽略 npm 的 lock 文件；lite/ 与 phone/ 保留各自 package-lock.json
-polaris-mobile/node_modules/
-polaris-mobile/dist/
-polaris-mobile/src-tauri/target/
-polaris-mobile/src-tauri/Cargo.lock
-polaris-mobile/src-tauri/gen/schemas/
-polaris-mobile/src-tauri/gen/android/.gradle/
-polaris-mobile/src-tauri/gen/android/build/
-polaris-mobile/src-tauri/gen/android/app/build/
-polaris-mobile/src-tauri/gen/android/app/src/main/jniLibs/
-polaris-mobile/src-tauri/gen/android/app/src/main/assets/
+desktop/polaris-mobile/node_modules/
+desktop/polaris-mobile/dist/
+desktop/polaris-mobile/src-tauri/target/
+desktop/polaris-mobile/src-tauri/Cargo.lock
+desktop/polaris-mobile/src-tauri/gen/schemas/
+desktop/polaris-mobile/src-tauri/gen/android/.gradle/
+desktop/polaris-mobile/src-tauri/gen/android/build/
+desktop/polaris-mobile/src-tauri/gen/android/app/build/
+desktop/polaris-mobile/src-tauri/gen/android/app/src/main/jniLibs/
+desktop/polaris-mobile/src-tauri/gen/android/app/src/main/assets/
 # Build outputs
 dist/
 dist-ssr/
@@ -30,9 +30,9 @@ temp/
 
 # 运行时插件安装目录（pluginDiscovery 走 <DataRoot>/plugins，见 desktop/src-tauri/src/services/data_root.rs）。
 # 数据根落在仓库根（dev/隔离环境）时产生；插件源码唯一权威在 Polaris-plugin 仓，此处产物不入库。
-# 例外：plugins/docs/ 是插件开发规范与规划文档（准入门约），随仓入库。
-/plugins/*
-!/plugins/docs/
+# 例外：desktop/plugins/docs/ 是插件开发规范与规划文档（准入门约），随仓入库。
+/desktop/plugins/*
+!/desktop/plugins/docs/
 
 # AI 会话工件（ZCode 本地计划/状态，非工程内容）
 .zcode/
@@ -130,7 +130,7 @@ scripts/tmp/
 desktop/scripts/tmp/
 .polaris-preview-smoke.svg
 # Local NDK linker config（含机器绝对路径，不入库）
-polaris-mobile/src-tauri/.cargo/
+desktop/polaris-mobile/src-tauri/.cargo/
 # Local tool config / artifacts (contain absolute paths & tokens, never commit)
 opencode.json
 .impeccable/

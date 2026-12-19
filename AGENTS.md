@@ -20,7 +20,7 @@
 
 ## 一、命令与仓库结构（必须真实可执行）
 
-**仓库布局（2026-12-19 起为 monorepo）**：`desktop/`（桌面端：前端 `desktop/src/`，Rust `desktop/src-tauri/`）、`lite/`（Lite 轻量 Web 工作台）、`phone/`（Phone 独立手机端）、`polaris-mobile/`（Desktop 伴生移动端壳）；`docs/`、`plans/`、`plugins/docs/`、`examples/`、`protos/`、`scripts/`、`.github/` 在仓库根。各子项目有独立的 `package.json` 与构建链，命令须进入对应目录执行。**本文其余章节的路径均相对仓库根**（如 `desktop/src/stores/`）；仅写 `commands/`、`services/router/` 这类短路径时，相对的是 `desktop/src-tauri/src/`。
+**仓库布局（2026-12-19 起为 monorepo）**：`desktop/`（桌面端：前端 `desktop/src/`，Rust `desktop/src-tauri/`，伴生移动端壳 `desktop/polaris-mobile/`，以及桌面端文档与方案 `desktop/docs/`、`desktop/plans/`、`desktop/plugins/docs/`）、`lite/`（Lite 轻量 Web 工作台）、`phone/`（Phone 独立手机端）；仓库根仅保留三端子目录与共享配置（`scripts/`、`.github/`、`.vscode/`、`AGENTS.md`、`README.md`、`LICENSE`、`commitlint.config.mjs`）。各子项目有独立的 `package.json` 与构建链，命令须进入对应目录执行。**本文其余章节的路径均相对仓库根**（如 `desktop/src/stores/`）；仅写 `commands/`、`services/router/` 这类短路径时，相对的是 `desktop/src-tauri/src/`。
 
 下表为**桌面端**命令：`pnpm …` 在 `desktop/` 下执行，`cargo …` 在 `desktop/src-tauri/` 下执行。改动任何前端/后端行为后，**按需运行**对应验证，不得跳过：
 
@@ -49,7 +49,7 @@
 1. **改动前先确认现状**。定位/修改用已有符号，先**读源码与对应测试**，确认结构后再动手，不臆造接口。
 2. **唯一权威，禁止多写路径**。每个状态/数据有一明确所有者与写入路径；明确**依赖方向、事件顺序、幂等边界**；**绝不用超时掩盖同步问题**。
 3. **改动后必须验证并报告真实结果**。执行 `tsc --noEmit`（前端）或 `cargo check`（后端）；**不把已有失败写成通过**；实验/环境受限时如实说明。
-4. **spec / 方案优先**。涉及行为、状态、协议、UI 的改动，**先在 `plans/` 补简短 spec**（目标、所有者、接口、验收），再实现。（现有 `plans/` 已有 240+ 个方案文档可参考。）
+4. **spec / 方案优先**。涉及行为、状态、协议、UI 的改动，**先在 `desktop/plans/` 补简短 spec**（目标、所有者、接口、验收），再实现。（现有 `desktop/plans/` 已有 240+ 个方案文档可参考。）
 5. **修复 bug 说明原因**。用中文注释说明根因与修复依据；发现设计缺陷先对齐，不盲目加兜底分支。
 6. **涉及异步/多端/时序的方案用图**。画出所有者与事件顺序（可文字图），避免隐式时序假设。
 
@@ -70,8 +70,8 @@
   - `services/`（业务核：ai_chat_core、ask_listener、plugin_service 等）
   - `models/`（AIEvent 等跨进程协议类型）
   - `services/router/`（**RouterBus —— cap 总线**）
-- **cap 总线是统一权限/审计通道**。已装配能力（`router/` 目录，共 28 个，2026-11-02 实测对齐）：`cap.ai.chat`（流式 + form 动作）、`cap.bash`、`cap.todo`、`cap.http`、`cap.fs`、`cap.data_root`、`cap.config`、`cap.app.autolaunch`（开机自启，status/apply 幂等对账；意图走 cap.config 透传，Remote 内置 deny）、`cap.app.update`（应用自更新，status/run 触发即「下载→安装→重启」无二次确认；意图走 Config.update，已鉴权 Remote 放行，`plans/auto-update-plan.md`）、`cap.context`、`cap.history`、`cap.hook`、`cap.kv`、`cap.mcp`、`cap.voice`、`cap.registry`、`cap.help`、`cap.stream.echo`（流式骨架）、`cap.prompt_snippet`、`cap.pluginDiscovery`、`cap.pluginServiceManager`、`cap.ui.render`（含 DSL 模板 + chart 图表节点）、`cap.ui.theme`、`cap.ui.chat`、`cap.ui.input`、`cap.self.inspect`、`cap.self.mutate`、`cap.git`（feature 门控）。**新增能力须同步本清单与 `plans/two-bus-architecture.md`**。
-- **dispatch 生命周期 WS 广播默认关闭**（2026-11-01 性能治理，`plans/perf-max-benefit-plan.md`）：`dispatch.start` 与 ok 终态 `dispatch.end` 不再进 EventBroadcaster（降级 `tracing::debug`），deny/error 终态保留广播；`POLARIS_DISPATCH_TRACE=1` 一键恢复全量广播。审计链入链另有 `should_audit_dispatch_ok` 闸（kv 只读 ok 不入链）——两闸相互独立，勿混淆。
+- **cap 总线是统一权限/审计通道**。已装配能力（`router/` 目录，共 28 个，2026-11-02 实测对齐）：`cap.ai.chat`（流式 + form 动作）、`cap.bash`、`cap.todo`、`cap.http`、`cap.fs`、`cap.data_root`、`cap.config`、`cap.app.autolaunch`（开机自启，status/apply 幂等对账；意图走 cap.config 透传，Remote 内置 deny）、`cap.app.update`（应用自更新，status/run 触发即「下载→安装→重启」无二次确认；意图走 Config.update，已鉴权 Remote 放行，`desktop/plans/auto-update-plan.md`）、`cap.context`、`cap.history`、`cap.hook`、`cap.kv`、`cap.mcp`、`cap.voice`、`cap.registry`、`cap.help`、`cap.stream.echo`（流式骨架）、`cap.prompt_snippet`、`cap.pluginDiscovery`、`cap.pluginServiceManager`、`cap.ui.render`（含 DSL 模板 + chart 图表节点）、`cap.ui.theme`、`cap.ui.chat`、`cap.ui.input`、`cap.self.inspect`、`cap.self.mutate`、`cap.git`（feature 门控）。**新增能力须同步本清单与 `desktop/plans/two-bus-architecture.md`**。
+- **dispatch 生命周期 WS 广播默认关闭**（2026-11-01 性能治理，`desktop/plans/perf-max-benefit-plan.md`）：`dispatch.start` 与 ok 终态 `dispatch.end` 不再进 EventBroadcaster（降级 `tracing::debug`），deny/error 终态保留广播；`POLARIS_DISPATCH_TRACE=1` 一键恢复全量广播。审计链入链另有 `should_audit_dispatch_ok` 闸（kv 只读 ok 不入链）——两闸相互独立，勿混淆。
 - **迁移方向**：高频命令应从 `commands/` 迁上 RouterBus，每迁一个砍一个旧命令；以 `dataRootService.ts` 前端样板 + `router/` 内 capability 实现为范式。
 
 ### 3.3 数据根与隔离
@@ -104,12 +104,12 @@
 ## 五、插件与扩展边界
 
 - 插件是独立进程 / WASM 组件，通过 cap 总线与 MCP 交互；**核心可替换、一切皆插件**。
-- **功能路由原则（2026-10-30 定案）**：新增面向用户的功能**一律默认以插件实现**（独立进程 + cap 总线 / MCP，落 `Polaris-plugin` 仓），主仓核心只做缺陷修复、安全与性能治理；确需进核心的，先在 `plans/` 说明插件形态不可行的原因再立项。
+- **功能路由原则（2026-10-30 定案）**：新增面向用户的功能**一律默认以插件实现**（独立进程 + cap 总线 / MCP，落 `Polaris-plugin` 仓），主仓核心只做缺陷修复、安全与性能治理；确需进核心的，先在 `desktop/plans/` 说明插件形态不可行的原因再立项。
 - 修改 `cap.*` 契约时，**同步**：
   - 后端 capability 实现（`router/`）
   - 前端 service（如有）
   - 插件仓库（`D:\space\base\Polaris-plugin`）的对应适配（如涉及）
-- 插件图标（`contributes.views[].icon`）支持四类值：内置 lucide 名 18 值（向后兼容）、相对插件目录资源路径（`./assets/icon.svg` 等，扩展名白名单）、http(s) URL、`data:image` URL；校验单源在 Rust `plugin_service::is_supported_plugin_icon`（前端镜像 `schema.ts::isValidPluginIconValue`，spec 见 `plans/plugin-custom-icon-spec.md`）。插件 UI 有「静态 enabledByDefault + 设置开关」两层门，状态 true ≠ 面板可见。
+- 插件图标（`contributes.views[].icon`）支持四类值：内置 lucide 名 18 值（向后兼容）、相对插件目录资源路径（`./assets/icon.svg` 等，扩展名白名单）、http(s) URL、`data:image` URL；校验单源在 Rust `plugin_service::is_supported_plugin_icon`（前端镜像 `schema.ts::isValidPluginIconValue`，spec 见 `desktop/plans/plugin-custom-icon-spec.md`）。插件 UI 有「静态 enabledByDefault + 设置开关」两层门，状态 true ≠ 面板可见。
 - MCP list 接口 schema 改动后，**须重新构建独立 bin**：`cargo build --bin polaris-mcp`（`ask_mcp_server.rs` 等），否则 AI 看到旧 schema（记忆 `polaris-mcp-schema-exe-staleness`）。
 
 ---
@@ -125,7 +125,7 @@
 
 ### 改动前
 - [ ] 读目标文件与对应测试
-- [ ] 行为/协议/UI 改动 → 先补 spec 到 `plans/`（简短即可）
+- [ ] 行为/协议/UI 改动 → 先补 spec 到 `desktop/plans/`（简短即可）
 - [ ] 涉及 cap 契约 → 确认后端 + 前端 + 插件三处同步
 
 ### 改动后（本地验证）

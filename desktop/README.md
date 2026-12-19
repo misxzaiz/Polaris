@@ -65,10 +65,10 @@ pnpm run tauri:build:win  # Windows
 pnpm run package:web
 ```
 
-该命令产出自包含的 `polaris-web/` 目录（二进制 + `dist/` + 启动/停止脚本）。详见 **[打包与部署指南](../docs/deployment/README.md)**：
+该命令产出自包含的 `polaris-web/` 目录（二进制 + `dist/` + 启动/停止脚本）。详见 **[打包与部署指南](docs/deployment/README.md)**：
 
-- [Windows 指南](../docs/deployment/web-only-windows.md)
-- [Linux / 服务器指南](../docs/deployment/web-only-linux.md)
+- [Windows 指南](docs/deployment/web-only-windows.md)
+- [Linux / 服务器指南](docs/deployment/web-only-linux.md)
 
 ## 社区
 

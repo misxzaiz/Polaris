@@ -46,7 +46,7 @@ param(
 $ErrorActionPreference = "Continue"
 
 # ---- 路径推导（基于脚本自身位置，不依赖 cwd）----
-$RepoRoot   = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$RepoRoot   = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $MobileDir  = $PSScriptRoot
 $TauriDir   = Join-Path $MobileDir "src-tauri"
 $AndroidDir = Join-Path $TauriDir "gen\android"

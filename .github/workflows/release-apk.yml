@@ -120,7 +120,7 @@ jobs:
           elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
-            VERSION="$(python3 -c "import json;print(json.load(open('polaris-mobile/src-tauri/tauri.conf.json'))['version'])")"
+            VERSION="$(python3 -c "import json;print(json.load(open('desktop/polaris-mobile/src-tauri/tauri.conf.json'))['version'])")"
           fi
           VERSION="${VERSION#v}"
           python3 - "$VERSION" <<'PY'
@@ -130,7 +130,7 @@ jobs:
           if len(parts) != 3 or not all(x.isdigit() for x in parts):
               raise SystemExit(f"version 必须是 semver（如 10.4.2），当前值: {v}")
           major, minor, patch = (int(x) for x in parts)
-          p = 'polaris-mobile/src-tauri/tauri.conf.json'
+          p = 'desktop/polaris-mobile/src-tauri/tauri.conf.json'
           with open(p, encoding='utf-8') as f:
               cfg = json.load(f)
           cfg['version'] = v
@@ -154,20 +154,20 @@ jobs:
       # ---- Sync to polaris-mobile ----
       - name: Sync frontend to polaris-mobile
         run: |
-          rm -rf polaris-mobile/dist
-          cp -r desktop/dist polaris-mobile/dist
+          rm -rf desktop/polaris-mobile/dist
+          cp -r desktop/dist desktop/polaris-mobile/dist
 
       # ---- Install polaris-mobile deps ----
       - name: Install polaris-mobile dependencies
-        working-directory: polaris-mobile
+        working-directory: desktop/polaris-mobile
         run: npm install --legacy-peer-deps
 
       # ---- Build: APK ----
-      # 直接从 polaris-mobile/ 根目录用 Tauri CLI 构建,
+      # 直接从 desktop/polaris-mobile/ 目录用 Tauri CLI 构建,
       # CLI 内部处理: Rust 编译(--target 约束) -> 前端打包 -> Gradle -> APK
       # 绕开 buildSrc/BuildTask.kt 的 android-studio-script WebSocket 依赖
       - name: Build Android APK
-        working-directory: polaris-mobile
+        working-directory: desktop/polaris-mobile
         run: npx tauri android build --apk -t aarch64 -vv
 
       # ---- Rename APK ----
@@ -175,10 +175,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-artifacts
-          APK_PATH=$(find polaris-mobile/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -not -name '*signed*' -not -name '*unsigned*' | sort -V | tail -1)
+          APK_PATH=$(find desktop/polaris-mobile/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -not -name '*signed*' -not -name '*unsigned*' | sort -V | tail -1)
           if [ -z "$APK_PATH" ]; then
             echo "No APK found"
-            find polaris-mobile/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" 2>/dev/null || true
+            find desktop/polaris-mobile/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" 2>/dev/null || true
             exit 1
           fi
           echo "Found APK: $APK_PATH"
