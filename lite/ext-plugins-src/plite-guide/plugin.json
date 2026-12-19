@@ -1,0 +1,16 @@
+{
+  "id": "plite-guide",
+  "name": "使用说明",
+  "version": "0.2.1",
+  "description": "polaris-lite 规范与使用说明：面板分节浏览 + AI 技能 + MCP 检索工具（guide_sections/guide_get/guide_search）；含插件开发实战（快速上手/打包上架/调试）",
+  "contributes": {
+    "slots": [
+      {
+        "slot": "panel",
+        "component": "GuidePanel",
+        "order": 41,
+        "title": "使用说明"
+      }
+    ]
+  }
+}

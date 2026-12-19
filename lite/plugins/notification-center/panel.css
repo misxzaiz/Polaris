@@ -1,0 +1,190 @@
+/* notification-center 面板样式（2026-11-27 视觉重构）：只用主题 token；
+ * 不碰宿主命名空间/全局根。toast 浮层不用 position:fixed——portal 到宿主
+ * #plite-overlay-root（宿主已 fixed 锚定视口）。
+ *
+ * 结构：
+ * 1) 卡片基元（ncp-item / toast 共用的视觉语言：图标槽 + 左缘色条 + 级别色）
+ * 2) 面板布局（工具栏 / 过滤条 / 日期分组列表 / 页脚）
+ * 3) 偏好设置（折叠区 + 开关）
+ * 4) toast 浮层变体
+ */
+
+/* ===== 1) 卡片基元：级别配色（图标、左缘条共用） ===== */
+.ncp-item[data-level='info']    { --nc-c: var(--accent); }
+.ncp-item[data-level='success'] { --nc-c: var(--plite-ok, #15803d); }
+.ncp-item[data-level='warn']    { --nc-c: var(--plite-warning); }
+.ncp-item[data-level='error']    { --nc-c: var(--plite-danger); }
+.nc-toast[data-level='info']    { --nc-c: var(--accent); }
+.nc-toast[data-level='success'] { --nc-c: var(--plite-ok, #15803d); }
+.nc-toast[data-level='warn']    { --nc-c: var(--plite-warning); }
+.nc-toast[data-level='error']   { --nc-c: var(--plite-danger); }
+
+/* ===== 2) 面板布局 ===== */
+.nc-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; background: transparent; }
+
+.ncp-toolbar {
+  display: flex; align-items: center; gap: 8px; padding: 10px 14px; flex: 0 0 auto;
+  border-bottom: 1px solid var(--border);
+}
+.ncp-toolbar strong { font-size: var(--plite-fs-md); font-weight: 700; color: var(--text); letter-spacing: 0.02em; }
+.ncp-mark {
+  font-size: var(--plite-fs-xs); color: var(--accent-bright); background: var(--accent-soft);
+  border-radius: 999px; padding: 1px 8px; font-weight: 600;
+}
+.ncp-actions { margin-left: auto; display: flex; gap: 6px; }
+.ncp-clear {
+  height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px;
+  background: transparent; color: var(--text-dim); font-size: var(--plite-fs-xs); cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.ncp-clear:hover:not(:disabled) { color: var(--accent-bright); border-color: var(--accent); background: var(--accent-soft); }
+.ncp-clear:disabled { opacity: 0.45; cursor: default; }
+.ncp-clear.on { color: var(--accent-bright); border-color: var(--accent); background: var(--accent-soft); }
+
+/* 过滤条 */
+.ncp-filter {
+  flex: 0 0 auto; display: flex; gap: 6px; padding: 8px 14px 0;
+}
+.ncp-chip {
+  height: 24px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px;
+  background: transparent; color: var(--text-dim); font-size: var(--plite-fs-xs); cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.ncp-chip em { font-style: normal; font-weight: 600; color: inherit; opacity: 0.8; }
+.ncp-chip:hover { color: var(--text); border-color: var(--border-strong); }
+.ncp-chip.on { color: var(--accent-bright); border-color: var(--accent); background: var(--accent-soft); }
+
+/* 列表：日期分组 + 卡片化条目 */
+.ncp-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 10px 16px; }
+.ncp-group { margin-bottom: 14px; }
+.ncp-group:last-child { margin-bottom: 0; }
+.ncp-group-head {
+  position: sticky; top: 0; z-index: 1;
+  padding: 4px 6px 6px; font-size: var(--plite-fs-xs); font-weight: 600;
+  color: var(--text-faint); letter-spacing: 0.06em; text-transform: uppercase;
+  background: linear-gradient(var(--bg-elevated) 78%, transparent);
+}
+.ncp-group-body { display: flex; flex-direction: column; gap: 6px; }
+
+.ncp-item {
+  display: flex; gap: 10px; padding: 10px 12px; position: relative; align-items: flex-start;
+  width: 100%; text-align: left; cursor: pointer;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border); border-left: 3px solid var(--nc-c, var(--accent));
+  border-radius: 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+.ncp-item:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 2px 10px rgba(var(--border-rgb), 0.1);
+}
+/* 未读：整卡强调（左缘加亮 + 标题加重），替代旧版 7px 小圆点 */
+.ncp-item.unread { border-left-width: 3px; }
+.ncp-item.unread .ncp-ico { background: var(--nc-c, var(--accent)); color: var(--on-accent); }
+.ncp-item:not(.unread) { opacity: 0.78; }
+.ncp-item:not(.unread) .ncp-ico { opacity: 0.6; }
+.ncp-item[data-level='error'].unread {
+  background: color-mix(in srgb, var(--plite-danger) 7%, var(--bg-elevated));
+}
+.ncp-item[data-level='error'] .ncp-ico { color: var(--plite-danger); }
+
+.ncp-ico {
+  width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center;
+  justify-content: center; flex: 0 0 auto; margin-top: 1px;
+  background: color-mix(in srgb, var(--nc-c, var(--accent)) 14%, transparent);
+  color: var(--nc-c, var(--accent));
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.ncp-ico svg { width: 14px; height: 14px; }
+
+.ncp-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ncp-t { font-size: var(--plite-fs-sm); font-weight: 600; color: var(--text); line-height: 1.4; }
+.ncp-item:not(.unread) .ncp-t { font-weight: 400; color: var(--text-dim); }
+.ncp-d { font-size: var(--plite-fs-xs); color: var(--text-dim); margin-top: 2px; line-height: 1.5; overflow-wrap: anywhere; }
+
+.ncp-side { margin-left: auto; flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.ncp-time { font-size: var(--plite-fs-xs); color: var(--text-faint); white-space: nowrap; }
+.ncp-jump { font-size: var(--plite-fs-xs); color: var(--accent-bright); opacity: 0; transition: opacity 0.15s ease; white-space: nowrap; }
+.ncp-item:hover .ncp-jump { opacity: 1; }
+
+.ncp-empty {
+  padding: 44px 20px; display: flex; flex-direction: column; align-items: center; gap: 10px;
+  text-align: center; color: var(--text-faint); font-size: var(--plite-fs-sm); line-height: 1.6;
+}
+.ncp-empty-ico { width: 40px; height: 40px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent); }
+.ncp-empty-ico svg { width: 20px; height: 20px; }
+
+.ncp-foot { flex: 0 0 auto; padding: 8px 14px; border-top: 1px solid var(--border); font-size: var(--plite-fs-xs); color: var(--text-faint); }
+
+/* ===== 3) 偏好设置（折叠区，默认收起） ===== */
+.ncp-prefs {
+  flex: 0 0 auto; padding: 10px 14px 12px; border-bottom: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 10px; background: var(--bg-hover);
+}
+.ncp-pref-row { display: flex; align-items: center; gap: 10px; }
+.ncp-pref-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ncp-pref-t { font-size: var(--plite-fs-sm); color: var(--text); font-weight: 600; }
+.ncp-pref-d { font-size: var(--plite-fs-xs); color: var(--text-faint); line-height: 1.45; }
+.ncp-switch {
+  flex: 0 0 auto; width: 38px; height: 22px; padding: 0; border: none; border-radius: 999px;
+  background: var(--border-strong); cursor: pointer; position: relative; transition: background 0.18s ease;
+}
+.ncp-switch.on { background: var(--accent); }
+.ncp-switch-knob {
+  position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: transform 0.18s ease;
+}
+.ncp-switch.on .ncp-switch-knob { transform: translateX(16px); }
+
+/* ===== 4) toast 浮层（与面板卡片同一视觉家族；portal 到 #plite-overlay-root） ===== */
+.nc-region {
+  position: absolute; top: 52px; right: 14px; z-index: 70;
+  display: flex; flex-direction: column; gap: 8px; width: 320px; max-width: calc(100vw - 28px);
+  pointer-events: none; align-items: flex-end;
+}
+.nc-toast {
+  pointer-events: auto; position: relative; overflow: hidden;
+  display: flex; gap: 10px; align-items: flex-start; width: 100%;
+  background: var(--bg-elevated); border: 1px solid var(--border); border-left: 3px solid var(--nc-c, var(--accent));
+  border-radius: 10px; padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(var(--border-rgb), 0.14), 0 2px 6px rgba(var(--border-rgb), 0.06);
+  animation: nc-toast-in 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+}
+.nc-toast.leaving { animation: nc-toast-out 0.2s ease-in both; pointer-events: none; }
+/* 2026-12-06：退场中的 toast 不再拦截点击——leaving 只是视觉退场动画，
+   此前 pe:auto 的透明卡片在动画中断/定时器挂起（WebView 后台）时会永久残留挡住
+   面板右上按钮。退场即禁点，与动画是否跑完解耦。 */
+.nc-toast.leaving :is(.ncp-ico, .ncp-t, .ncp-d, .nc-close, .nc-life) { pointer-events: none; }
+@keyframes nc-toast-in { from { opacity: 0; transform: translateY(-8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes nc-toast-out { to { opacity: 0; transform: translateY(-6px) scale(0.98); } }
+.nc-toast .ncp-ico { margin-top: 0; }
+.nc-toast .ncp-t { font-size: var(--plite-fs-md); font-weight: 600; color: var(--text); }
+.nc-toast .ncp-d { font-size: var(--plite-fs-sm); }
+.nc-toast .nc-close {
+  flex: 0 0 auto; color: var(--text-faint); padding: 2px; border-radius: 6px; margin: -2px -4px 0 0;
+  background: transparent; border: none; cursor: pointer; line-height: 0;
+}
+.nc-toast .nc-close:hover { color: var(--text); background: var(--bg-hover); }
+.nc-toast .nc-close svg { width: 12px; height: 12px; }
+.nc-life { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--nc-c); opacity: 0.12; animation: nc-life linear both; }
+@keyframes nc-life { from { width: 100%; } to { width: 0; } }
+.nc-more {
+  pointer-events: auto; border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px;
+  background: var(--bg-elevated); color: var(--text-dim); font-size: var(--plite-fs-xs); cursor: pointer;
+  box-shadow: 0 2px 6px rgba(var(--border-rgb), 0.08);
+}
+.nc-more:hover { color: var(--text); border-color: var(--border-strong); }
+/* 可跳转 toast（带会话）：主体点击切会话，hover 提亮边框 */
+.nc-toast.jumpable { cursor: pointer; }
+.nc-toast.jumpable:hover { border-color: var(--border-strong); }
+.nc-toast.jumpable:hover .ncp-t { text-decoration: underline; text-underline-offset: 3px; }
+/* 2026-12-02 遮挡治理：窄屏不再横贯全宽（此前 left:10 right:10 全宽盖住面板
+ * 顶栏/tab 条 5 秒，toast 存续期间点击全被吞）。收窄为右上角非全宽浮条，
+ * 最多 ~78vw，左侧留出可交互通道。 */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .nc-region { left: auto; right: 10px; width: min(320px, 78vw); top: 50px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nc-toast, .nc-toast.leaving, .nc-life { animation: none; }
+}

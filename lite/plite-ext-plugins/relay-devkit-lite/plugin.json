@@ -1,0 +1,20 @@
+{
+  "id": "relay-devkit-lite",
+  "name": "DevKit",
+  "version": "1.5.1",
+  "description": "开发者工具箱：API 请求客户端、JSON 工具、SQL 模板填充、时间戳转换。API 请求经宿主 http-gateway（/api/http-gw/request）转发，免 CORS / 混合内容限制、携带禁发头；JSON 工具记住展开/折叠状态。依赖内置插件 http-gateway。",
+  "capabilities": [],
+  "provides": [],
+  "events": [],
+  "requires": [],
+  "contributes": {
+    "slots": [
+      {
+        "slot": "panel",
+        "component": "RelayDevkitPanel",
+        "order": 30,
+        "title": "DevKit"
+      }
+    ]
+  }
+}

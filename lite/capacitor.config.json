@@ -1,0 +1,18 @@
+{
+  "appId": "com.polarislite.app",
+  "appName": "Polaris Lite",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": true
+  },
+  "plugins": {
+    "SystemBars": {
+      "initialViewportFitValueHint": "cover",
+      "insetsHandling": "disable"
+    }
+  },
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": ["localhost", "127.0.0.1", "*"]
+  }
+}

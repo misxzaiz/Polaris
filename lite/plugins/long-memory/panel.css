@@ -1,0 +1,541 @@
+/**
+ * long-memory 插件面板样式。只消费宿主令牌（plite-tokens.css），与
+ * system-prompt / theme-switcher 同款纪律：不写死颜色，浅/深主题自适应。
+ */
+.lm-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 10px;
+  padding: 14px;
+  overflow: hidden;
+}
+
+/* ---- 头部：开关 + 状态 ---- */
+.lm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.lm-switch {
+  width: 40px;
+  height: 22px;
+  border-radius: 11px;
+  border: 1px solid var(--plite-border, #ccc);
+  background: var(--plite-bg-muted, #eee);
+  position: relative;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.15s;
+  flex-shrink: 0;
+}
+
+.lm-switch.on {
+  background: var(--plite-accent-bg, #eef);
+  border-color: var(--plite-accent, #66f);
+}
+
+.lm-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--plite-fg, #fff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: left 0.15s;
+}
+
+.lm-switch.on .lm-switch-knob {
+  left: 20px;
+}
+
+.lm-head-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.lm-head-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--plite-fg, inherit);
+}
+
+.lm-head-sub {
+  font-size: 12px;
+  color: var(--plite-fg-muted, #888);
+}
+
+/* ---- 通用按钮 ---- */
+.lm-btn {
+  padding: 5px 12px;
+  border: 1px solid var(--plite-border, #ccc);
+  border-radius: 8px;
+  background: var(--plite-bg, transparent);
+  color: var(--plite-fg, inherit);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.lm-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lm-btn-ghost {
+  background: transparent;
+}
+
+.lm-btn-danger {
+  border-color: var(--plite-danger, #c33);
+  color: var(--plite-danger, #c33);
+}
+
+/* ---- 添加行 ---- */
+.lm-add {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.lm-add-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--plite-border, #ccc);
+  border-radius: 8px;
+  background: var(--plite-bg, transparent);
+  color: var(--plite-fg, inherit);
+  font-size: 13px;
+}
+
+/* ---- 工具行：筛选/搜索/计数/导出/清空 ---- */
+.lm-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.lm-select {
+  padding: 5px 8px;
+  border: 1px solid var(--plite-border, #ccc);
+  border-radius: 8px;
+  background: var(--plite-bg, transparent);
+  color: var(--plite-fg, inherit);
+  font-size: 12px;
+}
+
+.lm-search {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--plite-border, #ccc);
+  border-radius: 8px;
+  background: var(--plite-bg, transparent);
+  color: var(--plite-fg, inherit);
+  font-size: 12px;
+}
+
+.lm-count {
+  font-size: 12px;
+  color: var(--plite-fg-muted, #888);
+  white-space: nowrap;
+}
+
+.lm-toolbar-acts {
+  display: flex;
+  gap: 6px;
+}
+
+/* ---- 清空确认条 ---- */
+.lm-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--plite-danger, #c33);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--plite-fg, inherit);
+  background: var(--plite-bg-muted, transparent);
+  flex-shrink: 0;
+}
+
+.lm-confirm > span {
+  flex: 1;
+}
+
+/* ---- 条目列表 ---- */
+.lm-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--plite-border, #ccc);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lm-empty {
+  padding: 24px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--plite-fg-muted, #888);
+}
+
+/* 条目外框：行 + 可选展开区。点击行切换展开（桌面/移动通用）。 */
+.lm-item-wrap {
+  border-bottom: 1px solid var(--plite-border-muted, rgba(128, 128, 128, 0.15));
+}
+
+.lm-item-wrap:last-child {
+  border-bottom: none;
+}
+
+.lm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  min-height: 36px;
+}
+
+.lm-item:active {
+  background: var(--plite-accent-bg, rgba(128, 128, 128, 0.08));
+}
+
+/* 编辑态下取消点击切换语义（输入框不应触发展开/收起） */
+.lm-item:focus-visible {
+  outline: 1px solid var(--plite-accent, #66f);
+  outline-offset: -1px;
+}
+
+.lm-item-caret {
+  flex-shrink: 0;
+  color: var(--plite-fg-muted, #888);
+  width: 14px; height: 14px;
+  transition: transform 0.18s ease;
+}
+
+.lm-item-open > .lm-item .lm-item-caret {
+  transform: rotate(90deg);
+}
+
+/* ---- 展开区：完整文本 + 理由 + 时间 + 操作 ---- */
+.lm-detail {
+  padding: 0 10px 10px 10px;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.lm-detail-text {
+  color: var(--plite-fg, inherit);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.lm-detail-meta {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--plite-border, #ccc);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.lm-detail-reason {
+  color: var(--plite-fg-muted, #888);
+}
+
+.lm-detail-reason b {
+  font-weight: 600;
+  color: var(--plite-fg, inherit);
+}
+
+.lm-detail-time {
+  font-size: 11px;
+  color: var(--plite-fg-muted, #888);
+}
+
+.lm-detail-acts {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.lm-item-kind {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  border: 1px solid var(--plite-border, #ccc);
+  color: var(--plite-fg-muted, #888);
+}
+
+.lm-item-kind.config {
+  border-color: var(--plite-accent, #66f);
+  color: var(--plite-accent, #66f);
+}
+
+.lm-item-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--plite-fg, inherit);
+}
+
+.lm-item-edit {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--plite-accent, #66f);
+  border-radius: 6px;
+  background: var(--plite-bg, transparent);
+  color: var(--plite-fg, inherit);
+  font-size: 13px;
+}
+
+/* ---- 底部状态 ---- */
+.lm-foot {
+  display: flex;
+  flex-shrink: 0;
+  min-height: 16px;
+}
+
+.lm-note {
+  font-size: 12px;
+  color: var(--plite-fg-muted, #888);
+}
+
+.lm-note-err {
+  color: var(--plite-danger, #c33);
+}
+
+/* ===== 移动端媒体查询 =====
+ * 宿主同款断点。两件事：
+ * 1. 高度兜底：手机端面板抽屉是 fixed + overflow-y:auto，父级链无确定高度，
+ *    height:100% 退化为内容高 → .lm-list 弹性空间为 0、列表塌陷（2026-11-25
+ *    plite-guide 同款踩坑，git-panel/html-preview 均以 calc(100dvh - …) 兜底）。
+ *    96px ≈ 抽屉关闭栏 44 + 触控余量；与 git-panel 口径一致。
+ * 2. 密度与触控：工具行换行防溢出（86vw 抽屉内宽约 296px），触控目标放大。 */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .lm-panel {
+    height: calc(100dvh - 96px);
+  }
+
+  .lm-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .lm-search {
+    min-width: 120px;
+  }
+
+  .lm-btn {
+    min-height: 32px;
+    padding: 5px 10px;
+  }
+
+  .lm-add-input,
+  .lm-item-edit {
+    min-height: 32px;
+  }
+}
+
+/* ---- v2.1：汇编按钮组 / 置顶标记 / 新 kind 配色 ---- */
+.lm-head-acts {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.lm-item-pin {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.lm-item-kind.event {
+  border-color: var(--plite-warn, #d90);
+  color: var(--plite-warn, #d90);
+}
+
+.lm-item-kind.secret {
+  border-color: var(--plite-danger, #e33);
+  color: var(--plite-danger, #e33);
+}
+
+.lm-item-pin {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: var(--plite-accent, #66f);
+}
+
+/* ---- AI 中枢可见性卡片（总览/配置/体检/流水）：折叠卡，mobile-first ---- */
+.lm-card {
+  border: 1px solid var(--plite-border, #ddd);
+  border-radius: 10px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--plite-bg-subtle, transparent);
+}
+
+.lm-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.lm-card-meta {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--plite-fg-muted, #888);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lm-card-caret {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  transition: transform 0.15s;
+}
+
+.lm-card-caret.open {
+  transform: rotate(90deg);
+}
+
+.lm-card-body {
+  padding: 0 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lm-card-acts {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* 总览/体检正文 */
+.lm-doc {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.6;
+  background: var(--plite-bg-muted, #f6f6f6);
+  border-radius: 8px;
+  padding: 8px 10px;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.lm-doc-plain {
+  max-height: 50vh;
+}
+
+.lm-doc-edit {
+  width: 100%;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--plite-border, #ccc);
+  background: var(--plite-bg, #fff);
+  color: inherit;
+  resize: vertical;
+}
+
+/* 配置行 */
+.lm-cfg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.lm-cfg-input {
+  width: 160px;
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--plite-border, #ccc);
+  background: var(--plite-bg, #fff);
+  color: inherit;
+}
+
+/* 层徽标（条目当前所处注入层） */
+.lm-layer-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--plite-accent-bg, #eef);
+  color: var(--plite-accent, #66f);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.lm-layer-badge.off {
+  background: var(--plite-bg-muted, #eee);
+  color: var(--plite-fg-muted, #999);
+}
+
+/* 编译流水 */
+.lm-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lm-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.lm-history-time {
+  color: var(--plite-fg-muted, #999);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.lm-history-trigger {
+  flex-shrink: 0;
+  color: var(--plite-fg-muted, #888);
+}
+
+.lm-history-result.ok { color: var(--plite-success, #1a7f37); }
+.lm-history-result.err { color: var(--plite-danger, #c0392b); }

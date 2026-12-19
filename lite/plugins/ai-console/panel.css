@@ -1,0 +1,266 @@
+/**
+ * ai-console 面板样式。与 system-prompt / long-memory 同款纪律：语义令牌 +
+ * fallback，浅/深主题自适应，mobile-first（390px 宽度可用）。
+ */
+.ac-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 10px;
+  padding: 14px;
+  overflow: hidden;
+}
+
+/* ---- Tab 条 ---- */
+.ac-tabs {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ac-tab {
+  flex: 1;
+  padding: 7px 4px;
+  border-radius: 9px;
+  border: 1px solid var(--plite-border, #ddd);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ac-tab.active {
+  background: var(--plite-accent-bg, #eef);
+  border-color: var(--plite-accent, #66f);
+  font-weight: 600;
+}
+
+.ac-body {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.ac-empty,
+.ac-hint {
+  font-size: 12px;
+  color: var(--plite-fg-muted, #888);
+}
+
+.ac-note {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--plite-bg-muted, #f6f6f6);
+}
+
+/* ---- 参数卡 ---- */
+.ac-meta-card {
+  border: 1px solid var(--plite-border, #ddd);
+  border-radius: 10px;
+  padding: 10px 12px;
+  flex-shrink: 0;
+}
+
+.ac-meta-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  font-size: 12px;
+}
+
+.ac-meta-grid > span {
+  color: var(--plite-fg-muted, #888);
+}
+
+.ac-meta-grid > b {
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.ac-timenote {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--plite-fg-muted, #888);
+  border-top: 1px dashed var(--plite-border, #ddd);
+  padding-top: 6px;
+  word-break: break-all;
+}
+
+/* ---- 会话选择 / 输入行 ---- */
+.ac-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ac-row-label {
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.ac-select,
+.ac-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--plite-border, #ccc);
+  background: var(--plite-bg, #fff);
+  color: inherit;
+}
+
+.ac-btn {
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--plite-border, #ccc);
+  background: var(--plite-bg, #fff);
+  color: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ac-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ac-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* ---- 分层列表 ---- */
+.ac-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--plite-fg-muted, #888);
+  flex-shrink: 0;
+}
+
+.ac-section-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--plite-border, #ddd);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ac-layers,
+.ac-tools,
+.ac-gov-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ac-layer,
+.ac-tool {
+  border: 1px solid var(--plite-border, #e0e0e0);
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.ac-layer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ac-layer-tag {
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.ac-layer-tag.mono {
+  font-family: var(--plite-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+}
+
+.ac-layer-chars {
+  flex: 1;
+  text-align: right;
+  font-size: 11px;
+  color: var(--plite-fg-muted, #999);
+}
+
+.ac-caret {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  transition: transform 0.15s;
+}
+
+.ac-caret.open {
+  transform: rotate(90deg);
+}
+
+.ac-layer-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11.5px;
+  line-height: 1.6;
+  padding: 8px 10px;
+  border-top: 1px solid var(--plite-border, #eee);
+  background: var(--plite-bg-muted, #fafafa);
+  max-height: 40vh;
+  overflow: auto;
+}
+
+/* ---- 体检结果 / 文档块 ---- */
+.ac-doc {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11.5px;
+  line-height: 1.6;
+  background: var(--plite-bg-muted, #f6f6f6);
+  border-radius: 8px;
+  padding: 8px 10px;
+  max-height: 50vh;
+  overflow: auto;
+}
+
+/* ---- 治理巡检 ---- */
+.ac-gov-row {
+  border: 1px solid var(--plite-border, #e0e0e0);
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.ac-gov-row > span {
+  color: var(--plite-fg-muted, #888);
+  font-size: 11px;
+}

@@ -1,0 +1,260 @@
+/**
+ * app-updater 面板样式。
+ * 门禁约束：不用 position:fixed（toast 挂宿主 overlay root，锚定由宿主提供）、
+ * 不碰 :root/html/body/.slot-*，全部选择器收在 .au- 前缀命名空间内。
+ */
+.au-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+.au-panel h3 {
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: .08em;
+  color: var(--text-faint);
+}
+.au-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12px;
+}
+.au-k {
+  flex-shrink: 0;
+  min-width: 64px;
+  color: var(--text-faint);
+}
+.au-v {
+  min-width: 0;
+  word-break: break-all;
+  color: var(--text);
+}
+.au-mono {
+  font-family: Consolas, monospace;
+}
+.au-btn {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--plite-dur), color var(--plite-dur);
+  align-self: flex-start;
+}
+.au-btn:hover { background: var(--accent); color: var(--on-accent); }
+.au-btn:disabled { opacity: .5; cursor: default; }
+.au-btn-check { align-self: stretch; }
+.au-hint {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-faint);
+}
+.au-update-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: rgba(75, 110, 255, .08);
+  font-size: 12px;
+  color: var(--text);
+  flex-wrap: wrap;
+}
+.au-update-box span { flex: 1; min-width: 0; line-height: 1.6; }
+
+/* 更新提示 toast（挂宿主 overlay root；宽度由内容+max-width 决定） */
+.au-toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(92vw, 520px);
+  margin: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg-raised, #fff);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .18);
+  color: var(--text);
+}
+.au-toast-text { flex: 1; min-width: 0; }
+.au-toast-title { font-size: 13px; line-height: 1.5; }
+.au-toast-sub { font-size: 11px; color: var(--text-faint); margin-top: 2px; }
+.au-toast-btn {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.au-toast-ghost {
+  min-height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   以下为「版本」统一面板：链路图 + 部署半边样式（原 deploy-panel 的 dp- 样式并入）
+   门禁约束同上：不用 position:fixed、不碰宿主选择器，dp- 前缀命名空间照旧。
+   ========================================================================== */
+
+/* 版本链路图 */
+.au-chain {
+  display: flex;
+  flex-direction: column;
+  margin: 2px 0;
+}
+.au-node {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 0;
+}
+.au-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+.au-dot-ok { background: #6fbf73; box-shadow: 0 0 5px rgba(111, 191, 115, .5); }
+.au-dot-warn { background: var(--plite-warning); box-shadow: 0 0 5px var(--plite-warning-soft); }
+.au-dot-err { background: #e0866d; box-shadow: 0 0 5px rgba(224, 134, 109, .5); }
+.au-node-info { flex: 1; min-width: 0; }
+.au-node-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.au-node-name { font-size: 12px; }
+.au-node-sha { font-size: 11px; color: var(--text-faint); }
+.au-node-meta {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.au-branch { display: flex; gap: 8px; }
+.au-branch-line {
+  width: 2px;
+  border-radius: 2px;
+  background: var(--border, #2e2e2e);
+  flex-shrink: 0;
+  margin-left: 3px;
+}
+.au-branch-body { flex: 1; min-width: 0; }
+.au-gap {
+  font-size: 11px;
+  color: var(--plite-warning);
+  padding: 1px 0 6px 2px;
+}
+.au-gap-ok { color: var(--text-faint); }
+
+/* 部署半边（原 dp- 样式） */
+.dp-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.dp-btn {
+  padding: 6px 14px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong, #3a3a3a);
+  background: var(--surface-2, #232323);
+  color: var(--text, #ddd);
+  cursor: pointer;
+}
+.dp-btn:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.dp-btn-danger {
+  border-color: #b4543f;
+  color: #e0866d;
+}
+.dp-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-faint);
+}
+.dp-warn {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #7a5b1e;
+  background: rgba(180, 140, 46, .12);
+  color: var(--plite-warning);
+}
+.dp-error {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #7a3a30;
+  background: rgba(180, 70, 50, .12);
+  color: #e0866d;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.dp-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, #2e2e2e);
+}
+.dp-block-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.dp-ok { color: var(--plite-success); }
+.dp-bad { color: #e0866d; }
+.dp-dim { color: var(--text-faint); }
+.dp-log {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-1, #1a1a1a);
+  color: var(--text-faint);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 自动检查开关 */
+.au-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+  cursor: pointer;
+  user-select: none;
+}
+.au-toggle input { cursor: pointer; }

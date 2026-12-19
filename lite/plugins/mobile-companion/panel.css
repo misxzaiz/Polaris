@@ -1,0 +1,67 @@
+/* mobile-companion：手机伴侣面板样式（对齐 cap-panel/auth 的变量体系） */
+.mc-panel { display: flex; flex-direction: column; gap: 14px; }
+.mc-panel h3 { margin: 0; font-size: 14px; font-weight: 500; color: var(--text); letter-spacing: 0.06em; }
+
+.mc-hint { color: var(--text-faint); font-size: 11px; line-height: 1.7; }
+
+.mc-install-bubble {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--bg-hover);
+}
+.mc-install-bubble span { flex: 1; min-width: 140px; color: var(--text-soft); font-size: 12px; line-height: 1.6; }
+
+.mc-btn, .mc-install-bubble button, .mc-offline-banner button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--plite-dur), color var(--plite-dur);
+}
+.mc-btn:hover, .mc-install-bubble button:hover { background: var(--accent); color: var(--on-accent); }
+.mc-ghost { border-color: var(--border) !important; color: var(--text-faint) !important; }
+.mc-ghost:hover { background: var(--bg-hover) !important; color: var(--text) !important; }
+
+.mc-addr { display: flex; flex-direction: column; gap: 8px; }
+.mc-addr-label { color: var(--text-soft); font-size: 11px; letter-spacing: 0.12em; }
+.mc-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-hover);
+  color: var(--text);
+  font-size: 16px; /* ≥16px 防 iOS 聚焦放大 */
+  outline: none;
+  transition: border-color var(--plite-dur), box-shadow var(--plite-dur);
+}
+.mc-input:focus { border-color: var(--accent); box-shadow: var(--plite-focus-ring); }
+.mc-err { color: var(--plite-danger); font-size: 11px; }
+
+/* 顶栏可达性提示（宿主渲染层挂载；本插件 CSS 只提供样式） */
+#mc-offline-layer { position: sticky; top: 0; left: 0; right: 0; z-index: 999; pointer-events: none; }
+.mc-offline-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--plite-danger);
+  border-radius: 8px;
+  background: rgba(214, 69, 69, 0.12);
+  color: var(--text);
+  font-size: 12px;
+  pointer-events: auto;
+}
+.mc-offline-banner span { flex: 1; line-height: 1.6; }
+.mc-offline-banner button { border-color: var(--plite-danger) !important; color: var(--plite-danger) !important; }

@@ -1,0 +1,129 @@
+/* mock-auth：私人会所式门禁，与曜石 / 香槟金壳层同源。 */
+.auth-login { display: flex; flex-direction: column; gap: 12px; }
+.auth-brand { display: flex; flex-direction: column; align-items: center; margin: 0 0 20px; }
+.auth-brand-mark { width: 42px; height: 42px; margin-bottom: 14px; color: var(--accent); }
+.auth-brand-mark svg { display: block; width: 100%; height: 100%; }
+.auth-brand-name { font-family: var(--plite-font-display); font-size: 24px; letter-spacing: 0.24em; line-height: 1; text-indent: 0.24em; }
+.auth-brand-edition { margin-top: 8px; color: var(--text-faint); font-size: 8px; letter-spacing: 0.22em; text-transform: uppercase; }
+.auth-title { color: var(--text); font-size: 16px; font-weight: 500; letter-spacing: 0.08em; text-align: center; }
+.auth-sub { margin: -4px 0 13px; color: var(--text-soft); font-size: 12px; line-height: 1.8; text-align: center; }
+.auth-field { display: flex; flex-direction: column; gap: 7px; }
+.auth-field > span { color: var(--text-soft); font-size: 11px; letter-spacing: 0.12em; }
+.auth-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 13px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-hover);
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+  transition: border-color var(--plite-dur), box-shadow var(--plite-dur), background var(--plite-dur);
+}
+.auth-input::placeholder { color: var(--text-faint); }
+.auth-input:focus { border-color: var(--accent); background: var(--bg-hover); box-shadow: var(--plite-focus-ring); }
+.auth-submit {
+  min-height: 43px;
+  margin-top: 7px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 10px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  cursor: pointer;
+  transition: background var(--plite-dur), border-color var(--plite-dur), opacity var(--plite-dur);
+}
+.auth-submit:hover:not(:disabled) { background: var(--accent-bright); border-color: var(--accent-bright); }
+.auth-submit:focus-visible { outline: none; box-shadow: var(--plite-focus-ring); }
+.auth-submit:disabled { opacity: 0.35; cursor: default; }
+.auth-error, .auth-msg {
+  padding: 8px 10px;
+  border-left: 1px solid currentColor;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.auth-error { color: var(--plite-danger); background: var(--plite-danger-soft); }
+.auth-msg { color: var(--plite-success); background: var(--plite-success-soft); }
+
+/* 面板内账号安全表单 */
+.auth-chg { display: flex; flex-direction: column; gap: 9px; }
+.auth-chg-title { margin-bottom: 3px; color: var(--text-faint); font-size: 9px; letter-spacing: 0.1em; }
+.auth-chg .auth-submit { min-height: 36px; margin-top: 3px; }
+.auth-chg .auth-submit:not(:last-child) { background: transparent; color: var(--text-dim); border-color: var(--border); }
+.auth-chg .auth-submit:not(:last-child):hover { color: var(--accent-bright); border-color: var(--accent); background: var(--accent-soft); }
+.auth-chg .auth-input { height: 38px; font-size: 12px; }
+
+/* 临时访问凭证面板 */
+.auth-temp-desc { color: var(--text-soft); font-size: 11px; line-height: 1.7; }
+.auth-temp-desc code { font-family: var(--plite-font-mono); font-size: 10.5px; color: var(--accent-bright); }
+.auth-temp-token {
+  padding: 9px 11px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: 7px;
+  background: var(--bg-hover);
+  color: var(--text);
+  font-family: var(--plite-font-mono);
+  font-size: 11px;
+  word-break: break-all;
+  line-height: 1.6;
+}
+.auth-temp-meta { color: var(--text-faint); font-size: 10.5px; }
+.auth-temp-copy { min-height: 34px; }
+/* 登录页：临时凭证模式提示与「切换登录方式」 */
+.auth-temp-hint { color: var(--text-faint); font-size: 10.5px; line-height: 1.6; }
+.auth-switch {
+  border: none;
+  background: none;
+  color: var(--text-faint);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  padding: 2px;
+}
+.auth-switch:hover { color: var(--accent-bright); }
+/* 在效凭证摘要列表 */
+.auth-temp-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.auth-temp-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-hover);
+  color: var(--text-dim);
+  font-size: 10.5px;
+}
+.auth-temp-item code { flex: 1; font-family: var(--plite-font-mono); color: var(--text-soft); }
+.auth-temp-item span { color: var(--text-faint); }
+.auth-temp-revoke {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  padding: 3px 8px;
+}
+.auth-temp-curl {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-hover);
+  color: var(--text-dim);
+  font-family: var(--plite-font-mono);
+  font-size: 10.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  line-height: 1.6;
+}
+
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .auth-input { font-size: 16px; }
+}

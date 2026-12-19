@@ -1,0 +1,48 @@
+/**
+ * session-hud 样式：只用主题 token（--bg-* / --border-* / --text-* / --accent-*）。
+ * 门禁约束：不用 position:fixed、不碰宿主类名
+ * （.slot-* / .shell-* / .polaris-lite-shell）、不用 emoji。命名空间 hud-*。
+ *
+ * 悬浮摘要卡曾在此实现（hud-region / hud-card / hud-file-*），因长标题
+ * 越界与遮挡侧边抽屉已移除；本文件现在只服务 topbar 容器贡献的按钮/标题。
+ */
+
+/* ── 移动端顶栏 chrome（topbar 容器贡献；外壳 header.shell-topbar 由宿主渲染，
+      这里只样式化自己的按钮/标题。断点外宿主已 display:none 整个顶栏）── */
+
+.hud-topbar-btn {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+
+.hud-topbar-btn svg { width: 20px; height: 20px; }
+
+.hud-topbar-btn:active,
+.hud-topbar-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  border-color: var(--border-strong);
+}
+
+.hud-topbar-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  color: var(--text);
+  font-family: var(--plite-font-display);
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}

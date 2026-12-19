@@ -1,0 +1,275 @@
+/* FloatingOrbs：侧边悬浮球（PRD v7）。
+ * 合规：禁 position:fixed —— 本组件挂宿主 overlay-global 容器（fixed 锚点），
+ * 球体/面板均 position:absolute 即视口坐标。 */
+
+.forb-root { position: absolute; inset: 0; pointer-events: none; z-index: 55; }
+.forb-root .forb-ball, .forb-root .forb-pop, .forb-root .forb-mask, .forb-root .forb-sheet, .forb-root .forb-dlg { pointer-events: auto; }
+
+/* ── 球体（两球同色系：宿主米白面板风，仅图标区微差） ── */
+/* 球（56）必须压在面板（55）之上：球是操作入口，不能被面板盖住 */
+.forb-ball { position: absolute; z-index: 56; width: 42px; height: 42px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--text, #33302a); font-size: 17px; line-height: 1;
+  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+  background: var(--bg-panel, #fffdf8);
+  border: 1px solid var(--border-strong, #e9e2d3);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.10);
+}
+.forb-ball.dragging { cursor: grabbing; transform: scale(1.12); }
+.forb-ball.tucked { cursor: e-resize; }
+.forb-ball.tucked.at-left { cursor: w-resize; }
+/* 两球仅以图标底色微差区分：目录=绿、功能=蓝，同底色同边框 */
+.forb-ball.forb-dir .forb-ic {
+  display: flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: linear-gradient(135deg, #34c38f, #5fd6a8); color: #fff; font-size: 13px;
+}
+.forb-ball.forb-act .forb-ic {
+  display: flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: linear-gradient(135deg, #4f7cff, #7aa2ff); color: #fff; font-size: 15px;
+}
+.forb-ic { pointer-events: none; }
+.forb-grip {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 12px; height: 16px; opacity: 0; pointer-events: none; transition: opacity 0.2s;
+}
+.forb-grip::before, .forb-grip::after {
+  content: ''; position: absolute; top: 0; width: 3px; height: 16px; border-radius: 3px; background: #fff;
+}
+.forb-grip::before { left: 2px; }
+.forb-grip::after { right: 2px; }
+.forb-ball.at-left .forb-grip, .forb-ball.at-right .forb-grip { opacity: 0; }
+.forb-ball.dragging .forb-grip { opacity: 0.95; }
+.forb-dot {
+  position: absolute; top: -2px; right: -2px; width: 12px; height: 12px; border-radius: 50%;
+  background: #ff6b6b; border: 2px solid var(--bg-panel, #fff);
+}
+
+/* ── 弹出面板 ── */
+.forb-pop {
+  position: absolute; z-index: 55;
+  width: 168px; max-width: calc(100vw - 16px);
+  background: var(--bg-panel, #fffdf8);
+  border: 1px solid var(--border-strong, #e9e2d3);
+  border-radius: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
+  overflow: hidden; animation: forb-in 0.16s ease;
+}
+/* 面板锚定球旁弹出（panelGeom 计算内联 left/top）：
+ * 球在右 → 面板在球左侧（右缘距球 6px）；球在左 → 面板在球右侧。球本身保持原位不挪动。 */
+.forb-pop.pop-right { right: auto; }
+.forb-pop.pop-left { left: auto; }
+/* 垂直位置也由 panelGeom 内联给定（面板中心≈球心，越界钳回屏内） */
+.forb-pop.forb-dir, .forb-pop.forb-act { top: auto; transform: none; }
+.forb-pop.forb-dir { height: min(540px, 74vh); display: flex; flex-direction: column; }
+.forb-pop.forb-dir .forb-list { flex: 1; max-height: none; }
+.forb-pop.forb-act { height: min(480px, 66vh); display: flex; flex-direction: column; }
+.forb-pop.forb-act .forb-act-scroll { flex: 1; max-height: none; }
+/* 手机端：目录面板约 3/4 屏宽；功能面板 250px（与 panelGeom 的 panelW 一致，防重叠计算才准）；位置全部由 panelGeom 内联给定 */
+@media (max-width: 767px) {
+  .forb-pop.pop-right:not(.forb-act) { right: auto; left: auto; width: min(78vw, 340px); }
+  .forb-pop.pop-left:not(.forb-act) { left: auto; right: auto; width: min(78vw, 340px); }
+}
+/* 面板内滚动条：细胶囊、随主题边框色，避免浏览器默认灰条突兀 */
+.forb-list, .forb-act-scroll { scrollbar-width: thin; scrollbar-color: var(--border-strong, #d8d1c0) transparent; }
+.forb-list::-webkit-scrollbar, .forb-act-scroll::-webkit-scrollbar { width: 4px; height: 4px; }
+.forb-list::-webkit-scrollbar-track, .forb-act-scroll::-webkit-scrollbar-track { background: transparent; }
+.forb-list::-webkit-scrollbar-thumb, .forb-act-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong, #d8d1c0); border-radius: 99px;
+}
+.forb-list::-webkit-scrollbar-thumb:hover, .forb-act-scroll::-webkit-scrollbar-thumb:hover { background: var(--text-sub, #b9b3a5); }/* ── 面板展开：球贴在面板边一侧（间隔 6px），球心≈面板垂直中央 ──
+ * JS 直接算出 x/y（含 tuck 关闭），不再依赖 CSS transform 让位。 */
+.forb-ball.panel-open.tucked { opacity: 1; }
+/* 面板展开时的全屏遮罩：压暗正文、聚焦面板（点击收起）；低于球/面板层级 */
+.forb-scrim {
+  position: absolute; inset: 0; z-index: 54;
+  background: rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+  animation: forb-fade 0.15s ease;
+}
+@keyframes forb-fade { from { opacity: 0; } to { opacity: 1; } }
+.forb-act { width: 250px; }
+@keyframes forb-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+.forb-pop-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 9px 11px 7px; font-size: 12px; color: var(--text-sub, #8a857a);
+  border-bottom: 1px solid var(--border, #f0e9da);
+}
+.forb-pop-head b { color: var(--text, #33302a); font-size: 13px; }
+.forb-hd-info { font-size: 10px; opacity: 0.8; }
+.forb-hd-btn {
+  margin-left: auto; border: 1px solid var(--border, #e9e2d3); background: var(--bg-panel, #fff);
+  color: var(--accent, #4f7cff); border-radius: 99px; padding: 2px 8px; font-size: 11px; cursor: pointer;
+}
+.forb-search { display: flex; gap: 6px; padding: 8px 10px 4px; }
+.forb-search input {
+  flex: 1; min-width: 0; border: 1px solid var(--border, #e9e2d3); border-radius: 9px;
+  padding: 6px 9px; font-size: 12px; background: var(--bg-panel, #fff); color: var(--text, #33302a); outline: none;
+}
+.forb-pagesize { border: 1px solid var(--border, #e9e2d3); border-radius: 9px; font-size: 11px; background: var(--bg-panel, #fff); color: var(--text, #33302a); }
+.forb-sec { font-size: 10px; color: var(--text-sub, #8a857a); padding: 7px 12px 3px; }
+.forb-list { max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
+.forb-item {
+  display: flex; align-items: center; gap: 6px;
+  padding: 8px 11px; cursor: pointer; border-bottom: 1px solid var(--border, #f2ede1);
+  background: var(--bg-panel, #fffdf8);
+}
+.forb-item:active { background: var(--bg, #f6f1e7); }
+/* 选中态与侧栏对齐：accent 低透明渐变底 + 左侧竖条，文字保持正文色（两主题都可读） */
+.forb-item.active {
+  color: var(--text, #33302a);
+  background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.1), rgba(var(--accent-rgb), 0.035));
+  box-shadow: inset 3px 0 0 var(--accent, #c7a66b);
+}
+.forb-item.active .forb-item-title { color: var(--text, #33302a); }
+.forb-item-title { font-size: 12.5px; font-weight: 600; color: var(--text, #33302a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.forb-item-count { font-size: 10px; color: var(--text-sub, #b9b3a5); flex: none; }
+.forb-run { font-size: 9px; color: #34c38f; flex: none; }
+.forb-run i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #34c38f; margin-right: 3px; animation: forb-pulse 1.2s infinite; }
+@keyframes forb-pulse { 50% { opacity: 0.4; } }
+.forb-pin-tag { font-size: 9px; color: #8a6a2f; background: transparent; border: 1px solid #d9c48a; border-radius: 4px; padding: 0 4px; flex: none; }
+.forb-kebab { flex: none; width: 30px; height: 30px; border: none; background: none; color: var(--text-sub, #b9b3a5); font-size: 15px; cursor: pointer; border-radius: 7px; }
+.forb-kebab:active { background: var(--bg, #f0e9da); color: var(--text, #33302a); }
+.forb-loadmore { display: block; width: 100%; border: none; background: none; color: var(--accent, #4f7cff); font-size: 11.5px; padding: 8px; cursor: pointer; }
+.forb-loadmore:active { background: var(--bg, #f0e9da); }
+/* 触底翻页哨兵：零高度占位，IntersectionObserver 探测（rootMargin 60px 预加载） */
+.forb-sentinel { height: 1px; }
+.forb-empty { padding: 16px; text-align: center; font-size: 12px; color: var(--text-sub, #8a857a); }
+
+/* ── 功能菜单（一行三格纯文字，2026-12-07 修订：网格铺开避免长列表下拉） ── */
+.forb-act-scroll { max-height: 46vh; overflow-y: auto; overscroll-behavior: contain; }
+.forb-act-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 6px; padding: 6px 8px;
+}
+.forb-act-cell {
+  position: relative;
+  display: flex; align-items: center; justify-content: center;
+  min-height: 44px; padding: 8px 6px; border: none; border-radius: 10px;
+  background: var(--bg, #f6f1e7); cursor: pointer;
+  font-size: 12px; line-height: 1.25; color: var(--text, #33302a);
+  text-align: center; word-break: break-all;
+}
+.forb-act-cell:active { background: var(--accent-weak, #efe7d6); }
+/* 置顶格：金边 + 左上琥珀竖条角签（v6 去 emoji：不用 📌 字符，纯色块标记） */
+.forb-act-cell.pinned {
+  border: 1px solid rgba(212, 164, 74, 0.65);
+  background: linear-gradient(180deg, rgba(232, 176, 75, 0.10), var(--bg, #f6f1e7));
+}
+.forb-act-pinflag {
+  position: absolute; top: 0; left: 0;
+  width: 3px; height: 100%;
+  background: var(--accent, #d4a44a);
+  border-radius: 10px 0 0 10px;
+}
+/* 右上角角标：0 = 红点（未用过），>0 = 灰底数字（点击数） */
+.forb-act-badge {
+  position: absolute; top: -6px; right: -4px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px; font-size: 9px; font-weight: 700;
+  border: 1.5px solid var(--bg-panel, #fffdf8);
+}
+.forb-act-badge.zero { background: var(--danger, #e05252); color: #fff; box-shadow: 0 0 6px rgba(224, 82, 82, 0.55); }
+.forb-act-badge.num { background: #3a4450; color: #c7d0da; }
+/* 标题行：标题 + 计数 + 搜索 + 管理按钮（四合一，高密度） */
+.forb-act .forb-pop-head { gap: 6px; padding-right: 8px; }
+.forb-act-q {
+  flex: 1; min-width: 0; border: 1px solid var(--border, #e9e2d3);
+  border-radius: 8px; padding: 4px 8px; font-size: 11px;
+  background: var(--bg, #f6f1e7); color: var(--text, #33302a); outline: none;
+}
+.forb-act-q:focus { border-color: var(--accent, #d4a44a); }
+.forb-mgr-btn {
+  flex: none; border: 1px solid rgba(212, 164, 74, 0.45); border-radius: 8px;
+  background: rgba(232, 176, 75, 0.12); color: #8a6a2f;
+  font-size: 11px; padding: 4px 8px; cursor: pointer; white-space: nowrap;
+}
+.forb-mgr-btn.done { color: #2e7d5b; border-color: rgba(52, 195, 143, 0.5); background: rgba(52, 195, 143, 0.12); }
+.forb-mgr-btn:active { filter: brightness(1.15); }
+/* 管理模式：同一面板内切模式（不弹第二个面板） */
+.forb-act.managing .forb-act-cell { border: 1px dashed var(--border-strong, #d8d1c0); }
+.forb-act.managing .forb-act-cell.pinned { border: 1px solid rgba(212, 164, 74, 0.65); }
+.forb-act-mtool {
+  display: flex; align-items: center; gap: 6px; flex: none;
+  padding: 6px 8px; border-bottom: 1px solid var(--border, #e9e2d3);
+  background: rgba(232, 176, 75, 0.08);
+}
+.forb-act-mhint { flex: 1; font-size: 10px; color: #8a6a2f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.forb-act-mtool button {
+  flex: none; border: 1px solid var(--border, #e9e2d3); border-radius: 8px;
+  background: var(--bg-panel, #fffdf8); color: var(--text, #33302a);
+  font-size: 10.5px; padding: 5px 8px; cursor: pointer; white-space: nowrap;
+}
+.forb-act-mtool button.warn { color: #8a6a2f; border-color: rgba(212, 164, 74, 0.5); }
+/* 置顶过多轻提示 */
+.forb-act-warn {
+  flex: none; font-size: 10px; color: #8a6a2f;
+  background: rgba(232, 176, 75, 0.10); padding: 4px 10px;
+  border-bottom: 1px solid var(--border, #e9e2d3);
+}
+/* 拼音分区字母条（细，省高度） */
+.forb-act-letter {
+  font-size: 10px; font-weight: 700; letter-spacing: 1px;
+  color: var(--text-sub, #8a857a); padding: 5px 10px 1px;
+}
+.forb-act-letter.pin { color: #8a6a2f; }
+/* 右侧字母导航（v6 新增）：贴面板右缘的迷你字母列，点按跳分区，当前分区高亮 */
+.forb-act-nav {
+  position: absolute; top: 46px; bottom: 10px; right: 2px;
+  width: 18px; z-index: 5;
+  display: flex; flex-direction: column; justify-content: center; gap: 1px;
+  pointer-events: auto;
+}
+.forb-act-nav button {
+  border: none; background: none; cursor: pointer;
+  font-size: 9px; line-height: 1.1; padding: 1px 0;
+  color: var(--text-sub, #8a857a); text-align: center;
+  border-radius: 4px; font-weight: 600;
+}
+.forb-act-nav button:active { background: var(--bg, #f6f1e7); }
+.forb-act-nav button.on { color: var(--accent, #d4a44a); font-weight: 800; }
+/* 长按置顶操作单（复用会话动作单样式，窄一些） */
+.forb-act-menu { width: 148px; padding: 6px 8px 8px; }
+.forb-act-menu-btn {
+  display: block; width: 100%; text-align: left;
+  border: none; background: none; cursor: pointer;
+  font-size: 12px; color: var(--text, #33302a);
+  padding: 8px 10px; border-radius: 7px;
+}
+.forb-act-menu-btn:active { background: var(--bg, #f6f1e7); }
+.forb-act-menu-btn.amber { color: #8a6a2f; }
+
+/* ── 会话动作单（2026-12-07 修订：不再从底部升起，跟随 ⋮/长按锚点弹出） ── */
+.forb-mask { position: absolute; inset: 0; z-index: 70; background: rgba(0, 0, 0, 0.35); }
+.forb-sheet {
+  position: absolute; z-index: 71;
+  background: var(--bg-panel, #fffdf8); border-radius: 14px;
+  border: 1px solid var(--border-strong, #e9e2d3);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+  padding: 8px 10px 10px;
+  animation: forb-in 0.16s ease;
+}
+.forb-sheet-title { font-size: 12px; font-weight: 600; padding: 2px 2px 6px; color: var(--text, #33302a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forb-sheet-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.forb-cell { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 2px; border: none; background: none; cursor: pointer; border-radius: 11px; }
+.forb-cell:active { background: var(--bg, #f6f1e7); }
+.forb-cell-ic { width: 36px; height: 36px; border-radius: 11px; background: var(--bg-hover, #eef0f4); display: flex; align-items: center; justify-content: center; font-size: 16px; color: var(--text-dim, #5d6473); }
+.forb-cell-lb { font-size: 10px; color: var(--text, #101828); }
+.forb-cell.danger .forb-cell-lb { color: var(--danger, #c0392f); }
+.forb-cell.danger .forb-cell-ic { background: var(--danger-soft, rgba(192, 57, 47, 0.09)); color: var(--danger, #c0392f); }
+.forb-sheet-cancel { width: 100%; margin-top: 6px; border: 1px solid var(--border, #e9e2d3); background: var(--bg-panel, #fff); border-radius: 10px; padding: 6px; font-size: 12px; cursor: pointer; color: var(--text-sub, #8a857a); }
+
+/* ── 重命名对话框 ── */
+.forb-dlg { position: absolute; inset: 0; z-index: 72; display: flex; align-items: center; justify-content: center; }
+.forb-dlg-bg { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.4); }
+.forb-dlg-box {
+  position: relative; background: var(--bg-panel, #fffdf8); border: 1px solid var(--border-strong, #e9e2d3);
+  border-radius: 14px; padding: 14px; width: min(320px, 86vw);
+}
+.forb-dlg-box h5 { font-size: 13px; margin: 0 0 9px; color: var(--text, #33302a); }
+.forb-dlg-box input { width: 100%; border: 1px solid var(--border, #e9e2d3); border-radius: 9px; padding: 7px 9px; font-size: 12px; margin-bottom: 11px; background: var(--bg-panel, #fff); color: var(--text, #33302a); outline: none; }
+.forb-dlg-row { display: flex; gap: 8px; justify-content: flex-end; }
+.forb-dlg-row button { border: 1px solid var(--border, #e9e2d3); background: var(--bg-panel, #fff); border-radius: 9px; padding: 6px 13px; font-size: 12px; cursor: pointer; color: var(--text, #33302a); }
+.forb-dlg-row button.pri { background: var(--accent, #4f7cff); border-color: var(--accent, #4f7cff); color: var(--on-accent, #fff); }

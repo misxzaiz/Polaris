@@ -1,0 +1,737 @@
+:root { font-size: 14px; }
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--plite-font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button, input, textarea, select { font-family: inherit; }
+button { -webkit-tap-highlight-color: transparent; }
+::selection { color: var(--text); background: rgba(var(--accent-rgb), 0.22); }
+
+/* ===== 壳：纵向 flex（顶栏 + 工作区树 + 抽屉遮罩） =====
+ * 由 grid 改为 flex 的原因：布局现在是**可嵌套的树**，Grid 模板必须一次性知道所有
+ * 轨道，嵌套 split 时要拼接字符串；flex 每层独立解析，拖动时只改一个 flex-basis。 */
+.polaris-lite-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 68% 52% at 52% -8%, rgba(var(--accent-rgb), 0.022), transparent 72%),
+    var(--bg);
+}
+
+.shell-body {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ===== 四个锚点（沿用原四槽的视觉，类名不变） ===== */
+.shell-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-translucent);
+}
+
+.shell-brand {
+  min-height: 82px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 22px;
+  border-bottom: 1px solid var(--border);
+}
+
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+.brand-mark svg { width: 100%; height: 100%; display: block; }
+.brand-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.brand-name {
+  color: var(--text);
+  font-family: var(--plite-font-display);
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: 0.16em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+.brand-edition {
+  color: var(--text-faint);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.19em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.shell-stream {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.shell-stream > .slot {
+  /* 高度确定 + 自己滚动：否则超长内容会被 .shell-stream 的 overflow:hidden 裁掉，
+     且没有任何滚动条可以到达（实测 3528px 宽的 pre 右半部分完全够不到） */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.shell-stream .slot {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.shell-stream .slot > :only-child { flex: 1; min-height: 0; }
+
+.shell-input {
+  position: relative;
+  /* 不再用 `flex-shrink: 0`：那会让输入区无视窗格高度、按内容一路撑到视口外。
+     现在是「跟随窗格、可被压缩」，压缩到不够时由内部的输入条自己收缩（见 chat-input.css）。 */
+  flex: 0 1 auto;
+  min-height: 0;
+  /* 42dvh：移动端地址栏收起/展开时 dvh 跟随可视高度，vh 不跟 */
+  max-height: 42dvh;
+  overflow: hidden;
+  padding: 0 24px 20px;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+}
+/* SlotOutlet 的包裹层：输入区内容要能一起压缩，否则 flex 链在这里断掉 */
+.shell-input > .slot {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell-panel {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  background: var(--bg-translucent);
+}
+.shell-panel > .slot { border-bottom: 1px solid var(--border); }
+.shell-panel > .slot:last-child { border-bottom: none; }
+
+/* 整栏全屏（2026-12-01，workspace-layout 触发 .fs）：面板覆盖整个视口。
+   fixed/inset 归宿主（插件 CSS 门禁禁 fixed，见 build-plugins.mjs）。
+   z-index:50 盖过 topbar(30)/抽屉(40)，低于宿主 overlay-root(60)——插件浮层仍在其上。
+   移动端本就 fixed 抽屉，.fs 覆盖 width/transform；桌面端由 flex 子项转 fixed。 */
+.shell-panel.fs {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  transform: none;
+  z-index: 50;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  border-radius: 0;
+}
+
+/* 面板工具条右侧动作区（全屏/还原 + 关闭并排）：布局排布归宿主（与 .shell-panel.fs 同文件）。
+   .shell-* 前缀受插件 CSS 门禁保护，只能定义在宿主。 */
+.shell-drawer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+/* ===== 能力面板工具条（P0-3 关闭栏 + 2026-12-01 整栏全屏）=====
+   基础样式**全屏通用**：桌面宽屏与移动端抽屉共用同一份视觉（标题 + 全屏/还原 + 关闭）。
+   修复前整套样式只写在窄屏 media 里，宽屏(mouse hover:hover)不命中任何断点，
+   工具条退回浏览器默认 button（实测 15×23 裸按钮、无背景/无圆角/无吸顶）。
+   窄屏 media 只做触屏覆盖：命中区放大到 44px。.shell-* 门禁：只能定义在宿主。 */
+.shell-drawer-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 6px 0 14px;
+  background: var(--bg-translucent);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(18px);
+}
+.shell-drawer-head-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+}
+.shell-drawer-close {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.shell-drawer-close:hover { background: var(--bg-hover); color: var(--text); }
+.shell-drawer-close:active { background: var(--accent-soft); color: var(--accent-bright); }
+.shell-drawer-close svg { width: 18px; height: 18px; }
+/* 工具条吸顶后，面板内 sticky tab 条/sheet 条让出它的高度（面板专属，侧栏无此条） */
+.shell-panel .sc-wrap { top: 44px; }
+
+/* ===== 工作区树样式已随 workspace-layout 插件走(plugins/workspace-layout/layout.css 的 .ws-* 段) ===== */
+
+/* 以下块含 body 滚动锁/窄屏 fixed 抽屉/裸 *——壳层级,插件 CSS 门禁禁止,留宿主 */
+.ws-slot-body > .slot, .ws-slot-body > .slot-tabs { flex: 1 1 auto; min-height: 0; }
+/* 窗格内容自己撑满：锚点依赖这条才能像原来的 grid 项一样拉伸 */
+.ws-pane > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
+/* 面板抽屉内的槽位条目：`.slot` 基类只有 min-height:0（无 flex/高度），
+ * 而宿主别处都有「谁包 .slot 谁撑满」的规则（shell-stream/input/sidebar 各有专属条）。
+ * 面板 tab 化后 `.slot` 的父级是 `.slot-tabpanel`（flex:1 的确定高度层）——
+ * 缺这条时 .slot 高度按内容解析，内部 absolute 面板（plite-guide）塌成 0 高，
+ * 移动端面板列表一条都看不到（2026-11-25 实测，guide-panel-check 探针）。
+ * 用 [data-slot="panel"] 命中而非 `.shell-panel > .slot`：桌面端 tab 化后 .slot
+ * 挂在 tabpanel 下，与 shell-panel 隔了一层。 */
+.slot-tabpanel > .slot[data-slot='panel'] { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.slot-tabpanel > .slot[data-slot='panel'] > * { flex: 1 1 auto; min-height: 0; }
+
+/* 拖动中：全局禁选 + 光标跟随方向（拖动会掠过 iframe / textarea，必须整体收口） */
+body[data-ws-resize] { user-select: none; }
+body[data-ws-resize='row'] { cursor: col-resize; }
+body[data-ws-resize='col'] { cursor: row-resize; }
+
+/* tab 拖拽：ghost 跟手，pointer-events 必须关掉，否则 elementFromPoint 命不中容器 */
+.ws-tab-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9999;
+  pointer-events: none;
+  padding: 6px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 12.5px;
+  box-shadow: var(--plite-shadow-1);
+}
+body.ws-dragging-tab { cursor: grabbing; }
+
+
+/* ===== 回退固定四槽（workspace-layout 插件缺席时;P2-2） ===== */
+/* 侧栏列 + 主区 + 输入区 + 面板列的简单纵向/横向堆叠:可用性优先,不做拖拽布局 */
+.ws-fallback-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-areas:
+    'sidebar stream'
+    'sidebar input'
+    'panel stream';
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.ws-fallback-grid > .slot-sidebar { grid-area: sidebar; overflow-y: auto; }
+.ws-fallback-grid > .slot-stream { grid-area: stream; }
+.ws-fallback-grid > .slot-input { grid-area: input; }
+.ws-fallback-grid > .slot-panel { grid-area: panel; overflow-y: auto; }
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .ws-fallback-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+    grid-template-areas: 'stream' 'input' 'panel' 'sidebar';
+  }
+}
+
+/* ===== 多面板 Tab：基础结构（宿主）+ chrome（随 shell-chrome 插件,见 plugins/shell-chrome/chrome.css） ===== */
+/* 核心保留 tab 骨架与面板容器；置顶/收纳/搜索/⟳/渐隐箭头等 chrome 样式随 shell-chrome 插件走 */
+.slot-tabs { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.ws-tabs { flex: 1 1 auto; }
+.slot-tabbar {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  min-height: 55px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.slot-tabbar::-webkit-scrollbar { display: none; }
+.slot-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  padding: 8px 12px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+.slot-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+.slot-tabbody { min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; }
+.slot-tabpanel,
+.ws-tabpanel { min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; position: relative; }
+/* tabs 里的视图没有窗格，关闭按钮挂在面板右上角；hover 才显现，触屏常驻 */
+.ws-tabpanel:hover > .ws-tab-close,
+.ws-tabpanel > .ws-tab-close:focus-visible { opacity: 1; }
+/* ===== auth 门禁 ===== */
+/* 登录墙外层：纵向 flex，登录页占剩余高度（2026-11-27 起顶部不再叠加启动告警条） */
+.shell-gate-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+.shell-gate-wrap > .shell-gate { flex: 1 1 auto; }
+
+.shell-gate {
+  position: relative;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: env(safe-area-inset-top, 0px) 20px env(safe-area-inset-bottom, 0px);
+  background:
+    radial-gradient(ellipse 60% 50% at 50% 20%, rgba(var(--accent-rgb), 0.04), transparent 70%),
+    var(--bg);
+}
+.shell-gate::before {
+  content: '';
+  position: absolute;
+  inset: 22px;
+  border: 1px solid rgba(var(--border-rgb), 0.08);
+  pointer-events: none;
+}
+.shell-gate .slot-auth {
+  position: relative;
+  width: min(92vw, 410px);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--bg-elevated);
+  box-shadow: var(--plite-shadow-1);
+  padding: 38px 36px 34px;
+  backdrop-filter: blur(18px);
+}
+.shell-splash {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 26px;
+  background: var(--bg);
+}
+.shell-splash .shell-brand { border: 0; min-height: 0; padding: 0; }
+.splash-dots { display: flex; gap: 7px; }
+.splash-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: splash-blink 1.4s infinite ease-in-out;
+}
+.splash-dots span:nth-child(2) { animation-delay: 0.16s; }
+.splash-dots span:nth-child(3) { animation-delay: 0.32s; }
+@keyframes splash-blink {
+  0%, 80%, 100% { opacity: 0.2; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-3px); }
+}
+.gate-retry {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  padding: 8px 18px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.gate-retry:hover { border-color: var(--accent); color: var(--accent-bright); }
+
+/* ===== 槽位容器 ===== */
+.slot {
+  min-height: 0;
+  position: relative;
+  z-index: 0;
+  isolation: isolate;
+}
+/* sidebar 槽：条目依序排列，首个条目占满剩余高度（会话目录），
+ * 后续条目（如主题切换）自然沉底；条目内部才能用 flex:1 + overflow 滚动 */
+.shell-sidebar > .slot { display: flex; flex-direction: column; min-height: 0; }
+.shell-sidebar > .slot:not(:last-child) { flex: 1; }
+.slot-empty, .slot-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  font-size: 12px;
+  height: 100%;
+}
+.slot-error { color: var(--plite-danger); }
+
+/* 插件业务样式随插件走；核心只持有 .shell-* 与 .slot-* */
+/* 布局快照损坏 / 部分视图不可用时的非阻塞提示 */
+.plite-layout-notice {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 998;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(72vw, 460px);
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: var(--bg-elevated);
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: var(--plite-shadow-1);
+  backdrop-filter: blur(16px);
+}
+.plite-layout-notice button {
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  padding: 4px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.plite-layout-notice button:hover { border-color: var(--accent); color: var(--accent-bright); }
+
+@supports (scrollbar-width: thin) {
+  .shell-panel, .shell-input { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+}
+.shell-panel::-webkit-scrollbar, .shell-input::-webkit-scrollbar { width: 5px; height: 5px; }
+.shell-panel::-webkit-scrollbar-track, .shell-input::-webkit-scrollbar-track { background: transparent; }
+.shell-panel::-webkit-scrollbar-thumb, .shell-input::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+/* ===== 移动端 ===== */
+.shell-topbar { display: none; }
+.drawer-mask { display: none; }
+
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  :root { font-size: 15px; }
+  .shell-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 60px;
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) 14px 8px;
+    background: var(--bg-translucent);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(18px);
+    z-index: 30;
+  }
+  .topbar-btn {
+    width: 40px;
+    height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid transparent;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--text-dim);
+    cursor: pointer;
+    transition: color var(--plite-dur), background var(--plite-dur), border-color var(--plite-dur);
+  }
+  .topbar-btn svg { width: 20px; height: 20px; }
+  .topbar-btn:active, .topbar-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent-bright);
+    border-color: var(--border-strong);
+  }
+  .topbar-title {
+    color: var(--text);
+    font-family: var(--plite-font-display);
+    font-size: 14px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+  }
+
+  /* 窄屏一律单列：所有 split 纵向堆叠（渲染器已把窗格设为 display:contents） */
+  .ws-split-row, .ws-split-col { flex-direction: column; }
+  .ws-splitter { display: none; }
+  .ws-close { display: none; }
+  /* 窄屏窗格的 × 隐藏（手指容易误触），但 tabs 面板里的 × 是该视图唯一的关闭入口 */
+  .ws-tabpanel > .ws-tab-close { display: inline-flex; }
+
+  /* 窄屏收纳菜单 sheet 化规则已随 shell-chrome 插件走（.sc-menu 的移动端形态见其 chrome.css） */
+
+  /* 窗格溶解成 contents 后，它的子元素直接变成祖父 split 的 flex item，
+     但 `.ws-pane > *` 的 `flex: 1 1 auto` 依然按 DOM 父子关系命中它们——
+     输入区因此被拉成「剩余空间的一半」（实测 844 高视口里占 354px），
+     内容贴在顶部、下方整片空白，看起来就是「输入框不在底部」。
+     这里按锚点语义复位：只有主区可增长，其余按内容高。 */
+  .ws-pane { flex: 0 0 auto; }
+  /* 只复位**叶子**：嵌套的 .ws-split / .ws-tabs 仍是切分容器，必须继续吃剩余高度，
+     否则整棵内层子树退化成内容高（实测 stream 直接变成 0px）。
+     主区与输入区各自单独定规则（见下），这里排除掉，免得被 `flex: 0 1 auto` 覆盖。 */
+  .ws-pane > :not(.ws-split):not(.ws-tabs):not([data-anchor='stream']):not([data-anchor='input']) { flex: 0 1 auto; }
+  /* 主区：basis 必须是 0，不能是 auto。
+     basis:auto 取的是消息内容的自然高度——消息越长 basis 越大，flex 收缩时按 basis
+     加权分配，结果几乎是全部压缩量都落在输入区（实测 390×844：0 条消息 123px，
+     4 条 65px，12 条 31px，30 条只剩 22px，输入框彻底不可用）。用户看到的就是
+     「聊得越多输入框越扁」。改成 1 1 0 后主区只吃剩余空间，超出部分自己滚动，
+     与消息条数完全无关。min-height 保留一个温和保底，防止自定义预设把主区压成 0。 */
+  .ws-pane > [data-anchor='stream'] { flex: 1 1 0; min-height: 120px; }
+  /* 输入区：不参与收缩。它是整个布局里唯一不该让出高度的部分——输入框要一直能写、
+     发送按钮要一直点得到。高度按内容取，上限仍由 .shell-input 的 max-height 封顶。 */
+  .ws-pane > [data-anchor='input'] { flex: 0 0 auto; }
+  /* tabs 组是二级切分容器，它自己的窗格同样是 contents，需要继续分配剩余高度 */
+  .ws-pane > .ws-tabs { flex: 1 1 auto; min-height: 0; }
+  /* 抽屉锚点（侧栏/面板）：contents 溶解后子元素成为祖父 split 的 flex item，
+     但抽屉本体是 position:fixed——fixed 元素的 flex-basis 对父级布局无意义，父级
+     （contents 窗格）高度仍按内容解析。必须给锚点一个确定性高度，否则内部
+     `position:absolute; inset:0` 的插件面板（如 plite-guide）解析出 0 高，
+     列表一条都看不到（2026-11-25 实测）。抽屉本体已有 top:0/bottom:0，
+     这里补 height:100dvh 让它有可解析的高度基准（fixed 定位不依赖父级链）。 */
+  .ws-pane > [data-anchor='sidebar'],
+  .ws-pane > [data-anchor='panel'] { flex: 0 0 auto; height: 100dvh; }
+  /* 单列超过视口时整列滚动，而不是把某一侧压没 */
+  .ws-root { overflow-y: auto; }
+
+  .shell-sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(82vw, 320px);
+    z-index: 40;
+    transform: translateX(-102%);
+    transition: transform var(--plite-dur-slow) var(--plite-ease);
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    box-shadow: none;
+    /* 2026-11-26 移动端修复：iOS 上抽屉内滚动到边界会带动整页橡皮筋 */
+    overscroll-behavior: contain;
+  }
+  .shell-sidebar.open { transform: translateX(0); box-shadow: 18px 0 60px rgba(0, 0, 0, 0.5); }
+  /* 整栏全屏（移动端覆盖）：.fs 在 media 后段，宽度/变换/阴影须重新声明，
+     否则被 .shell-panel 的 width:min(86vw,340px)/transform 覆盖。z-index 50
+     盖过 drawer-mask(35)，低于宿主 overlay-root(60)。 */
+  .shell-panel.fs {
+    width: 100%;
+    transform: none;
+    box-shadow: none;
+    z-index: 50;
+  }
+  .shell-panel {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: min(86vw, 340px);
+    z-index: 40;
+    transform: translateX(102%);
+    transition: transform var(--plite-dur-slow) var(--plite-ease);
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    /* 2026-11-26 移动端修复：iOS 上抽屉内滚动到边界会带动整页橡皮筋 */
+    overscroll-behavior: contain;
+  }
+  .shell-panel.open { transform: translateX(0); box-shadow: -18px 0 60px rgba(0, 0, 0, 0.5); }
+  /* 触屏覆盖：能力面板工具条命中区放大到 44px（基础样式已全屏通用，见上） */
+  .shell-drawer-close {
+    width: 44px;
+    height: 44px;
+  }
+  .shell-drawer-close svg { width: 20px; height: 20px; }
+  .drawer-mask {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: transparent;
+    z-index: 35;
+    animation: mask-in var(--plite-dur-slow) ease-out;
+  }
+  @keyframes mask-in { from { opacity: 0; } to { opacity: 1; } }
+  /* 键盘让位（P2-9）：--plite-kb-lift 由 SlotLayout 按 visualViewport 写入（iOS 键盘高度）；
+     Android resizes-content 生效时变量≈0 无副作用 */
+  .shell-input {
+    padding: 0 12px calc(12px + env(safe-area-inset-bottom, 0px));
+    /* 2026-12-01：加 transition 缓动 + 初始 0px 兜底，避免 lift 瞬变时输入框生硬跳动 */
+    transform: translateY(calc(-1 * var(--plite-kb-lift, 0px)));
+    transition: transform 0.18s var(--plite-ease);
+  }
+  .shell-gate::before { inset: 10px; }
+  .shell-gate .slot-auth { padding: 32px 24px 28px; }
+  .plite-layout-notice { left: 12px; right: 12px; bottom: 12px; max-width: none; }
+}
+
+@media (max-width: 360px) {
+  .shell-sidebar, .shell-panel { width: 88vw; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ===== 插件浮层根（cap.ui.overlay 的宿主实现，2026-11-22） =====
+ * fixed 锚定视口、脱离 .shell-panel 滚动容器：插件浮层经 api.overlay.root() 拿到本容器
+ * 做 createPortal，移动端抽屉滚动时不再随内容漂移。构建门禁禁插件 CSS 用 position:fixed，
+ * 因此锚点由宿主持有。空态 pointer-events:none 放行点击，有子元素（portal 内容）时自动接管。 */
+.slot-overlay-root {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  /* 空态放行点击；pe 是继承属性，portal 子元素若无自我声明会继承本容器的 none
+     （2026-12-06 实测回归：会话菜单 mask 未声明 pe，菜单弹得出点不动）。
+     故恢复子元素兜底 auto，但豁免 data-overlay-persist 常驻件——它们自带
+     「容器 none + 局部 auto」的自管理模式（nc-region），一刀切 auto 会把空容器
+     反噬成隐形挡板（2026-12-06 已修，勿再整段删除本规则）。 */
+}
+.slot-overlay-root > :not([data-overlay-persist]) {
+  pointer-events: auto;
+}
+
+/* ===== overlay-global 容器宿主锚点 + 窄屏抽屉让位（2026-12-06） =====
+ * 常驻挂件（桌宠等）经 containers 契约渲染于此。宿主包一层 .slot-overlay-global：
+ * ① 提供定位上下文（fixed 全视口，挂件内部 absolute 的百分比坐标以视口为基准，
+ *    与包壳前经 Shell 根链定位的效果一致）；② 承载让位规则——窄屏下抽屉（sidebar/
+ *    panel）打开时桌宠等挂件淡出并让出点击，避免 z-index 60 的浮层压住抽屉(40)的
+ *    按钮区。空态 pointer-events:none 放行点击，有子元素时由子级自行接管。
+ * toast 走 .slot-overlay-root（独立浮层根），不受本规则影响——通知必须始终可见。 */
+.slot-overlay-global {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+}
+.slot-overlay-global > * {
+  pointer-events: auto;
+}
+/* 面板抽屉工具条自身留出滚动条宽度，避免 5px 滚动条贴右缘压住右上按钮区
+   （2026-12-06：原 padding 0 6px，右侧 5px 滚动条恰好覆盖关闭按钮右缘） */
+.shell-panel .shell-drawer-head {
+  padding-right: 11px;
+}
+/* 窄屏抽屉打开时，常驻挂件（桌宠等）让位：淡出 + 禁点，关抽屉立即恢复。
+   仅作用于 overlay-global 容器（桌宠收纳球等常驻件）；overlay-root 里的按需
+   弹层（会话 ⋮ 菜单 / 附件菜单 / 工作区选择器等）2026-12-06 起不再让位——
+   此前 `> :not([data-overlay-persist])` 误杀开抽屉后弹出的菜单（z-71 本就盖过
+   抽屉 40，无需让位），且常驻通知已改空态不渲染，遮挡源只剩 overlay-global。 */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .polaris-lite-shell.drawer-open .slot-overlay-global > * {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+  }
+  /* 悬浮球自身面板展开时保持可见；只豁免 opacity，不得放开 pointer-events——
+     forb-root 是 inset:0 的全屏层，root 层 auto 会盖住面板抽屉（z60>40）吞掉全部点击
+     （2026-12-09 回归：右侧面板打开后按钮全部无响应，根因即此；球体自身本就有
+     pointer-events:auto，可见性豁免与可点性是两回事） */
+  .polaris-lite-shell.drawer-open .slot-overlay-global > .forb-self-panel {
+    opacity: 1;
+  }
+}
+
+
+
+
+/* ===== 内嵌面板全屏浮层锚点（chat-lite EmbeddedPanel，2026-11-29） =====
+ * 插件经 createPortal 把全屏面板挂进 #plite-overlay-root，fixed/inset 由宿主持有
+ * （与 .slot-overlay-root 同一合规范式：插件 CSS 禁 position:fixed）。外观（配色/
+ * 边框/内距）在 chat-lite chat.css，这里只管锚定与栈位。z-index 低于宿主 toast。 */
+.tc-embedded-panel-fs {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+}
+
+/*
+ * Android 壳（沉浸式全屏）让位归零（2026-12-02 rc3）
+ * 背景：壳内系统栏已由原生四件套隐藏，但 WebView 的 env(safe-area-inset-*) 不归零
+ *（挖孔屏 displayCutout / 旧内核固定回报状态栏高度），前端 7 处让位残留 80px 空白。
+ * 方案：index.html 引导脚本检测壳 UA（WebView 自带 "wv" 标记 / 新版壳 PliteShell 追加标记）
+ * → 给 <html> 加 .plite-shell → 此处统一把让位归零（与 Polaris 前端不写 safe-area 同路线）。
+ * 浏览器/桌面/PWA 环境无此类，规则零生效。
+ */
+html.plite-shell .shell-gate {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+html.plite-shell .shell-topbar {
+  padding-top: 8px;
+}
+html.plite-shell .shell-sidebar,
+html.plite-shell .shell-panel {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+html.plite-shell .shell-input {
+  padding-bottom: 12px;
+}
+
+/*
+ * Android 壳（沉浸式全屏）让位归零·插件部分（2026-12-02 rc3）
+ * 插件 CSS 受架构门禁约束（禁 html/宿主类名选择器），插件面板的 safe-area
+ * 让位归零统一收编到宿主本文件管理（选择器仍按各插件自身类名，无越权）。
+ */
+html.plite-shell .ma-overlay.sheet .ma-mfoot { padding-bottom: 12px; }
+html.plite-shell .ma-toast { bottom: 20px; }
+html.plite-shell .hp-card:popover-open,
+html.plite-shell .hp-panel:popover-open { padding-top: 0; padding-bottom: 0; }
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  html.plite-shell .hp-panel { height: 100dvh; min-height: 0; }
+}
+html.plite-shell .gp-head { padding-top: 10px; }
+html.plite-shell .gp-body { padding-bottom: 118px; }
+html.plite-shell .gp-tabbar { height: 54px; padding-bottom: 0; }
+html.plite-shell .gp-abar { bottom: 54px; }
+html.plite-shell .gp-confirm { bottom: 132px; }
+html.plite-shell .gp-toast { bottom: 126px; }
+html.plite-shell .ip-close { top: 12px; }
+html.plite-shell .ip-zoomtag { top: 16px; }
+html.plite-shell .ip-title { bottom: 14px; }
+html.plite-shell .chat-sheet { padding-bottom: 12px; }
+html.plite-shell .chat-stream { scroll-padding-top: 70px; }
+html.plite-shell .tc-embedded-panel-fs-title { padding-top: 10px; }
+/* 2026-12-02：cap-fs-title 随内容区全屏按钮移除而删除（死代码清理）。 */
+html.plite-shell .pet-world-bar { padding-bottom: 12px; }

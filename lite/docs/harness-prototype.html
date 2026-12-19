@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>harness 改造交互原型</title>
+<style>
+:root{
+  --bg:#f7f8fa; --card:#ffffff; --fg:#1f2329; --muted:#646a73;
+  --border:#dfe2e6; --secondary:#eef0f3; --secondary-fg:#1f2329;
+  --info:#3370ff; --info-bg:#e8f0ff; --warn:#d46200; --warn-bg:#fff2e6;
+  --radius:12px; --sm-radius:8px;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#17181a; --card:#1f2023; --fg:#e6e8eb; --muted:#9aa0a6;
+    --border:#3a3d42; --secondary:#2a2c30; --secondary-fg:#e6e8eb;
+    --info:#6b9bff; --info-bg:#1d2a44; --warn:#e68633; --warn-bg:#3a2a1c;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;padding:24px 16px;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  font-size:14px;line-height:1.65;-webkit-font-smoothing:antialiased}
+.wrap{max-width:680px;margin:0 auto}
+h1{font-size:17px;font-weight:500;margin:0 0 4px}
+.sub{font-size:12px;color:var(--muted);margin:0 0 20px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+.label{font-size:12px;color:var(--muted);margin-right:2px}
+button{padding:7px 13px;border:0.5px solid var(--border);border-radius:var(--sm-radius);
+  background:var(--secondary);color:var(--secondary-fg);cursor:pointer;font-size:13px;font-family:inherit;
+  transition:background .15s,border-color .15s}
+button:active{transform:translateY(1px)}
+button.on{border-color:var(--info);color:var(--info);background:var(--info-bg)}
+.card{background:var(--card);border:0.5px solid var(--border);border-radius:var(--radius);padding:18px 20px;margin-bottom:14px}
+.title{font-weight:500;font-size:15px;margin-bottom:10px}
+.before{font-size:12px;color:var(--muted);margin-bottom:6px}
+.after{margin-bottom:12px}
+.chk{padding-left:18px;position:relative;margin:5px 0;font-size:13px}
+.chk:before{content:"";position:absolute;left:2px;top:9px;width:6px;height:6px;border-radius:50%;background:var(--warn)}
+.note{font-size:12px;color:var(--muted);margin-top:12px}
+.perm{font-size:12px;color:var(--muted);border-top:0.5px solid var(--border);padding-top:12px}
+.hint{font-size:12px;color:var(--muted);text-align:center;margin-top:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>harness 改造交互原型</h1>
+  <p class="sub">切换工作模式、点选场景，查看改造前后的差异与门禁接管过程</p>
+
+  <div class="row">
+    <span class="label">工作模式</span>
+    <button class="on" id="mRead">仅梳理</button>
+    <button id="mDev">自主开发</button>
+  </div>
+  <div class="row">
+    <span class="label">模拟场景</span>
+    <button class="on" data-s="conclusion">强结论</button>
+    <button data-s="authbug">auth bug</button>
+    <button data-s="test">新测试</button>
+  </div>
+
+  <div class="card" id="out"></div>
+  <div class="perm" id="perm"></div>
+  <p class="hint">原型仅演示机制，不修改任何项目代码</p>
+</div>
+<script>
+(function(){
+  var mode='read', scene='conclusion';
+  var data={
+    conclusion:{
+      title:'场景：AI 想说「确定，就是反代吞 POST」',
+      before:'改造前：直接输出「确定，就是它」',
+      after:'改造后：检测到「确定」→ 结论降级为假设，先过三问',
+      checks:[
+        '时间线：反代 23:29 引入，401 最早 12/3 13:34 → 不成立',
+        '反证：桌面端也 401（不走反代）→ 不成立',
+        '边界：同路径之外也出现 → 待核实'
+      ],
+      note:'三问未过 → 只能输出「假设：反代；待验证：时间线/反证/边界」'
+    },
+    authbug:{
+      title:'场景：用户报「连接通道一直建立中」',
+      before:'改造前：直接改前端状态机逻辑',
+      after:'改造后：auth / 连接类问题 → 第一步加观测，不动逻辑',
+      checks:[
+        '第一步：401 审计补 hasCookie / sidDigest / verdict',
+        '第一步：加免鉴权 client-report 端点',
+        '等一轮真实数据 → 才允许改逻辑'
+      ],
+      note:'理由：客户端状态分布服务端看不到，先补观测再修'
+    },
+    test:{
+      title:'场景：新写了 UI 状态回归测试',
+      before:'改造前：新代码上绿灯就提交',
+      after:'改造后：必须在旧代码（HEAD）上跑出失败',
+      checks:[
+        '旧代码 6/6 失败 → 判定有效测试',
+        '旧代码全过 → 判定空转测试，拒绝提交',
+        '报告写明「旧代码 N 败 / 新代码 N 过」'
+      ],
+      note:'本次 ui-state / deploy-env / android-shell 均用此法验证'
+    }
+  };
+  var perms={
+    read:'当前（仅梳理）：允许只读文件/日志/数据、输出分析与方案；禁止写文件、提交、发版、装包',
+    dev:'当前（自主开发）：允许全工具链；仍受诊断纪律约束——强结论过三问、auth 先观测、测试需反向验证'
+  };
+  function render(){
+    var d=data[scene];
+    var h='<div class="title">'+d.title+'</div>';
+    h+='<div class="before">'+d.before+'</div>';
+    h+='<div class="after">'+d.after+'</div>';
+    for(var i=0;i<d.checks.length;i++) h+='<div class="chk">'+d.checks[i]+'</div>';
+    h+='<div class="note">'+d.note+'</div>';
+    document.getElementById('out').innerHTML=h;
+    document.getElementById('perm').textContent=perms[mode];
+  }
+  document.getElementById('mRead').onclick=function(){
+    mode='read';this.className='on';document.getElementById('mDev').className='';render();
+  };
+  document.getElementById('mDev').onclick=function(){
+    mode='dev';this.className='on';document.getElementById('mRead').className='';render();
+  };
+  var bs=document.querySelectorAll('[data-s]');
+  for(var i=0;i<bs.length;i++){
+    (function(b){
+      b.onclick=function(){
+        scene=b.getAttribute('data-s');
+        for(var j=0;j<bs.length;j++)bs[j].className='';
+        b.className='on';render();
+      };
+    })(bs[i]);
+  }
+  render();
+})();
+</script>
+</body>
+</html>

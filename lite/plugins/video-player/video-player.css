@@ -1,0 +1,230 @@
+/* video-player：深色主题、手机优先。作用域限定本插件类名（vp- 前缀），
+ * 不改 :root 宿主令牌（arch 门禁）；伪全屏用 popover top layer（同 media-push 规范，
+ * 不用 position:fixed——fixed 会逃出窗格盖住分隔条/抽屉，构建门禁禁止）。 */
+
+/* ── 产物卡（对话内） ─────────────────────────────────────────── */
+.vp-card {
+  --vp-card-bg: #171d24;
+  --vp-line: #2a3340;
+  --vp-text: #e8edf4;
+  --vp-sub: #8b97a8;
+  --vp-accent: #4da3ff;
+
+  width: 100%;
+  max-width: 720px;
+  background: var(--vp-card-bg);
+  border: 1px solid var(--vp-line);
+  border-radius: 10px;
+  overflow: hidden;
+  color: var(--vp-text);
+}
+.vp-card--error { padding: 12px 14px; color: #ff8a8a; font-size: 13px; }
+
+.vp-card__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--vp-line);
+  min-width: 0;
+}
+.vp-card__title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vp-card__badge {
+  flex: none;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--vp-accent);
+  background: rgba(77, 163, 255, 0.12);
+  border: 1px solid rgba(77, 163, 255, 0.35);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+.vp-card__fsbtn {
+  flex: none;
+  border: 1px solid var(--vp-line);
+  background: transparent;
+  color: var(--vp-sub);
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.vp-card__fsbtn:hover { color: var(--vp-text); border-color: var(--vp-sub); }
+
+.vp-card__frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+.vp-card__frame iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+
+.vp-card__player {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+.vp-card__player .art-video-player { width: 100%; height: 100%; }
+
+/* ── 伪全屏（popover top layer） ─────────────────────────────── */
+.vp-fs {
+  border: 0;
+  padding: 0;
+  margin: auto;
+  background: #0b0f14;
+  color: var(--vp-text, #e8edf4);
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+}
+.vp-fs:not(:popover-open) { display: none; }
+.vp-fs-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--vp-line, #2a3340);
+}
+.vp-fs-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vp-fs-close {
+  flex: none;
+  border: 1px solid var(--vp-line, #2a3340);
+  background: transparent;
+  color: var(--vp-sub, #8b97a8);
+  font-size: 13px;
+  border-radius: 6px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.vp-fs-stage { width: 100%; height: calc(100% - 45px); background: #000; }
+.vp-fs-stage .vp-card { max-width: none; height: 100%; border: 0; border-radius: 0; display: flex; flex-direction: column; }
+.vp-fs-stage .vp-card__player { flex: 1; aspect-ratio: auto; }
+
+/* ── 面板 ────────────────────────────────────────────────────── */
+.vp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.vp-panel__row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vp-panel__input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #10151b;
+  border: 1px solid var(--vp-line);
+  border-radius: 8px;
+  color: var(--vp-text);
+  font-size: 14px;
+  padding: 10px 12px;
+  min-height: 42px;
+}
+.vp-panel__input:focus { outline: none; border-color: var(--vp-accent); }
+.vp-panel__btn {
+  border: 1px solid var(--vp-accent);
+  background: rgba(77, 163, 255, 0.14);
+  color: var(--vp-accent);
+  font-size: 14px;
+  border-radius: 8px;
+  padding: 9px 14px;
+  cursor: pointer;
+  min-height: 42px;
+}
+.vp-panel__btn:disabled { opacity: 0.55; cursor: default; }
+.vp-panel__msg { font-size: 13px; color: var(--vp-sub); }
+.vp-panel__msg--err { color: #ff8a8a; }
+
+.vp-panel__stage {
+  border: 1px solid var(--vp-line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--vp-card-bg);
+}
+.vp-panel__stagebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--vp-line);
+}
+.vp-panel__stagetitle {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vp-panel__stagebadge {
+  flex: none;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--vp-accent);
+  border: 1px solid rgba(77, 163, 255, 0.35);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+.vp-panel__stageclose {
+  flex: none;
+  border: 1px solid var(--vp-line);
+  background: transparent;
+  color: var(--vp-sub);
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.vp-panel__frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+.vp-panel__frame iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+.vp-panel__video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+@media (min-width: 768px) {
+  .vp-panel__row { flex-direction: row; }
+  .vp-panel__input { flex: 1; }
+  .vp-panel__btn { flex: none; }
+}

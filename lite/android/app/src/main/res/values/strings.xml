@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Polaris Lite</string>
+    <string name="title_activity_main">Polaris Lite</string>
+    <!-- 无障碍读屏服务描述（设置-无障碍页显示给用户看） -->
+    <string name="access_service_desc">允许 AI 助手读取当前屏幕内容（元素文字与按钮），用于读闹钟列表等辅助场景。只读，不会替你点击或输入。</string>
+    <string name="package_name">com.polarislite.app</string>
+    <string name="custom_url_scheme">com.polarislite.app</string>
+</resources>

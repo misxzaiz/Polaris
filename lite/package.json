@@ -1,0 +1,52 @@
+{
+  "name": "polaris-lite",
+  "private": true,
+  "version": "0.4.7",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 9825 --strictPort --host 0.0.0.0",
+    "build": "npm run typecheck && npm run check:plugins && vite build && node scripts/gen-sw-manifest.mjs && node scripts/sync-dist.mjs",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.plugins.json --noEmit",
+    "test": "node --experimental-strip-types --test --test-force-exit tests/agent-bash.test.mjs tests/core.test.mjs tests/session-nav.test.mjs tests/server.test.mjs tests/fs-tree.test.mjs tests/server-boundary.test.mjs tests/preview-server.test.mjs tests/unattended.test.mjs tests/reasoning.test.mjs tests/build.test.mjs tests/arch.test.mjs tests/markdown.test.mjs tests/context-compact.test.mjs tests/theme-tokens.test.mjs tests/token-parse.test.mjs tests/pocket-ledger.test.mjs tests/workspace.test.mjs tests/workspace-store.test.mjs tests/workspace-cap.test.mjs tests/host-views.test.mjs tests/manifest-views.test.mjs tests/plugin-manager.test.mjs tests/chat-store.test.mjs tests/chat-store-delta.test.mjs tests/chat-lazy-boot.test.mjs tests/chat-rename.test.mjs tests/chat-live-restore.test.mjs tests/phone-agent.test.mjs tests/skill-loader.test.mjs tests/hook-bridge.test.mjs tests/agent-loop-compat.test.mjs tests/mcp-bridge.test.mjs tests/runtime-ext-p1.test.mjs tests/stream-retry.test.mjs tests/plugin-market.test.mjs tests/cap-detect.test.mjs tests/providers-probe.test.mjs tests/auto-continue.test.mjs tests/transcript-share.test.mjs tests/voice-radio.test.mjs tests/engine-kit.test.mjs tests/ai-engine.test.mjs tests/codebuddy-toolcard.test.mjs tests/host-budget.test.mjs tests/workspace-freeze.test.mjs tests/deploy-panel.test.mjs tests/cron-agent.test.mjs tests/long-memory.test.mjs tests/git-tool.test.mjs tests/fs-grep.test.mjs tests/file-browser-preview.test.mjs tests/repo-write-approval.test.mjs tests/render-normalize.test.mjs tests/chat-commands.test.mjs tests/approval-offline.test.mjs tests/locate-map.test.mjs tests/map-engine.test.mjs tests/video-player.test.mjs tests/study-buddy.test.mjs tests/agent-runner-goal.test.mjs",
+    "build:plugins": "node plugins/build-plugins.mjs",
+    "check:plugins": "node plugins/build-plugins.mjs --check",
+    "preview": "vite preview --port 9825 --strictPort --host 127.0.0.1",
+    "start": "node server/prod-server.mjs",
+    "dev:standalone": "node scripts/dev-server.mjs",
+    "sync:dist": "node scripts/sync-dist.mjs",
+    "deploy:9826": "node scripts/deploy-9826.mjs",
+    "status:9826": "node scripts/deploy-9826.mjs status",
+    "soft:9826": "node scripts/soft-deploy-9826.mjs",
+    "release": "node scripts/release.mjs",
+    "test:fast": "node --experimental-strip-types --test --test-force-exit tests/app-doctor.test.mjs tests/core.test.mjs tests/session-nav.test.mjs tests/server-boundary.test.mjs tests/preview-server.test.mjs tests/unattended.test.mjs tests/reasoning.test.mjs tests/build.test.mjs tests/arch.test.mjs tests/markdown.test.mjs tests/context-compact.test.mjs tests/token-parse.test.mjs tests/pocket-ledger.test.mjs tests/workspace.test.mjs tests/workspace-store.test.mjs tests/workspace-cap.test.mjs tests/host-views.test.mjs tests/manifest-views.test.mjs tests/plugin-manager.test.mjs tests/chat-live-restore.test.mjs tests/skill-loader.test.mjs tests/hook-bridge.test.mjs tests/agent-loop-compat.test.mjs tests/mcp-bridge.test.mjs tests/runtime-ext-p1.test.mjs tests/stream-retry.test.mjs tests/plugin-market.test.mjs tests/cap-detect.test.mjs tests/auto-continue.test.mjs tests/engine-kit.test.mjs tests/ai-engine.test.mjs tests/codebuddy-toolcard.test.mjs tests/host-budget.test.mjs tests/workspace-freeze.test.mjs tests/deploy-panel.test.mjs tests/git-tool.test.mjs tests/fs-grep.test.mjs tests/file-browser-preview.test.mjs tests/repo-write-approval.test.mjs tests/render-normalize.test.mjs tests/theme-tokens.test.mjs tests/chat-commands.test.mjs tests/agent-runner-goal.test.mjs tests/agent-runner-snapshot.test.mjs tests/approval-offline.test.mjs tests/locate-map.test.mjs tests/map-engine.test.mjs tests/video-player.test.mjs tests/study-buddy.test.mjs",
+    "test:int": "node --experimental-strip-types --test --test-force-exit tests/server.test.mjs tests/fs-tree.test.mjs tests/chat-store.test.mjs tests/chat-store-delta.test.mjs tests/chat-lazy-boot.test.mjs tests/chat-rename.test.mjs tests/phone-agent.test.mjs tests/providers-probe.test.mjs tests/transcript-share.test.mjs tests/voice-radio.test.mjs tests/cron-agent.test.mjs tests/long-memory.test.mjs",
+    "test:file": "node --experimental-strip-types --test --test-force-exit",
+    "guard:conclusion": "node scripts/conclusion-gate.mjs",
+    "guard:regression": "node scripts/regression-guard.mjs"
+  },
+  "dependencies": {
+    "@capacitor/camera": "^8.2.7",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "artplayer": "^5.4.0",
+    "hls.js": "^1.7.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sharp": "^0.35.6",
+    "undici": "^8.12.4",
+    "zod": "^4.6.7",
+    "zustand": "^4.5.5"
+  },
+  "devDependencies": {
+    "@capacitor/android": "8.6.2",
+    "@capacitor/cli": "8.6.2",
+    "@capacitor/core": "8.6.2",
+    "@types/leaflet": "^1.9.23",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "leaflet": "^1.9.4",
+    "pm2": "^7.1.2",
+    "typescript": "^5.9.3",
+    "vite": "^5.4.11"
+  }
+}

@@ -1,0 +1,20 @@
+/* study-buddy 对话内课程卡（artifact） */
+.sb-artifact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 520px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent, #4da3ff) 40%, var(--border, #2a3340));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent, #4da3ff) 8%, var(--bg-elev, #171d24));
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.sb-artifact__icon { font-size: 20px; }
+.sb-artifact__text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.sb-artifact__t { font-size: 14px; font-weight: 600; }
+.sb-artifact__s { font-size: 12px; color: var(--sub, #8b97a8); }
+.sb-artifact__go { color: var(--accent, #4da3ff); }

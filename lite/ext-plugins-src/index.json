@@ -1,0 +1,26 @@
+{
+  "name": "local-ext",
+  "plugins": [
+    {
+      "id": "extquad",
+      "name": "extquad 四合一",
+      "version": "0.1.1",
+      "description": "外部四合一验证插件：面板 + Skill + MCP + Hook",
+      "sha256": "2c2f6c7a42ba14ae3c18a7f3f54e5fbbf8272057bca9849132bae534cbf4612f"
+    },
+    {
+      "id": "plite-guide",
+      "name": "使用说明",
+      "version": "0.2.1",
+      "description": "polaris-lite 规范与使用说明：面板分节浏览 + AI 技能 + MCP 检索工具。v0.2.1：dev-package 补发布步骤（商城源 ref 钉 commit 的坑/@master 免钉）、dev-debug 补常见坑",
+      "sha256": "fc2942ddf9fa2eee425a1cc50bd7efd08bb6fd33fc9e1633263ec582c73e4f95"
+    },
+    {
+      "id": "article-sources",
+      "name": "文章源导航",
+      "version": "0.1.1",
+      "description": "开源文章源知识库（仅查询）：博客平台/中文社区/聚合工具/自建方案，面板浏览 + MCP 检索",
+      "sha256": "1a7e09aef78e248362ba583d5002a274375769c868c24efa919a82490499a68b"
+    }
+  ]
+}

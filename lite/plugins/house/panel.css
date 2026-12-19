@@ -1,0 +1,226 @@
+/**
+ * house 插件面板样式。
+ * 全部前缀 hs-（插件自有命名空间，不触宿主；构建门禁 lintPluginCss 校验）。
+ * 主题经 .hs-theme-<id> 换 CSS 变量，默认暗夜（不粉）。
+ */
+
+/* ---- 主题变量 ---- */
+.hs-theme-night {
+  --hs-bg: #171a21; --hs-panel: #1e222b; --hs-card: #262b36; --hs-card2: #2e3441;
+  --hs-text: #e8eaf0; --hs-dim: #8b91a3; --hs-line: #3a4152;
+  --hs-accent: #9db4ff;
+}
+.hs-theme-cream {
+  --hs-bg: #f3efe7; --hs-panel: #faf7f0; --hs-card: #ffffff; --hs-card2: #f0ebe0;
+  --hs-text: #3a352e; --hs-dim: #8f877a; --hs-line: #e2dccf;
+  --hs-accent: #8a6fd8;
+}
+.hs-theme-sakura {
+  --hs-bg: #1e1620; --hs-panel: #251a28; --hs-card: #302236; --hs-card2: #3a2a42;
+  --hs-text: #e9e0ee; --hs-dim: #a08daa; --hs-line: #4a3654;
+  --hs-accent: #f7a8c8;
+}
+.hs-theme-mono {
+  --hs-bg: #111111; --hs-panel: #181818; --hs-card: #202020; --hs-card2: #282828;
+  --hs-text: #e6e6e6; --hs-dim: #999; --hs-line: #333;
+  --hs-accent: #cccccc;
+}
+
+/* ---- 骨架 ---- */
+.hs-root {
+  display: flex; flex-direction: column; height: 100%;
+  background: var(--hs-bg); color: var(--hs-text);
+  font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  position: relative; overflow: hidden;
+}
+
+/* ---- 顶栏 ---- */
+.hs-top {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 14px; background: var(--hs-panel);
+  border-bottom: 1px solid var(--hs-line); flex-shrink: 0;
+}
+.hs-home {
+  width: 38px; height: 38px; border-radius: 11px; background: var(--hs-card2);
+  display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0;
+}
+.hs-top-mid { flex: 1; min-width: 0; }
+.hs-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.hs-badge-mute {
+  font-size: 10px; font-weight: 400; color: var(--hs-dim);
+  border: 1px solid var(--hs-line); border-radius: 99px; padding: 1px 8px;
+}
+.hs-sub { font-size: 11px; color: var(--hs-dim); margin-top: 2px; }
+.hs-ic {
+  width: 34px; height: 34px; border-radius: 10px; background: var(--hs-card);
+  border: 1px solid var(--hs-line); color: var(--hs-dim); font-size: 15px;
+  display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+}
+
+/* ---- 消息流 ---- */
+.hs-flow { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 13px; }
+.hs-loading, .hs-empty {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  color: var(--hs-dim); font-size: 13px; gap: 8px; text-align: center; padding: 20px;
+}
+.hs-empty-icon { font-size: 34px; opacity: .8; }
+.hs-empty-sub { font-size: 11px; opacity: .7; }
+
+.hs-msg { display: flex; gap: 9px; max-width: 100%; animation: hs-fade .3s ease; }
+@keyframes hs-fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.hs-avatar {
+  width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700; color: #fff;
+}
+.hs-av-owner { background: var(--hs-card2); }
+.hs-bwrap { min-width: 0; max-width: 80%; }
+.hs-who { font-size: 11px; color: var(--hs-dim); margin-bottom: 3px; display: flex; align-items: center; gap: 6px; }
+.hs-role { font-size: 9px; padding: 1px 6px; border-radius: 99px; border: 1px solid var(--hs-line); }
+.hs-bubble {
+  padding: 9px 12px; border-radius: 4px 15px 15px 15px;
+  font-size: 14px; line-height: 1.55; word-break: break-word;
+  background: var(--hs-card); border: 1px solid var(--hs-line);
+}
+.hs-time { font-size: 10px; color: var(--hs-dim); margin-top: 3px; }
+.hs-msg.hs-me { flex-direction: row-reverse; }
+.hs-msg.hs-me .hs-bwrap { display: flex; flex-direction: column; align-items: flex-end; }
+.hs-msg.hs-me .hs-bubble {
+  border-radius: 15px 4px 15px 15px;
+  background: var(--hs-card2); border-color: var(--hs-accent);
+}
+.hs-msg.hs-me .hs-who { flex-direction: row-reverse; }
+
+/* ---- 输入区 ---- */
+.hs-inputbar {
+  flex-shrink: 0; padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  background: var(--hs-panel); border-top: 1px solid var(--hs-line);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.hs-quick { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.hs-quick::-webkit-scrollbar { display: none; }
+.hs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.hs-chip {
+  flex-shrink: 0; font-size: 12px; color: var(--hs-dim); background: var(--hs-card);
+  border: 1px solid var(--hs-line); border-radius: 99px; padding: 4px 11px; cursor: pointer;
+  white-space: nowrap;
+}
+.hs-chip.on { color: var(--hs-accent); border-color: var(--hs-accent); }
+.hs-inrow { display: flex; gap: 8px; align-items: center; }
+.hs-inrow input {
+  flex: 1; min-width: 0; background: var(--hs-card); border: 1px solid var(--hs-line);
+  border-radius: 11px; padding: 10px 13px; font-size: 15px; color: var(--hs-text); outline: none;
+}
+.hs-inrow input:focus { border-color: var(--hs-accent); }
+.hs-send {
+  width: 42px; height: 42px; border-radius: 11px; border: none;
+  background: var(--hs-accent); color: var(--hs-bg); font-size: 17px; font-weight: 700;
+  cursor: pointer; flex-shrink: 0;
+}
+.hs-send:disabled { opacity: .5; }
+
+/* ---- 设置抽屉 ---- */
+.hs-mask {
+  position: absolute; inset: 0; background: rgba(0, 0, 0, .5); z-index: 20;
+  display: flex; align-items: flex-end;
+}
+.hs-sheet {
+  width: 100%; max-height: 82%; overflow-y: auto;
+  background: var(--hs-panel); border-radius: 18px 18px 0 0;
+  padding: 6px 16px calc(20px + env(safe-area-inset-bottom));
+  animation: hs-up .22s ease;
+}
+@keyframes hs-up { from { transform: translateY(40px); opacity: .4; } to { transform: none; opacity: 1; } }
+.hs-grip { width: 38px; height: 4px; border-radius: 99px; background: var(--hs-line); margin: 8px auto 4px; }
+.hs-sheet h3 { font-size: 13px; margin: 16px 0 6px; color: var(--hs-accent); }
+.hs-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding: 10px 0; border-bottom: 1px solid var(--hs-line); font-size: 13px;
+}
+.hs-row:last-of-type { border-bottom: none; }
+.hs-row-l { flex: 1; min-width: 0; }
+.hs-row-l small { display: block; color: var(--hs-dim); font-size: 11px; margin-top: 2px; line-height: 1.5; }
+.hs-row-r { flex-shrink: 0; }
+.hs-dim { color: var(--hs-dim); font-size: 11px; }
+.hs-mini {
+  font-size: 12px; padding: 5px 11px; border-radius: 9px;
+  background: var(--hs-card); border: 1px solid var(--hs-line); color: var(--hs-text); cursor: pointer;
+}
+.hs-danger { color: #e88; border-color: #633; }
+.hs-add {
+  width: 100%; margin: 6px 0; padding: 9px; border-radius: 11px;
+  border: 1px dashed var(--hs-line); background: none; color: var(--hs-accent);
+  font-size: 12px; cursor: pointer;
+}
+.hs-edit { margin-top: 8px; }
+.hs-edit-row { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+.hs-ta, .hs-in {
+  width: 100%; background: var(--hs-card); border: 1px solid var(--hs-line);
+  border-radius: 10px; padding: 9px 11px; color: var(--hs-text); font-size: 12px;
+  line-height: 1.6; outline: none; resize: vertical; font-family: inherit;
+  margin-top: 6px;
+}
+.hs-invite { margin-top: 6px; }
+.hs-note {
+  font-size: 11px; color: var(--hs-dim); padding: 10px 12px;
+  background: var(--hs-card); border-radius: 11px; line-height: 1.7;
+}
+
+/* ---- toast ---- */
+.hs-toast {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+  background: var(--hs-card2); border: 1px solid var(--hs-accent); color: var(--hs-text);
+  font-size: 12px; padding: 7px 15px; border-radius: 99px; z-index: 30;
+  animation: hs-fade .2s ease; white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* ============ v3 聊天室 Tab（会话设置面板 chat-settings-tab 容器渲染） ============ */
+/* 样式隔离：全部 house- 前缀（插件 CSS 门禁：禁触宿主命名空间） */
+.house-tab { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 8px; }
+.house-tab-loading, .house-tab-err, .house-tab-hint {
+  font-size: 12px; color: var(--text-dim, #888); padding: 10px 2px; line-height: 1.6;
+}
+.house-tab-err { color: var(--danger, #e8756c); }
+.house-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 2px; min-height: 44px; }
+.house-row-head { align-items: flex-start; border-bottom: 1px solid var(--border, #333); }
+.house-row-txt { flex: 1; min-width: 0; }
+.house-row-txt b { display: block; font-size: 13px; color: var(--text, #eee); margin-bottom: 3px; }
+.house-row-txt small { font-size: 11px; color: var(--text-dim, #888); line-height: 1.5; display: block; }
+.house-lbl { font-size: 12px; color: var(--text-dim, #999); flex-shrink: 0; }
+.house-sub { display: block; font-size: 10px; opacity: .8; }
+.house-sec { font-size: 11px; font-weight: 600; color: var(--text-dim, #777); letter-spacing: .5px; padding: 12px 2px 4px; text-transform: uppercase; }
+.house-toggle { width: 34px; height: 20px; border-radius: 10px; border: none; background: var(--border, #3a3a3a); position: relative; cursor: pointer; flex-shrink: 0; transition: background .18s; padding: 0; }
+.house-toggle i { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .18s; }
+.house-toggle.on { background: var(--ok, #4cc38a); }
+.house-toggle.on i { left: 16px; }
+.house-input { background: var(--bg-inset, #1c1f26); border: 1px solid var(--border, #333); color: var(--text, #eee); font-size: 12px; border-radius: 8px; padding: 6px 8px; outline: none; font-family: inherit; }
+.house-input:focus { border-color: var(--accent, #e8b64c); }
+.house-model { max-width: 56%; }
+.house-persona { width: 100%; margin-top: 6px; resize: vertical; min-height: 52px; line-height: 1.5; }
+.house-member-card { background: var(--bg-inset, rgba(255,255,255,.03)); border: 1px solid var(--border, #333); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
+.house-member-top { display: flex; align-items: center; gap: 9px; }
+.house-member-info { flex: 1; min-width: 0; }
+.house-member-info b { font-size: 13px; color: var(--text, #eee); display: block; }
+.house-member-info small { font-size: 10px; color: var(--text-dim, #888); }
+.house-member-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.house-member-col { flex-direction: column; align-items: stretch; }
+.house-avatar { width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: #1a1a1a; flex-shrink: 0; background: var(--accent, #e8b64c); }
+.house-avatar.cid-guest, .house-avatar[class*='cid-c-'] { background: #b58af5; }
+.house-caps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.house-cap { font-size: 11px; border: 1px solid var(--border, #333); background: transparent; color: var(--text-dim, #999); border-radius: 14px; padding: 4px 11px; cursor: pointer; }
+.house-cap.on { border-color: var(--accent, #e8b64c); color: var(--accent, #e8b64c); }
+.house-cap-danger { border-color: var(--danger, #e8756c); color: var(--danger, #e8756c); }
+.house-invite-btn { width: 100%; border: 1px dashed var(--accent, #e8b64c); background: transparent; color: var(--accent, #e8b64c); font-size: 13px; border-radius: 10px; padding: 10px; cursor: pointer; margin-top: 4px; }
+.house-range { display: flex; align-items: center; gap: 10px; flex: 1; max-width: 62%; }
+.house-range input[type=range] { flex: 1; accent-color: var(--accent, #e8b64c); }
+.house-range b { font-size: 12px; color: var(--text, #eee); min-width: 44px; text-align: right; }
+
+/* 消息流成员徽标（v3：绑定会话里成员回复的 author 展示；chat-lite 头像位旁边消费） */
+.house-msg-author { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; margin-bottom: 3px; }
+.house-msg-author .house-avatar { width: 18px; height: 18px; font-size: 9px; }
+/* 添加成员内联表单 + 空表引导（2026-12-04 体验优化） */
+.house-empty-guide { font-size: 12px; color: var(--text-dim, #888); line-height: 1.6; padding: 10px 12px; border: 1px dashed var(--border, #444); border-radius: 10px; margin: 6px 0; }
+.house-add-form { background: var(--bg-inset, rgba(255,255,255,.03)); border: 1px solid var(--border, #333); border-radius: 12px; padding: 12px; margin: 8px 0; }
+.house-add-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.house-cap-ok { border-color: var(--ok, #4cc38a); color: var(--ok, #4cc38a); font-weight: 600; }
+.house-cap-ok:disabled { opacity: .45; cursor: not-allowed; }

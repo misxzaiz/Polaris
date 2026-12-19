@@ -1,0 +1,50 @@
+/* cap-panel：能力注册表与审计，采用紧凑的技术档案排版。 */
+.cap-panel { padding: 20px 18px 24px; }
+.cap-panel h3 {
+  margin: 0 0 13px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.cap-panel h3:not(:first-child) { padding-top: 18px; border-top: 1px solid var(--border); }
+.cap-list { display: flex; flex-direction: column; }
+.cap-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 2px;
+  border-bottom: 1px solid rgba(var(--border-rgb), 0.09);
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.cap-item::before { content: ''; width: 3px; height: 3px; flex: 0 0 auto; border-radius: 50%; background: var(--accent); }
+.cap-item code { color: var(--text); font-family: var(--plite-font-mono); font-size: 11.5px; }
+.cap-audit { margin: 0; padding: 0; list-style: none; }
+.cap-audit li {
+  margin: 0;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(var(--border-rgb), 0.08);
+  color: var(--text-dim);
+  font-family: var(--plite-font-mono);
+  font-size: 10px;
+  line-height: 1.75;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cap-audit code { color: var(--text-dim); font-family: inherit; }
+.cap-status { color: var(--plite-success); font-size: 9px; letter-spacing: 0.04em; text-transform: uppercase; }
+.cap-status.fail { color: var(--plite-danger); }
+
+/* 2026-12-02：移除内容区全屏按钮（用户要求），全屏入口统一由抽屉头整栏全屏承担。
+   以下原 .cap-toolbar/.cap-fs-btn/.cap-fs* 规则已随之删除。 */
+
+@supports (scrollbar-width: thin) {
+  .cap-panel { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+}
+.cap-panel::-webkit-scrollbar { width: 5px; height: 5px; }
+.cap-panel::-webkit-scrollbar-track { background: transparent; }
+.cap-panel::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }

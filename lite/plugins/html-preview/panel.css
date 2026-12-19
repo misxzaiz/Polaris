@@ -1,0 +1,215 @@
+/**
+ * html-preview 插件样式（卡片 + 面板 + 全屏态）。
+ * 全部走 lite 主题 token（--bg/--border/--accent 等），禁硬编码颜色/字号。
+ */
+
+/* ===== 对话内卡片 ===== */
+.hp-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
+  border-radius: 10px;
+  background: var(--bg);
+  overflow: hidden;
+}
+.hp-card.hp-error { border-left-color: var(--plite-danger); }
+.hp-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-hover);
+  min-width: 0;
+}
+.hp-chip {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.hp-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.hp-ver { flex-shrink: 0; font-size: 10px; color: var(--text-dim); }
+.hp-actions { margin-left: auto; display: flex; gap: 6px; flex-shrink: 0; }
+.hp-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--plite-dur) var(--plite-ease), border-color var(--plite-dur) var(--plite-ease);
+}
+.hp-bar:hover .hp-btn, .hp-panel-head:hover .hp-btn, .hp-card:focus-within .hp-btn { opacity: 1; }
+/* 没有 hover 的设备（触屏）上，hover 揭示等于永不显示——直接常驻（对齐宿主 .ws-close 先例） */
+@media (hover: none) {
+  .hp-btn { opacity: 1; }
+}
+.hp-btn:hover { border-color: var(--accent); color: var(--accent); }
+.hp-body { height: 360px; transition: height 200ms ease; }
+.hp-card.hp-expanded .hp-body { height: 70vh; }
+.hp-body iframe { width: 100%; height: 100%; border: none; display: block; background: var(--bg); }
+
+/* ===== 全屏态（浏览器原生 requestFullscreen，应用级全屏）=====
+ * 容器（标题栏 + iframe）整体进入 DOM 全屏层——盖满整个应用视口（顶栏/tab/侧栏/
+ * 输入区全遮），顶行保留标题与「退出全屏」按钮。iframe 原元素参与全屏零重载。
+ * 全屏层内的尺寸由 :fullscreen 伪类接管（脱离原布局上下文，flex 纵向铺满）。
+ * 旧方案（absolute inset:0 原地盖 stream 槽）已废弃：那只能盖住对话区。
+ * 退出钮醒目化：hp-exit 主色反白，全屏场景它是唯一出口，弱化等于不可见。 */
+/* ===== 全屏态（伪全屏：Popover top layer，2026-11-26 二次重写）
+ * 弃 requestFullscreen（Android WebView 退出触发焦点周期，某 ROM 重放沉浸模式
+ * → 「退出后又变回全屏」，无页面层解法）；亦弃 CSS 覆盖层 + 宿主 fixed 锚定方案
+ * （.slot 的 z-index:0+isolation:isolate 层叠隔离困住全屏层，「盖不全 + 对话还能
+ * 滚」，详见 fullscreen.ts 头注释的方案演进史）。现用浏览器原生 Popover top layer：
+ * el.popover='manual'+showPopover()，DOM 原位零重载，被提升到一切层叠上下文之上。
+ * 本段职责：覆盖 UA 对 popover 的默认框样式（margin:auto / fit-content / 居中），
+ * 撑满视口 + safe-area 让位；锚定与层级全部交给 top layer，零 z-index。 */
+.hp-card:popover-open,
+.hp-panel:popover-open {
+  inset: 0;
+  margin: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  border: none;
+  border-radius: 0;
+  background: var(--bg);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.hp-card.hp-fullscreen,
+.hp-panel.hp-panel-fullscreen {
+  display: flex;
+  flex-direction: column;
+}
+.hp-card.hp-fullscreen .hp-body { height: auto; flex: 1; min-height: 0; }
+.hp-panel.hp-panel-fullscreen .hp-panel-body { flex: 1; min-height: 0; }
+.hp-panel.hp-panel-fullscreen .hp-panel-run { min-height: 0; }
+.hp-panel.hp-panel-fullscreen .hp-panel-head { flex: 0 0 auto; }
+.hp-btn.hp-exit { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.hp-btn.hp-exit:hover { background: #6d99ff; }
+
+/* ===== panel 槽应用架 =====
+ * 容器适配：panel 槽的 .slot 是内容高（宿主 flex:0 1 auto，无 stretch），
+ * height:100% 会塌 0——运行区给视口自适应的固定高，列表配同高滚动；
+ * 全屏态走浏览器原生 requestFullscreen（:fullscreen 伪类接管，见文件尾）。 */
+.hp-panel { display: flex; flex-direction: column; min-height: 0; height: min(62vh, 560px); }
+.hp-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.hp-panel-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.hp-panel-meta { font-size: 11px; color: var(--text-dim); margin-right: auto; }
+.hp-panel-body { display: flex; flex: 1 1 auto; min-height: 0; }
+.hp-panel-list {
+  width: 170px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+}
+.hp-panel-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  cursor: pointer;
+}
+.hp-panel-item:hover { background: var(--bg-hover); }
+.hp-panel-item.active { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.hp-panel-item-title {
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hp-panel-item.active .hp-panel-item-title { color: var(--accent); font-weight: 600; }
+.hp-panel-item-ver { font-size: 10px; color: var(--text-dim); }
+.hp-panel-run { flex: 1; min-width: 0; min-height: 260px; display: flex; }
+.hp-panel-run iframe { flex: 1; border: none; background: var(--bg); }
+.hp-panel-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1;
+  padding: 24px;
+  text-align: center;
+}
+.hp-panel-empty-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.hp-panel-empty-hint { max-width: 260px; font-size: 12px; line-height: 1.6; color: var(--text-dim); }
+
+/* ===== 移动端（≤768px 抽屉形态）=====
+ * 1. 面板高度：桌面用 min(62vh,560px) 是因为 panel 槽 .slot 是内容高容器；
+ *    移动端面板在右侧抽屉（844 满高），62vh 只占 523px 下方留 321px 空白——
+ *    抽屉内直接撑满。
+ * 2. 列表：170px 固定宽会吃掉 335px 抽屉的一半，运行区只剩 ~165px 不可用——
+ *    改为顶部横向条带（单行滚动选应用），运行区占满全宽。
+ * 3. 触控目标：按钮高度提到 32px（Apple HIG 44 的收敛版，卡片操作钮在
+ *    顶栏内以 32px 为限）；操作钮常显由上面 hover:none 规则负责。 */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  /* 抽屉 fixed inset:0 全高；.slot 是内容高容器撑不开 height:100%——
+   * 显式取视口高减安全区（抽屉内容区的真实可用高） */
+  .hp-panel {
+    height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    min-height: 0;
+  }
+  .hp-panel-body { flex-direction: column; }
+  .hp-panel-list {
+    width: auto;
+    max-width: none;
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    flex: 0 0 auto;
+    min-height: 0;
+  }
+  .hp-panel-item {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    white-space: nowrap;
+    border-bottom: none;
+    border-right: 1px solid var(--border);
+    padding: 8px 12px;
+  }
+  .hp-panel-item.active { border-bottom-color: transparent; }
+  .hp-panel-run { min-height: 320px; }
+  .hp-btn { height: 32px; padding: 0 12px; }
+  .hp-body { height: 300px; }
+  .hp-card.hp-expanded .hp-body { height: 60vh; }
+}

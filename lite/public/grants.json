@@ -1,0 +1,534 @@
+{
+  "version": 3,
+  "unlistedPolicy": "declare",
+  "plugins": {
+    "config-manager": {
+      "capabilities": [],
+      "provides": [
+        "cap.config"
+      ],
+      "events": [
+        "config-changed"
+      ]
+    },
+    "chat-lite": {
+      "capabilities": [
+        "cap.ai.chat",
+        "cap.ai.chat.interrupt",
+        "cap.ai.engine",
+        "cap.meta",
+        "cap.hook.bridge",
+        "cap.auth"
+      ],
+      "provides": [],
+      "events": [
+        "cap.ai.chat:event",
+        "cap.ai.chat.runner:event",
+        "user.prompt",
+        "interactive.created",
+        "interactive.answered",
+        "artifact.created",
+        "workspace-renamed",
+        "mode-changed",
+        "auth-changed",
+        "session.title:changed"
+      ]
+    },
+    "model-admin": {
+      "capabilities": [
+        "cap.model.admin"
+      ],
+      "provides": [
+        "cap.model.admin"
+      ],
+      "events": [
+        "model-config-changed"
+      ]
+    },
+    "real-engine": {
+      "capabilities": [
+        "cap.model.admin"
+      ],
+      "provides": [
+        "cap.ai.chat.real",
+        "cap.ai.chat.real.interrupt"
+      ],
+      "events": [
+        "model-config-changed",
+        "auth-changed",
+        "mode-changed"
+      ]
+    },
+    "cap-panel": {
+      "capabilities": [
+        "cap.meta"
+      ],
+      "provides": [],
+      "events": []
+    },
+    "mock-auth": {
+      "capabilities": [
+        "cap.auth"
+      ],
+      "provides": [
+        "cap.auth"
+      ],
+      "events": [
+        "auth-changed"
+      ]
+    },
+    "mock-engine": {
+      "capabilities": [],
+      "provides": [
+        "cap.ai.chat.mock",
+        "cap.ai.chat.mock.interrupt"
+      ],
+      "events": []
+    },
+    "theme-switcher": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "agent-bash": {
+      "capabilities": [
+        "cap.tool.bash"
+      ],
+      "provides": [
+        "cap.tool.bash"
+      ],
+      "events": [
+        "tool-registered"
+      ]
+    },
+    "file-browser": {
+      "capabilities": [
+        "cap.config"
+      ],
+      "provides": [
+        "cap.tool.fs"
+      ],
+      "events": [
+        "tool-registered",
+        "workspace-changed",
+        "workspace-renamed",
+        "artifact.created"
+      ]
+    },
+    "ai-events": {
+      "capabilities": [],
+      "provides": [],
+      "events": [
+        "cap.ai.chat.runner:event",
+        "cap.ai.chat:event",
+        "user.prompt"
+      ]
+    },
+    "token-ledger": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [],
+      "events": [
+        "cap.ai.chat:event",
+        "cap.ai.chat.runner:event"
+      ]
+    },
+    "interactive-cards": {
+      "capabilities": [
+        "cap.config"
+      ],
+      "provides": [
+        "cap.interactive"
+      ],
+      "events": [
+        "tool-registered",
+        "interactive.created",
+        "interactive.answered"
+      ]
+    },
+    "html-preview": {
+      "capabilities": [],
+      "provides": [
+        "cap.tool.render"
+      ],
+      "events": [
+        "artifact.created"
+      ]
+    },
+    "pocket-ledger": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [
+        "cap.tool.ledger"
+      ],
+      "events": [
+        "tool-registered",
+        "ledger-changed"
+      ]
+    },
+    "kv-store": {
+      "capabilities": [],
+      "provides": [
+        "cap.kv"
+      ],
+      "events": []
+    },
+    "plugin-manager": {
+      "capabilities": [
+        "cap.plugin.admin",
+        "cap.meta"
+      ],
+      "provides": [
+        "cap.plugin.admin"
+      ],
+      "events": [
+        "tool-registered"
+      ]
+    },
+    "agent-files": {
+      "capabilities": [],
+      "provides": [
+        "cap.tool.files-write"
+      ],
+      "events": [
+        "tool-registered"
+      ]
+    },
+    "chat-store": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "mobile-companion": {
+      "capabilities": [],
+      "provides": [
+        "cap.mobile.companion"
+      ],
+      "events": []
+    },
+    "app-updater": {
+      "capabilities": [],
+      "provides": [
+        "cap.app.updater"
+      ],
+      "events": [
+        "cap.ai.chat:event"
+      ]
+    },
+    "phone-agent": {
+      "capabilities": [
+        "cap.auth",
+        "cap.meta",
+        "cap.ui.notify"
+      ],
+      "provides": [
+        "cap.tool.phone"
+      ],
+      "events": [
+        "tool-registered",
+        "auth-changed"
+      ]
+    },
+    "codebuddy-engine": {
+      "capabilities": [],
+      "provides": [
+        "cap.ai.chat.codebuddy",
+        "cap.ai.chat.codebuddy.interrupt",
+        "cap.ai.chat.codebuddy.models"
+      ],
+      "events": []
+    },
+    "skill-loader": {
+      "capabilities": [
+        "cap.meta"
+      ],
+      "provides": [
+        "cap.tool.skill",
+        "cap.skill.appendix"
+      ],
+      "events": [
+        "tool-registered"
+      ]
+    },
+    "hook-bridge": {
+      "capabilities": [
+        "cap.meta"
+      ],
+      "provides": [
+        "cap.hook.bridge"
+      ],
+      "events": [
+        "user.prompt"
+      ]
+    },
+    "mcp-bridge": {
+      "capabilities": [
+        "cap.meta",
+        "cap.mcp.admin"
+      ],
+      "provides": [
+        "cap.tool.mcp",
+        "cap.tool.mcp-ops",
+        "cap.mcp.admin"
+      ],
+      "events": [
+        "tool-registered"
+      ]
+    },
+    "zcode-compat": {
+      "capabilities": [
+        "cap.meta"
+      ],
+      "provides": [
+        "cap.compat.admin"
+      ],
+      "events": []
+    },
+    "plugin-market": {
+      "capabilities": [
+        "cap.meta"
+      ],
+      "provides": [
+        "cap.market.tool"
+      ],
+      "events": [
+        "tool-registered"
+      ]
+    },
+    "transcript-share": {
+      "capabilities": [],
+      "provides": [
+        "cap.tool.transcript"
+      ],
+      "events": [
+        "tool-registered"
+      ]
+    },
+    "session-hud": {
+      "capabilities": [],
+      "provides": [],
+      "events": [
+        "session.title:changed"
+      ]
+    },
+    "shell-chrome": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [],
+      "events": []
+    },
+    "workspace-layout": {
+      "capabilities": [],
+      "provides": [
+        "cap.ui.layout",
+        "cap.ui.layout.global"
+      ],
+      "events": []
+    },
+    "git-core": {
+      "capabilities": [],
+      "provides": [
+        "cap.git"
+      ],
+      "events": []
+    },
+    "git-panel": {
+      "capabilities": [
+        "cap.git",
+        "cap.tool.fs",
+        "cap.kv"
+      ],
+      "provides": [],
+      "events": [
+        "git-operation"
+      ]
+    },
+    "personal-hub": {
+      "capabilities": [
+        "cap.config"
+      ],
+      "provides": [],
+      "events": []
+    },
+    "voice-radio": {
+      "capabilities": [
+        "cap.kv",
+        "cap.ai.chat",
+        "cap.ai.chat.interrupt",
+        "cap.model.admin"
+      ],
+      "provides": [],
+      "events": [
+        "cap.ai.chat:event"
+      ]
+    },
+    "starter-suggestions": {
+      "capabilities": [
+        "cap.kv",
+        "cap.ai.chat"
+      ],
+      "provides": [
+        "cap.tool.suggestions"
+      ],
+      "events": [
+        "tool-registered",
+        "suggestions-changed",
+        "cap.ai.chat:event",
+        "cap.ai.chat.runner:event"
+      ]
+    },
+    "translate": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [
+        "cap.tool.translate"
+      ],
+      "events": [
+        "tool-registered",
+        "translate-history-changed"
+      ]
+    },
+    "notification-center": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [
+        "cap.ui.notify"
+      ],
+      "events": [
+        "cap.ai.chat:event",
+        "cap.ai.chat.runner:event",
+        "interactive.created",
+        "interactive.answered",
+        "notifications-changed"
+      ]
+    },
+    "extquad": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "plite-guide": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "article-sources": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "deploy-panel": {
+      "capabilities": [
+        "cap.ui.notify"
+      ],
+      "provides": [],
+      "events": []
+    },
+    "system-prompt": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [],
+      "events": []
+    },
+    "sensenova-usage": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "long-memory": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "cron-agent": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "house": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "image-push": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "media-push": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "vision": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "voice-tts": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "image-gen": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "video-gen": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "ai-console": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "media-inbox": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "chat-commands": {
+      "capabilities": [
+        "cap.kv"
+      ],
+      "provides": [],
+      "events": [
+        "user.prompt"
+      ]
+    },
+    "relay-devkit-lite": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "app-doctor": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "video-player": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "study-buddy": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    },
+    "locate-map": {
+      "capabilities": [],
+      "provides": [],
+      "events": []
+    }
+  }
+}
