@@ -17,6 +17,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 发布说明需要完整历史（上一版 tag / subtree 并入前的提交）
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -43,6 +46,18 @@ jobs:
             dist/ server/ plugins/ public/ scripts/ package.json package-lock.json README.md
           echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
 
+      # 精简发布说明：简介 + 快速启动，提交记录折叠（scripts/release-notes.sh）
+      - name: Generate release notes
+        id: notes
+        shell: bash
+        run: |
+          bash scripts/release-notes.sh lite > release_notes.md
+          {
+            echo "release_body<<NOTES_EOF"
+            cat release_notes.md
+            echo "NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload Release asset
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lite-v')
         uses: softprops/action-gh-release@v2
@@ -50,6 +65,7 @@ jobs:
           files: ${{ env.ARCHIVE }}
           tag_name: ${{ github.ref_name }}
           name: 'Polaris Lite ${{ github.ref_name }}'
+          body: ${{ steps.notes.outputs.release_body }}
           draft: false
           prerelease: false
           # 重要：绝不覆盖 releases/latest（桌面端自动更新依赖 latest/download/latest.json）

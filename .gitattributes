@@ -12,6 +12,9 @@
 *.toml text eol=lf
 *.sql text eol=lf
 *.html text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
 
 # 二进制
 *.png binary
