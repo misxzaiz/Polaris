@@ -39,7 +39,7 @@
   "devDependencies": {
     "@capacitor/android": "8.6.2",
     "@capacitor/cli": "8.6.2",
-    "@capacitor/core": "8.6.2",
+    "@capacitor/core": "9.2.0",
     "@types/leaflet": "^1.9.23",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
