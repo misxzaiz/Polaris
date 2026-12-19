@@ -57,6 +57,9 @@ fn forced_cli_version(cmd: &str, log_prefix: &str) -> Option<String> {
 pub struct ConfigStore {
     config: Config,
     config_path: PathBuf,
+    /// 运行期临时 Token 覆盖（来自 `POLARIS_DEV_WEB_TOKEN` / `--token`）。
+    /// 仅作用于内存鉴权，落盘 `save()` 时自动还原磁盘真值，杜绝覆盖用户 config.json。
+    persisted_web_token_backup: Option<Option<String>>,
 }
 
 impl ConfigStore {
@@ -94,7 +97,21 @@ impl ConfigStore {
         Ok(Self {
             config,
             config_path,
+            persisted_web_token_backup: None,
         })
+    }
+
+    /// 设置仅内存生效的运行期 Web Token 覆盖（不污染磁盘 config.json）。
+    pub fn set_runtime_web_token_override(&mut self, token: String) {
+        if self.persisted_web_token_backup.is_none() {
+            self.persisted_web_token_backup = Some(self.config.web.token.clone());
+        }
+        self.config.web.token = Some(token);
+    }
+
+    /// 当用户主动显式修改 `web.token` 时，解除运行期覆盖备份并让新 token 正常落盘。
+    pub fn clear_runtime_web_token_override(&mut self) {
+        self.persisted_web_token_backup = None;
     }
 
     /// 查找 claude 命令的完整路径
@@ -203,8 +220,15 @@ impl ConfigStore {
         );
 
         // 原子写入：先写临时文件，再重命名
+        // 若存在运行期 token 覆盖（dev/CLI --token），落盘副本还原磁盘原值，不把临时 token 写进 config.json
         let temp_path = self.config_path.with_extension("json.tmp");
-        let content = serde_json::to_string_pretty(&self.config)?;
+        let content = if let Some(ref original_token) = self.persisted_web_token_backup {
+            let mut to_persist = self.config.clone();
+            to_persist.web.token = original_token.clone();
+            serde_json::to_string_pretty(&to_persist)?
+        } else {
+            serde_json::to_string_pretty(&self.config)?
+        };
         std::fs::write(&temp_path, &content)?;
 
         // Restrict file permissions to owner-only (0600) on Unix to protect the web token
@@ -1043,6 +1067,7 @@ impl ConfigStore {
         Self {
             config,
             config_path: path,
+            persisted_web_token_backup: None,
         }
     }
 }

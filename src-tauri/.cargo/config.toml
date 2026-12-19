@@ -1,43 +1,33 @@
-[build]
-# 使用 mold 链接器加速 debug 构建（如果系统安装了 mold）
-# runner = "mold"
-
-# 使用 LLD 链接器（LLVM），比默认 MSVC 链接器更快
-# 需要安装: rustup component add llvm-tools
 [target.x86_64-pc-windows-msvc]
+# v11.3.0 Windows 编译/链接提速：
+# 1. 移除全局 /OPT:REF,ICF（会强制禁用 MSVC 增量链接并拖慢每次 dev 链接）；
+# 2. 启用 MSVC 增量链接 + 8MB 栈空间（无需 nightly -Z 标志，兼容任意 Windows 开发机）；
+# 3. 配合 Cargo.toml 去掉 staticlib/cdylib 与 git2 vendored-openssl，大幅缩减构建与链接耗时。
 rustflags = [
     "-C", "link-arg=/STACK:8388608",
-    "-C", "link-arg=/OPT:REF,ICF",
 ]
 
-[profile.dev]
-# 保留调试符号
-debug = true
-opt-level = 0
-incremental = true
-# 减少 dev 构建的 codegen units 以加快编译
-codegen-units = 16
-
-[profile.dev.package."*"]
-# 依赖库使用较高优化级别，减少调试时的噪音
+# dev / release 顶层 profile 统一以 src-tauri/Cargo.toml 为单一真源，
+# 避免此处覆盖 Cargo.toml 的 debug=1 与 release 非 panic=abort 契约。
+# 仅对运行时计算密集的热路径依赖保留 O2，其余依赖走 O0 避免首次冷编耗时翻倍。
+[profile.dev.package.rusqlite]
 opt-level = 2
-# 依赖库使用更多 codegen units 以加快编译
-codegen-units = 16
 
-[profile.release]
-# Release 构建优化
-opt-level = 3
-lto = "thin"
-# codegen-units: 1 最优但最慢，16 平衡速度与优化
-# 开发时使用 16，发布前可改为 1 以获得最佳性能
-codegen-units = 16
-# 启用 panic=abort，减小二进制体积并提高性能
-panic = "abort"
-# 启用 strip，移除调试符号以减小体积
-strip = true
-# 增量编译
-incremental = true
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
 
-[profile.release.package."*"]
-# 依赖库使用更多 codegen units 以加快编译
-codegen-units = 16
+[profile.dev.package.tree-sitter]
+opt-level = 2
+
+[profile.dev.package.tree-sitter-java]
+opt-level = 2
+
+[profile.dev.package.similar]
+opt-level = 2
+
+[profile.dev.package.ring]
+opt-level = 2
+
+[profile.dev.package.regex]
+opt-level = 2
+

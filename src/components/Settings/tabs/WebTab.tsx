@@ -91,15 +91,18 @@ export function WebTab({ config, onConfigChange, loading, statusRefreshKey = 0 }
     }
   }, [addressList, selectedAddress]);
 
-  /** 二维码内容：带 Token 的 URL */
+  /** 是否为后端返回的掩码占位（"****xxxx" / "env:..."） */
+  const isMaskedToken = Boolean(web.token && (web.token.startsWith('****') || web.token.startsWith('env:')));
+
+  /** 二维码内容：仅当用户输入了未脱敏明文 Token 时附加到 URL，避免把掩码 "****xxxx" 拼进二维码导致扫码鉴权失败 */
   const qrValue = useMemo(() => {
     const base = selectedAddress;
-    if (web.token) {
+    if (web.token && !isMaskedToken) {
       const sep = base.includes('?') ? '&' : '?';
       return `${base}${sep}token=${encodeURIComponent(web.token)}`;
     }
     return base;
-  }, [selectedAddress, web.token]);
+  }, [selectedAddress, web.token, isMaskedToken]);
 
   const handleOpenInBrowser = async () => {
     setOpeningBrowser(true);
@@ -183,9 +186,13 @@ export function WebTab({ config, onConfigChange, loading, statusRefreshKey = 0 }
             </div>
 
             {/* Token 状态提示 */}
-            {web.token ? (
+            {web.token && !isMaskedToken ? (
               <div className="w-full px-3 py-2 rounded-lg bg-green/5 border border-green/20 text-xs text-green text-center">
                 ✅ 二维码已包含 Token 信息，手机扫码即可自动完成鉴权
+              </div>
+            ) : isMaskedToken ? (
+              <div className="w-full px-3 py-2 rounded-lg bg-primary/5 border border-primary/20 text-xs text-text-secondary text-center">
+                🔒 已启用 Token 保护（安全脱敏，二维码仅含地址，扫码后输入 Token 即可登录）
               </div>
             ) : (
               <div className="w-full px-3 py-2 rounded-lg bg-warning/5 border border-warning/20 text-xs text-warning text-center">

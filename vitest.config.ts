@@ -7,7 +7,15 @@ export default defineConfig({
   plugins: [react()],
   test: {
     globals: true,
+    pool: 'threads',
+    // v11.3.0 测试提速：使用 threads 池 + 纯逻辑单测切 node 环境，仅 .tsx/DOM 依赖测启用 jsdom
     environment: 'jsdom',
+    environmentMatchGlobs: [
+      ['src/utils/**/*.test.ts', 'node'],
+      ['src/types/**/*.test.ts', 'node'],
+      ['src/ai-runtime/**/*.test.ts', 'node'],
+      ['src/session-v2/**/*.test.ts', 'node'],
+    ],
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
     exclude: ['node_modules', 'dist', 'src-tauri'],

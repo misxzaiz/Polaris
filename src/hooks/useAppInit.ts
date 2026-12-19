@@ -31,6 +31,7 @@ import { currentMode } from '@/services/transport';
 import { pluginRegistry } from '../plugin-system';
 import { applyPluginStyles } from '../plugin-system/styles';
 import { browserClearOrphanedSessions } from '@/services/tauri/browserService';
+import { remoteSessionFollower } from '@/services/remoteSessionFollower';
 
 const log = createLogger('AppInit');
 
@@ -47,26 +48,28 @@ export function useAppInit({ onNoWorkspaces }: UseAppInitOptions) {
   const workspaces = useWorkspaceStore(state => state.workspaces);
   const connectionState = useConfigStore(state => state.connectionState);
 
-  // Token 鉴权通过后的初始化逻辑（工作区同步、引擎引导、集成初始化等）
+  // Token 鉴权通过后的初始化逻辑（v11.3.0 分层并行化）：
+  // 1. 首屏关键路径并行：pluginStates / workspace / theme 并行同步 → 会话恢复 → 默认引擎引导 → 准备就绪；
+  // 2. 非关键项（插件发现与自启、集成自动连接、snippets/skills/LSP、终端自启脚本、OPFS 迁移、Agent 预加载）
+  //    在后台并发推进，不阻塞首屏可交互。
   const runPostAuthInit = useRef(async (signal?: AbortSignal) => {
     const { setInitPhase } = useConfigStore.getState();
-    setInitPhase('正在连接 AI 引擎...');
-    await usePluginStore.getState().loadPluginStates();
+    setInitPhase('正在同步工作区与配置...');
 
-    // 从服务端 Config 同步工作区列表（桌面端和 Web 端共享）
-    try {
-      setInitPhase('正在同步工作区...');
-      await useWorkspaceStore.getState().syncFromServer();
-    } catch (err) {
-      log.warn('Workspace sync failed, using local cache', { error: String(err) });
-    }
+    // 1. 首屏前置数据并行同步（互不依赖）
+    await Promise.allSettled([
+      usePluginStore.getState().loadPluginStates().catch((err) => {
+        log.warn('Plugin state load failed', { error: String(err) });
+      }),
+      useWorkspaceStore.getState().syncFromServer().catch((err) => {
+        log.warn('Workspace sync failed, using local cache', { error: String(err) });
+      }),
+      useThemeStore.getState().syncFromRemote().catch((err) => {
+        log.warn('Theme sync failed, using local cache', { error: String(err) });
+      }),
+    ]);
 
-    // 主题集合跨端对账（Phase 3）：DataRoot(cap.kv) 为权威，localStorage 为本端缓存
-    try {
-      await useThemeStore.getState().syncFromRemote();
-    } catch (err) {
-      log.warn('Theme sync failed, using local cache', { error: String(err) });
-    }
+    if (signal?.aborted) return;
 
     // Web 模式兜底：如果同步后仍无工作区，用 workDir 自动创建
     if (currentMode === 'http') {
@@ -87,81 +90,15 @@ export function useAppInit({ onNoWorkspaces }: UseAppInitOptions) {
       }
     }
 
-    const currentWorkspacePath = useWorkspaceStore.getState().getCurrentWorkspace()?.path;
-    try {
-      setInitPhase('正在加载插件...');
-      const result = await discoverInstalledPlugins(currentWorkspacePath);
-      await pluginRegistry.replaceInstalled(result.plugins);
-      // 插件清单加载后，注入已启用插件的样式
-      applyPluginStyles();
-      if (result.errors.length > 0) {
-        log.warn('Plugin discovery completed with errors', { errors: result.errors });
-      }
-    } catch (err) {
-      log.warn('Plugin discovery failed', { error: String(err) });
-    }
-
-    // 启动插件声明的后台服务（autoStart 服务）
-    // 性能开关：pluginAutoStart=false 时跳过自动启动
-    const pluginAutoStart = useConfigStore.getState().config?.performance?.pluginAutoStart ?? false;
-    if (pluginAutoStart) {
-      try {
-        const pluginStates = usePluginStore.getState().pluginStates;
-        const enabledMap: Record<string, { enabled: boolean }> = {};
-        for (const plugin of pluginRegistry.listPlugins()) {
-          const state = pluginStates[plugin.id];
-          const enabled = state ? state.enabled : plugin.enabledByDefault;
-          enabledMap[plugin.id] = { enabled };
-        }
-        const statuses = await pluginServiceManager.autoStartAll(enabledMap, currentWorkspacePath);
-        if (statuses.length > 0) {
-          const store = usePluginServiceStore.getState();
-          store.updateServiceStatuses(statuses);
-          log.info('Plugin services auto-started', { count: statuses.length });
-        }
-      } catch (err) {
-        log.warn('Plugin service autostart failed', { error: String(err) });
-      }
-    } else {
-      log.debug('Plugin service auto-start skipped (performance.pluginAutoStart=false)');
-    }
-
     if (signal?.aborted) return;
     isInitialized.current = true;
 
     // 初始化性能开关热切换监听（config-changed 事件 → 停止已运行的后端守护服务）
-    // 在 config 加载后注册，确保 prev 快照准确（避免 prev 漂移导致误停止）
     perfHotSwitchCleanupRef.current = initPerformanceHotSwitch(
       useConfigStore.getState().config?.performance ?? {},
     );
 
-    // 性能开关 codeEditorLanguages：开启时在 idle 预热全部编辑器语言包，
-    // 使后续打开任意文件时 dynamic import 命中模块缓存、消除首延迟。
-    // 默认关闭（零预加载，打开文件时按扩展名单点 import）。
-    if (useConfigStore.getState().config?.performance?.codeEditorLanguages) {
-      const runPreload = () => {
-        // FE-2: 改动态 import——静态 import Editor.tsx 会把 @codemirror 全家
-        // （manualChunks 钉入单一 codemirror chunk，~1MB）拽回首载；
-        // 预热调用点本就在异步 idle 回调中，加载时机后移不改变语义。
-        import('@/components/Editor/Editor')
-          .then(({ preloadLanguageExtensions }) => preloadLanguageExtensions())
-          .catch((e) =>
-            log.warn('Editor language preload failed', { error: String(e) }),
-          );
-      };
-      // 优先 idle 时预加载，避免与首屏渲染抢资源；不支持 requestIdleCallback 时立即降级
-      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        (window as unknown as { requestIdleCallback: (cb: () => void) => number })
-          .requestIdleCallback(runPreload);
-      } else {
-        runPreload();
-      }
-    }
-
-    // 清理残留的浏览器会话（页面刷新 / HMR 重挂载时，BrowserPanel cleanup 的
-    // browserSetBounds hide 调用可能被取消，导致 native WebView 子窗口残留且可见，
-    // 而 tabStore 不持久化导致没有 BrowserPanel 渲染出来去管理它——表现为
-    // "浏览器置顶盖住界面且关不掉"）。
+    // 清理残留的浏览器会话（异步不阻塞）
     if (currentMode === 'tauri') {
       void browserClearOrphanedSessions().catch((e) =>
         log.warn('Browser orphaned session cleanup failed', { error: String(e) })
@@ -171,103 +108,157 @@ export function useAppInit({ onNoWorkspaces }: UseAppInitOptions) {
     // 绑定语音提醒服务的配置获取
     voiceNotificationService.initialize(() => useConfigStore.getState().config);
 
-    // 获取配置
+    // 2. 关键对话路径：会话管理器 + 默认 AI 引擎
     const config = useConfigStore.getState().config;
     const defaultEngine = config?.defaultEngine || 'claude-code';
 
+    setInitPhase('正在恢复会话...');
     await sessionStoreManager.getState().initialize();
     log.info('SessionStoreManager initialized', { defaultEngine });
 
+    if (signal?.aborted) return;
+
     setInitPhase('正在初始化 AI 引擎...');
-    // 按需初始化传统 AI Engine
     await bootstrapEngines(defaultEngine);
 
-    // 初始化集成管理器
+    // 核心对话区已可交互，立即释放启动遮罩
+    setInitPhase('准备就绪');
+
+    if (signal?.aborted) return;
+
+    // 3. 后台非阻塞并行加载：插件、集成、LSP/Snippets/Skills、终端脚本、OPFS 迁移、Agent 名册
+    const currentWorkspace = useWorkspaceStore.getState().getCurrentWorkspace();
+    const currentWorkspacePath = currentWorkspace?.path;
+
+    // 3a. 插件发现 + 样式注入 + 按配置自启插件后台服务
+    void (async () => {
+      try {
+        const result = await discoverInstalledPlugins(currentWorkspacePath);
+        if (signal?.aborted) return;
+        await pluginRegistry.replaceInstalled(result.plugins);
+        applyPluginStyles();
+        if (result.errors.length > 0) {
+          log.warn('Plugin discovery completed with errors', { errors: result.errors });
+        }
+
+        const pluginAutoStart = useConfigStore.getState().config?.performance?.pluginAutoStart ?? false;
+        if (pluginAutoStart) {
+          const pluginStates = usePluginStore.getState().pluginStates;
+          const enabledMap: Record<string, { enabled: boolean }> = {};
+          for (const plugin of pluginRegistry.listPlugins()) {
+            const state = pluginStates[plugin.id];
+            const enabled = state ? state.enabled : plugin.enabledByDefault;
+            enabledMap[plugin.id] = { enabled };
+          }
+          const statuses = await pluginServiceManager.autoStartAll(enabledMap, currentWorkspacePath);
+          if (statuses.length > 0) {
+            usePluginServiceStore.getState().updateServiceStatuses(statuses);
+            log.info('Plugin services auto-started', { count: statuses.length });
+          }
+        } else {
+          log.debug('Plugin service auto-start skipped (performance.pluginAutoStart=false)');
+        }
+      } catch (err) {
+        log.warn('Plugin discovery / autostart failed', { error: String(err) });
+      }
+    })();
+
+    // 3b. 性能开关 codeEditorLanguages：idle 预热编辑器语言包
+    if (useConfigStore.getState().config?.performance?.codeEditorLanguages) {
+      const runPreload = () => {
+        import('@/components/Editor/Editor')
+          .then(({ preloadLanguageExtensions }) => preloadLanguageExtensions())
+          .catch((e) =>
+            log.warn('Editor language preload failed', { error: String(e) }),
+          );
+      };
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        (window as unknown as { requestIdleCallback: (cb: () => void) => number })
+          .requestIdleCallback(runPreload);
+      } else {
+        runPreload();
+      }
+    }
+
+    // 3c. 集成管理器（QQBot / 飞书 / 钉钉）后台连接
     const qqbotConfig = config?.qqbot ?? null;
     const feishuConfig = config?.feishu ?? null;
     const dingtalkConfig = config?.dingtalk ?? null;
-
     if (qqbotConfig || feishuConfig || dingtalkConfig) {
+      void (async () => {
+        try {
+          const { initialize, startPlatform } = useIntegrationStore.getState();
+          await initialize(qqbotConfig, feishuConfig, dingtalkConfig);
+          if (signal?.aborted) return;
+
+          if (dingtalkConfig && dingtalkConfig.instances.length > 0) {
+            const activeInstance = dingtalkConfig.activeInstanceId
+              ? dingtalkConfig.instances.find(i => i.id === dingtalkConfig.activeInstanceId)
+              : dingtalkConfig.instances.find(i => i.enabled);
+            if (activeInstance && activeInstance.autoConnect !== false) {
+              log.info('自动连接 DingTalk...');
+              await startPlatform('dingtalk');
+            }
+          }
+
+          if (qqbotConfig && qqbotConfig.instances.length > 0) {
+            const activeInstance = qqbotConfig.activeInstanceId
+              ? qqbotConfig.instances.find(i => i.id === qqbotConfig.activeInstanceId)
+              : qqbotConfig.instances.find(i => i.enabled);
+            if (activeInstance && activeInstance.autoConnect !== false) {
+              log.info('自动连接 QQ Bot...');
+              await startPlatform('qqbot');
+            }
+          }
+
+          if (feishuConfig && feishuConfig.instances.length > 0) {
+            const activeInstance = feishuConfig.activeInstanceId
+              ? feishuConfig.instances.find(i => i.id === feishuConfig.activeInstanceId)
+              : feishuConfig.instances.find(i => i.enabled);
+            if (activeInstance && activeInstance.autoConnect !== false) {
+              log.info('自动连接 Feishu...');
+              await startPlatform('feishu');
+            }
+          }
+        } catch (error) {
+          log.error('集成管理器初始化失败', error as Error);
+        }
+      })();
+    }
+
+    // 3d. 设置与辅助数据后台预加载（Snippets / Skills / Integrations / LSP）
+    void (async () => {
       try {
-        const { initialize, startPlatform } = useIntegrationStore.getState();
-        await initialize(qqbotConfig, feishuConfig, dingtalkConfig);
-
-        if (dingtalkConfig && dingtalkConfig.instances.length > 0) {
-          const activeInstance = dingtalkConfig.activeInstanceId
-            ? dingtalkConfig.instances.find(i => i.id === dingtalkConfig.activeInstanceId)
-            : dingtalkConfig.instances.find(i => i.enabled);
-
-          if (activeInstance && activeInstance.autoConnect !== false) {
-            log.info('自动连接 DingTalk...');
-            await startPlatform('dingtalk');
-          }
-        }
-
-        if (qqbotConfig && qqbotConfig.instances.length > 0) {
-          const activeInstance = qqbotConfig.activeInstanceId
-            ? qqbotConfig.instances.find(i => i.id === qqbotConfig.activeInstanceId)
-            : qqbotConfig.instances.find(i => i.enabled);
-
-          if (activeInstance && activeInstance.autoConnect !== false) {
-            log.info('自动连接 QQ Bot...');
-            await startPlatform('qqbot');
-          }
-        }
-
-        if (feishuConfig && feishuConfig.instances.length > 0) {
-          const activeInstance = feishuConfig.activeInstanceId
-            ? feishuConfig.instances.find(i => i.id === feishuConfig.activeInstanceId)
-            : feishuConfig.instances.find(i => i.enabled);
-
-          if (activeInstance && activeInstance.autoConnect !== false) {
-            log.info('自动连接 Feishu...');
-            await startPlatform('feishu');
-          }
-        }
+        const { useLspStore } = await import('@/stores/lspStore');
+        if (signal?.aborted) return;
+        await Promise.allSettled([
+          useSnippetStore.getState().loadSnippets(),
+          useSkillStore.getState().loadSkills(),
+          useIntegrationStore.getState().loadInstances(),
+          useLspStore.getState().loadFromBackend(),
+          useLspStore.getState().init(),
+        ]);
       } catch (error) {
-        log.error('集成管理器初始化失败', error as Error);
+        log.warn('设置数据预加载部分失败', { error: String(error) });
       }
+    })();
+
+    // 3e. 工作区终端自启脚本
+    if (currentWorkspacePath) {
+      void useTerminalStore
+        .getState()
+        .runAutoScripts('app_start', currentWorkspacePath)
+        .catch((error) => {
+          log.warn('终端脚本自动执行失败', { error: String(error) });
+        });
     }
 
-// 预加载设置相关数据
-    try {
-      setInitPhase('正在预加载语言包...');
-      // FE-2: lspStore 静态绑定 @codemirror/lsp-client、@codemirror/view 与
-      // ctrlHoverLink（components/Editor 域），静态 import 会把 codemirror chunk
-      // 拽回首载；改动态 import 使其随 codemirror 一并移出首载。
-      // 初始化本就在 async 流程内，加载时机后移不改变启动时序。
-      const { useLspStore } = await import('@/stores/lspStore');
-      await Promise.all([
-        useSnippetStore.getState().loadSnippets(),
-        useSkillStore.getState().loadSkills(),
-        useIntegrationStore.getState().loadInstances(),
-        // 加载 LSP 持久化配置 —— 必须在启动时执行，否则重启后用户自定义的
-        // 语言服务器（如 Java）不会被加载，打开对应文件时静默失效。
-        useLspStore.getState().loadFromBackend(),
-        // 索引引擎初始化（事件订阅 + 当前 workspace 自动 open）
-        useLspStore.getState().init(),
-      ]);
-    } catch (error) {
-      log.warn('设置数据预加载部分失败', { error: String(error) });
-    }
-
-    const currentWorkspace = useWorkspaceStore.getState().getCurrentWorkspace();
-    if (currentWorkspace?.path) {
-      try {
-        setInitPhase('正在检查终端脚本...');
-        await useTerminalStore.getState().runAutoScripts('app_start', currentWorkspace.path);
-      } catch (error) {
-        log.warn('终端脚本自动执行失败', { error: String(error) });
-      }
-    }
-
-    // OPFS 存量会话上行（幂等，后台静默）：Web 端历史会话统一收敛到服务端存储
+    // 3f. OPFS 存量会话上行（幂等，后台静默）
     void import('@/services/dialogStorage').then(({ maybeAutoMigrateOpfs }) =>
       maybeAutoMigrateOpfs(),
     );
 
-    setInitPhase('准备就绪');
-    // 专家/专家团数据预加载(全局存储,启动即可加载)
+    // 3g. 专家/专家团数据预加载
     if (currentMode === 'tauri' || currentMode === 'http') {
       void import('@/stores/agentStore')
         .then(({ useAgentStore }) => {
@@ -279,6 +270,9 @@ export function useAppInit({ onNoWorkspaces }: UseAppInitOptions) {
         })
         .catch((err) => log.warn('Agent data load failed', { error: String(err) }));
     }
+
+    // 3h. 鉴权通过后启动跨端会话跟随（start 内部幂等，Web 模式不再在登录页前触发 401/WS）
+    remoteSessionFollower.start();
   });
 
   // 初始化配置（只执行一次）
@@ -307,15 +301,18 @@ export function useAppInit({ onNoWorkspaces }: UseAppInitOptions) {
 
     initializeApp();
 
-    // 初始化 CLI 信息事件监听
-    const cleanupCliListeners = useCliInfoStore.getState().initEventListeners();
+    // 初始化 CLI 信息事件监听（仅桌面端立即可挂；Web 模式等鉴权通过后再挂避免提前建 WS）
+    let cleanupCliListeners: (() => void) | null = null;
+    if (currentMode === 'tauri') {
+      cleanupCliListeners = useCliInfoStore.getState().initEventListeners();
+    }
 
     return () => {
       cancelled = true;
       controller.abort();
       const { cleanup } = useIntegrationStore.getState();
       cleanup();
-      cleanupCliListeners();
+      cleanupCliListeners?.();
       perfHotSwitchCleanupRef.current?.();
       // 关闭所有 LSP 语言服务器进程，避免遗留子进程
       // FE-2: lspStore 已改动态加载（切断首载静态链），unmount 清理同样走动态

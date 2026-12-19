@@ -16,9 +16,10 @@ use crate::contracts::{AuditEntry, AuditSink, Source};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 审计链起始哈希（空链的 prev_hash）
@@ -310,6 +311,184 @@ impl FileAuditSink {
         state.last_hash = record.record_hash;
         state.count += 1;
         Ok(())
+    }
+
+    /// 异步批量写盘版审计通道（v11.3.0）：
+    /// - `append()` 仅做 O(1) channel 投递，绝不阻塞 `router_dispatch` 热路径；
+    /// - 独立后台线程持 `BufWriter<File>` 批量写入（最多聚合 64 条或 200ms 刷盘一次）；
+    /// - 运行期字节计数达到 `max_bytes`（如 64MB）时自动归档轮转并从 `GENESIS_HASH` 起新链。
+    pub fn open_async(path: &Path, max_bytes: u64) -> Result<AsyncFileAuditSink, String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建审计目录失败: {}", e))?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| format!("打开审计文件失败: {}", e))?;
+        let initial_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let (last_hash, tail_count) = scan_tail_last_hash(path, TAIL_SCAN_BYTES);
+        let count = std::sync::Arc::new(AtomicU64::new(tail_count));
+        let count_bg = count.clone();
+        let path_owned = path.to_path_buf();
+        let (tx, rx) = mpsc::channel::<AuditEntry>();
+
+        std::thread::Builder::new()
+            .name("audit-sink-writer".to_string())
+            .spawn(move || {
+                const MAX_BATCH: usize = 64;
+                const FLUSH_INTERVAL: Duration = Duration::from_millis(200);
+
+                let mut writer = BufWriter::with_capacity(64 * 1024, file);
+                let mut current_bytes = initial_bytes;
+                let mut cur_hash = last_hash;
+                let mut pending_in_buf: usize = 0;
+                let mut last_flush = Instant::now();
+
+                let write_one = |entry: AuditEntry,
+                                 writer: &mut BufWriter<File>,
+                                 cur_hash: &mut String,
+                                 current_bytes: &mut u64|
+                 -> Result<(), String> {
+                    let source = source_kind(&entry.source);
+                    let prev_hash = cur_hash.clone();
+                    let record_hash = record_hash_of(
+                        entry.timestamp_ms,
+                        &entry.capability.0,
+                        source,
+                        &entry.action,
+                        &prev_hash,
+                        entry.detail.as_deref(),
+                        entry.duration_ms,
+                    );
+                    let record = AuditRecord {
+                        timestamp_ms: entry.timestamp_ms,
+                        capability: entry.capability.0,
+                        source: source.to_string(),
+                        action: entry.action,
+                        prev_hash,
+                        record_hash: record_hash.clone(),
+                        detail: entry.detail,
+                        duration_ms: entry.duration_ms,
+                    };
+                    let mut line = serde_json::to_string(&record)
+                        .map_err(|e| format!("审计序列化失败: {}", e))?;
+                    line.push('\n');
+                    writer
+                        .write_all(line.as_bytes())
+                        .map_err(|e| format!("审计写入失败: {}", e))?;
+                    *current_bytes = current_bytes.saturating_add(line.len() as u64);
+                    *cur_hash = record_hash;
+                    Ok(())
+                };
+
+                loop {
+                    let first = if pending_in_buf == 0 {
+                        match rx.recv() {
+                            Ok(entry) => Some(entry),
+                            Err(_) => break,
+                        }
+                    } else {
+                        let remain = FLUSH_INTERVAL.saturating_sub(last_flush.elapsed());
+                        match rx.recv_timeout(remain) {
+                            Ok(entry) => Some(entry),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                let _ = writer.flush();
+                                break;
+                            }
+                        }
+                    };
+
+                    if let Some(entry) = first {
+                        if let Err(e) = write_one(entry, &mut writer, &mut cur_hash, &mut current_bytes) {
+                            tracing::warn!("[AuditSink] 异步写入失败: {}", e);
+                        } else {
+                            pending_in_buf += 1;
+                            count_bg.fetch_add(1, Ordering::Relaxed);
+                        }
+                        // 非阻塞拉取同批剩余条目
+                        while pending_in_buf < MAX_BATCH {
+                            match rx.try_recv() {
+                                Ok(next) => {
+                                    if let Err(e) = write_one(next, &mut writer, &mut cur_hash, &mut current_bytes) {
+                                        tracing::warn!("[AuditSink] 异步写入失败: {}", e);
+                                        break;
+                                    }
+                                    pending_in_buf += 1;
+                                    count_bg.fetch_add(1, Ordering::Relaxed);
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+
+                    if pending_in_buf > 0
+                        && (pending_in_buf >= MAX_BATCH || last_flush.elapsed() >= FLUSH_INTERVAL)
+                    {
+                        if let Err(e) = writer.flush() {
+                            tracing::warn!("[AuditSink] 异步刷盘失败: {}", e);
+                        }
+                        pending_in_buf = 0;
+                        last_flush = Instant::now();
+
+                        // 运行期大小轮转：超过 max_bytes 时归档并重新起链
+                        if max_bytes > 0 && current_bytes > max_bytes {
+                            // 先释放旧句柄以便 Windows rename 成功
+                            drop(writer);
+                            match archive_oversized_legacy(&path_owned, max_bytes) {
+                                ArchiveOutcome::Archived(dst) => {
+                                    tracing::info!(
+                                        "[AuditSink] 运行期审计文件已轮转归档: {}",
+                                        dst.display()
+                                    );
+                                    cur_hash = GENESIS_HASH.to_string();
+                                }
+                                ArchiveOutcome::RenameFailed => {
+                                    tracing::warn!("[AuditSink] 运行期轮转改名失败，继续追加当前文件");
+                                }
+                                ArchiveOutcome::NotOversized => {}
+                            }
+                            match OpenOptions::new().create(true).append(true).open(&path_owned) {
+                                Ok(new_file) => {
+                                    current_bytes = new_file.metadata().map(|m| m.len()).unwrap_or(0);
+                                    writer = BufWriter::with_capacity(64 * 1024, new_file);
+                                }
+                                Err(e) => {
+                                    tracing::error!("[AuditSink] 轮转后重开审计文件失败: {}", e);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("启动审计写线程失败: {}", e))?;
+
+        Ok(AsyncFileAuditSink {
+            tx: Mutex::new(tx),
+            count,
+        })
+    }
+}
+
+/// 异步批量落盘型审计通道（生产主路由使用，零阻塞热路径）
+pub struct AsyncFileAuditSink {
+    tx: Mutex<mpsc::Sender<AuditEntry>>,
+    count: std::sync::Arc<AtomicU64>,
+}
+
+impl AsyncFileAuditSink {
+    pub fn count(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
+    }
+}
+
+impl AuditSink for AsyncFileAuditSink {
+    fn append(&self, entry: &AuditEntry) -> Result<(), String> {
+        let tx = self.tx.lock().map_err(|e| format!("审计通道锁失败: {}", e))?;
+        tx.send(entry.clone())
+            .map_err(|e| format!("审计通道已关闭: {}", e))
     }
 }
 
@@ -647,6 +826,29 @@ mod tests {
         assert!(new_line.contains("\"detail\":\"action=run\""), "detail 应落盘");
         assert!(new_line.contains("\"durationMs\":42"), "durationMs 应落盘");
         assert!(!content.contains("SECRET"), "token 明文仍不落盘");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn async_sink_batches_and_verifies_chain() {
+        let path = tmp_path("async_chain");
+        let sink = FileAuditSink::open_async(&path, 64 * 1024 * 1024).unwrap();
+        sink.append(&entry("dispatch.ok")).unwrap();
+        sink.append(&entry("dispatch.ok.2")).unwrap();
+        sink.append(&entry("dispatch.ok.3")).unwrap();
+        // 等待后台写线程完成刷盘（200ms 周期 + 余量）
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let Ok(total) = verify_chain(&path) {
+                if total == 3 {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert_eq!(verify_chain(&path).unwrap(), 3, "异步批量写入的 3 条审计记录应通过链校验");
+        assert_eq!(sink.count(), 3);
+        drop(sink);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

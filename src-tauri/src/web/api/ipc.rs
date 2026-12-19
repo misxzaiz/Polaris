@@ -232,10 +232,19 @@ pub async fn handle_ipc_bridge(
         }
 
         // ── Config helpers ─────────────────────────────────────────────────
-        "set_work_dir" => dispatch_set_work_dir(&state, &args),
+        "set_work_dir" => dispatch_set_work_dir(&state, &args).await,
         "reset_cli_config" => dispatch_reset_cli_config(&state).await,
         "set_personal_hub_session" => dispatch_set_personal_hub_session(&state, &args),
         "get_personal_hub_session_token" => dispatch_get_personal_hub_session_token(&state),
+        "test_model_profile_connection" => dispatch_test_model_profile_connection(&state, &args).await,
+        "fetch_models_for_profile" => dispatch_fetch_models_for_profile(&state, &args).await,
+        "agnes_get_config" => dispatch_agnes_get_config(),
+        "agnes_save_config" => dispatch_agnes_save_config(&args),
+        "agnes_generate_image" => dispatch_agnes_generate_image(&args).await,
+        "agnes_create_video" => dispatch_agnes_create_video(&args).await,
+        "agnes_query_video" => dispatch_agnes_query_video(&args).await,
+        "add_claude_permission_rules" => dispatch_add_claude_permission_rules(&args).await,
+        "cli_extract_structured" => dispatch_cli_extract_structured(&state, &args).await,
 
         // ── File Explorer ──────────────────────────────────────────────────
         "read_directory" => dispatch_read_directory(&args).await,
@@ -396,6 +405,7 @@ pub async fn handle_ipc_bridge(
             Ok(Json(serde_json::json!({ "status": "ok" })))
         }
         "fs_watch_stop" => dispatch_fs_watch_stop(&state),
+        "fs_watch_status" => Ok(Json(serde_json::json!({ "watching": false, "path": null }))),
 
         // ── MCP Manager ────────────────────────────────────────────────────
         "mcp_list_servers" => dispatch_mcp_list_servers(&state, &args),
@@ -1396,14 +1406,20 @@ async fn dispatch_get_all_integration_status(state: &AppState) -> Result<Json<Va
 // Config helpers
 // ═══════════════════════════════════════════════════════════════════════════
 
-fn dispatch_set_work_dir(state: &AppState, args: &Value) -> Result<Json<Value>, WebError> {
+async fn dispatch_set_work_dir(state: &AppState, args: &Value) -> Result<Json<Value>, WebError> {
     let path: Option<String> = args.get("path")
         .and_then(|v| v.as_str())
         .map(String::from);
-    let mut store = state.lock_config()?;
-    let mut config = store.get().clone();
-    config.work_dir = path.map(std::path::PathBuf::from);
-    store.update(config).map_err(|e| WebError::Internal(e.to_string()))?;
+    let next_config = {
+        let mut store = state.lock_config()?;
+        let mut config = store.get().clone();
+        config.work_dir = path.map(std::path::PathBuf::from);
+        store.update(config).map_err(|e| WebError::Internal(e.to_string()))?;
+        store.get().clone()
+    };
+    let mut registry = state.engine_registry.lock().await;
+    registry.refresh_all_configs(next_config);
+    drop(registry);
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
 
@@ -1420,7 +1436,10 @@ async fn dispatch_reset_cli_config(state: &AppState) -> Result<Json<Value>, WebE
     let mut registry = state.engine_registry.lock().await;
     registry.refresh_all_configs(next_config.clone());
     drop(registry);
-    Ok(Json(serde_json::json!({ "status": "ok", "config": next_config })))
+    // 与桌面 Tauri 命令对齐：直接返回裸 Config（避免前端 configStore 把外层包装写进 config）
+    serde_json::to_value(next_config)
+        .map(Json)
+        .map_err(|e| WebError::Internal(format!("序列化失败: {e}")))
 }
 
 /// 写入 Personal Hub session token（供 MCP server 认证 Supabase）
@@ -1446,11 +1465,137 @@ fn dispatch_set_personal_hub_session(
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
 
-/// 读取当前 Personal Hub session token 状态（供 Web 端诊断/MCP 配置页）
+/// 读取当前 Personal Hub session token 状态（与前端 Promise<boolean> 对齐）
 fn dispatch_get_personal_hub_session_token(state: &AppState) -> Result<Json<Value>, WebError> {
     let store = state.lock_config()?;
     let has_token = !store.get().personal_hub.session_token.is_empty();
-    Ok(Json(serde_json::json!({ "hasToken": has_token })))
+    Ok(Json(Value::Bool(has_token)))
+}
+
+/// 解析 Remote 前端传入的 ModelProfile（若 apiKey 为哨兵 `__POLARIS_MASKED__`，从后端配置还原真实密钥）
+fn resolve_remote_profile_secret(
+    state: &AppState,
+    mut profile: crate::models::config::ModelProfile,
+) -> Result<crate::models::config::ModelProfile, WebError> {
+    if profile.api_key == "__POLARIS_MASKED__" {
+        let store = state.lock_config()?;
+        if let Some(existing) = store.get().model_profiles.iter().find(|p| p.id == profile.id) {
+            profile.api_key = existing.api_key.clone();
+        }
+    }
+    Ok(profile)
+}
+
+async fn dispatch_test_model_profile_connection(
+    state: &AppState,
+    args: &Value,
+) -> Result<Json<Value>, WebError> {
+    let profile: crate::models::config::ModelProfile = serde_json::from_value(
+        args.get("profile").cloned().unwrap_or(Value::Null),
+    )
+    .map_err(|e| WebError::BadRequest(format!("Invalid profile: {e}")))?;
+    let profile = resolve_remote_profile_secret(state, profile)?;
+    json_result!(crate::services::ModelProfileService::test_connection(&profile).await)
+}
+
+async fn dispatch_fetch_models_for_profile(
+    state: &AppState,
+    args: &Value,
+) -> Result<Json<Value>, WebError> {
+    let profile: crate::models::config::ModelProfile = serde_json::from_value(
+        args.get("profile").cloned().unwrap_or(Value::Null),
+    )
+    .map_err(|e| WebError::BadRequest(format!("Invalid profile: {e}")))?;
+    let profile = resolve_remote_profile_secret(state, profile)?;
+    json_result!(crate::services::ModelProfileService::fetch_models(&profile).await)
+}
+
+fn dispatch_agnes_get_config() -> Result<Json<Value>, WebError> {
+    json_result!(crate::commands::agnes::agnes_get_config_impl())
+}
+
+fn dispatch_agnes_save_config(args: &Value) -> Result<Json<Value>, WebError> {
+    let opt = |k: &str| args.get(k).and_then(|v| v.as_str()).map(String::from);
+    json_result!(crate::commands::agnes::agnes_save_config_impl(
+        opt("apiKey"),
+        opt("apiBase"),
+        opt("imageModel"),
+        opt("videoModel"),
+        opt("defaultSize"),
+    ))
+}
+
+async fn dispatch_agnes_generate_image(args: &Value) -> Result<Json<Value>, WebError> {
+    let prompt = require_string(args, "prompt")?;
+    let size = args.get("size").and_then(|v| v.as_str()).map(String::from);
+    let response_format = args.get("responseFormat").and_then(|v| v.as_str()).map(String::from);
+    let images: Option<Vec<String>> = args
+        .get("images")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|i| i.as_str().map(String::from)).collect());
+    json_result!(
+        crate::commands::agnes::agnes_generate_image_impl(prompt, size, images, response_format).await
+    )
+}
+
+async fn dispatch_agnes_create_video(args: &Value) -> Result<Json<Value>, WebError> {
+    let prompt = require_string(args, "prompt")?;
+    let u32_opt = |k: &str| args.get(k).and_then(|v| v.as_u64()).map(|n| n as u32);
+    let u64_opt = |k: &str| args.get(k).and_then(|v| v.as_u64());
+    let str_opt = |k: &str| args.get(k).and_then(|v| v.as_str()).map(String::from);
+    let images: Option<Vec<String>> = args
+        .get("images")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|i| i.as_str().map(String::from)).collect());
+    json_result!(
+        crate::commands::agnes::agnes_create_video_impl(
+            prompt,
+            u32_opt("width"),
+            u32_opt("height"),
+            u32_opt("numFrames"),
+            u32_opt("frameRate"),
+            str_opt("image"),
+            images,
+            str_opt("mode"),
+            u64_opt("seed"),
+            str_opt("negativePrompt"),
+            u64_opt("numInferenceSteps"),
+        )
+        .await
+    )
+}
+
+async fn dispatch_agnes_query_video(args: &Value) -> Result<Json<Value>, WebError> {
+    let video_id = require_string(args, "videoId")?;
+    json_result!(crate::commands::agnes::agnes_query_video_impl(video_id).await)
+}
+
+async fn dispatch_add_claude_permission_rules(args: &Value) -> Result<Json<Value>, WebError> {
+    let kind = require_string(args, "kind")?;
+    let rules: Vec<String> = args
+        .get("rules")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|i| i.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    json_result!(crate::commands::claude_settings::add_claude_permission_rules(rules, kind).await)
+}
+
+async fn dispatch_cli_extract_structured(
+    state: &AppState,
+    args: &Value,
+) -> Result<Json<Value>, WebError> {
+    let prompt = require_string(args, "prompt")?;
+    let schema_json = require_string(args, "schemaJson")?;
+    let workspace_dir = args.get("workspaceDir").and_then(|v| v.as_str()).map(String::from);
+    let model = args.get("model").and_then(|v| v.as_str()).map(String::from);
+    let claude_path = state.lock_config()?.get().resolve_claude_cmd();
+    let res = tokio::task::spawn_blocking(move || {
+        let svc = crate::services::cli_info_service::CliInfoService::new(claude_path);
+        svc.extract_structured(&prompt, &schema_json, workspace_dir.as_deref(), model.as_deref())
+    })
+    .await
+    .map_err(|e| WebError::Internal(format!("extract_structured join error: {e}")))?;
+    json_result!(res)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1582,22 +1727,15 @@ async fn dispatch_download_file_binary(args: &Value) -> Result<Json<Value>, WebE
 // 实现走 LspConfigRepository 直读写（config_dir/lsp/servers.json），
 // 与桌面端 commands::lsp.rs 同一持久化路径。注意【每次调用构建新鲜仓库实例】
 // 而非复用 state.lsp_config 长驻缓存：桌面端（主实例）与本 Web 实例可能同时
-// 编辑同一文件，长驻缓存的整表覆盖写会拿陈旧快照 clobber 掉对方写入；
-// 每次从磁盘现读现写（文件仅数 KB）则天然收敛到最新状态。
+// ═══════════════════════════════════════════════════════════════════════════
+// LSP 配置管理（统一复用 AppState.lsp_config 共享仓库，与桌面命令同源）
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// 每次调用新建 LSP 配置仓库（现读磁盘，避免跨实例陈旧缓存覆盖）
-fn lsp_config_repo(state: &AppState) -> Result<crate::services::lsp_config_repository::LspConfigRepository, WebError> {
-    let config_dir = state
-        .app_config_dir
-        .get()
-        .cloned()
-        .unwrap_or_else(|| crate::services::data_root::data_root().config_dir());
-    Ok(crate::services::lsp_config_repository::LspConfigRepository::new(&config_dir))
-}
-
 fn dispatch_lsp_config_list(state: &AppState) -> Result<Json<Value>, WebError> {
-    let repo = lsp_config_repo(state)?;
+    let repo = state
+        .lsp_config
+        .lock()
+        .map_err(|e| WebError::Internal(e.to_string()))?;
     serde_json::to_value(repo.list().to_vec())
         .map(Json)
         .map_err(|e| WebError::Internal(format!("Serialization error: {}", e)))
@@ -1637,14 +1775,20 @@ fn dispatch_lsp_config_upsert(state: &AppState, args: &Value) -> Result<Json<Val
         enabled: entry.enabled,
         mode: entry.mode,
     };
-    let mut repo = lsp_config_repo(state)?;
+    let mut repo = state
+        .lsp_config
+        .lock()
+        .map_err(|e| WebError::Internal(e.to_string()))?;
     repo.upsert(entry)?;
     Ok(Json(Value::Null))
 }
 
 fn dispatch_lsp_config_remove(state: &AppState, args: &Value) -> Result<Json<Value>, WebError> {
     let id = require_string(args, "id")?;
-    let mut repo = lsp_config_repo(state)?;
+    let mut repo = state
+        .lsp_config
+        .lock()
+        .map_err(|e| WebError::Internal(e.to_string()))?;
     repo.remove(&id)?;
     Ok(Json(Value::Null))
 }
@@ -1655,7 +1799,10 @@ fn dispatch_lsp_config_toggle(state: &AppState, args: &Value) -> Result<Json<Val
         .get("enabled")
         .and_then(|v| v.as_bool())
         .ok_or_else(|| WebError::BadRequest("Missing required field: enabled".into()))?;
-    let mut repo = lsp_config_repo(state)?;
+    let mut repo = state
+        .lsp_config
+        .lock()
+        .map_err(|e| WebError::Internal(e.to_string()))?;
     repo.set_enabled(&id, enabled)?;
     Ok(Json(Value::Null))
 }
@@ -2148,8 +2295,9 @@ fn dispatch_cli_get_version(state: &AppState) -> Result<Json<Value>, WebError> {
     json_result!(svc.get_version())
 }
 fn dispatch_cli_check_installed(args: &Value) -> Result<Json<Value>, WebError> {
-    let _ = args;
-    Ok(Json(Value::Bool(false)))
+    let cli_name = require_string(args, "cliName")?;
+    let installed = crate::services::cli_info_service::check_cli_installed(&cli_name);
+    Ok(Json(Value::Bool(installed)))
 }
 fn dispatch_cli_find_paths(args: &Value) -> Result<Json<Value>, WebError> {
     let cli_name = require_string(args, "cliName")?;
@@ -2157,8 +2305,9 @@ fn dispatch_cli_find_paths(args: &Value) -> Result<Json<Value>, WebError> {
     Ok(Json(serde_json::to_value(paths).unwrap_or_default()))
 }
 fn dispatch_cli_get_version_for(args: &Value) -> Result<Json<Value>, WebError> {
-    let _ = args;
-    Ok(Json(Value::Null))
+    let cli_name = require_string(args, "cliName")?;
+    let version = crate::services::cli_info_service::get_cli_version(&cli_name).ok();
+    Ok(Json(serde_json::to_value(version).unwrap_or(Value::Null)))
 }
 async fn dispatch_baidu_translate(args: &Value) -> Result<Json<Value>, WebError> {
     let text = require_string(args, "text")?;
@@ -2172,7 +2321,19 @@ fn dispatch_find_claude_paths() -> Result<Json<Value>, WebError> {
 }
 fn dispatch_validate_claude_path(args: &Value) -> Result<Json<Value>, WebError> {
     let p = require_string(args, "path")?;
-    json_result!(crate::services::config_store::ConfigStore::validate_claude_path(p))
+    let res = match crate::services::config_store::ConfigStore::validate_claude_path(p) {
+        Ok((valid, error, version)) => serde_json::json!({
+            "valid": valid,
+            "error": error,
+            "version": version,
+        }),
+        Err(_) => serde_json::json!({
+            "valid": false,
+            "error": "验证过程中发生错误",
+            "version": null,
+        }),
+    };
+    Ok(Json(res))
 }
 fn dispatch_detect_claude(state: &AppState) -> Result<Json<Value>, WebError> {
     let store = state.lock_config()?;
@@ -2460,6 +2621,7 @@ async fn dispatch_plugin_set_config(
     })?;
     let result = {
         let mut store = state.lock_config()?;
+        let old_entry = store.get().plugins.get(&plugin_id).cloned();
         let plugins = &mut store.get_mut().plugins;
         let mut current = plugins.get(&plugin_id).cloned().unwrap_or_else(|| {
             serde_json::json!({})
@@ -2470,7 +2632,17 @@ async fn dispatch_plugin_set_config(
             }
         }
         plugins.insert(plugin_id.clone(), current.clone());
-        store.save().map_err(WebError::from)?;
+        if let Err(e) = store.save() {
+            match old_entry {
+                Some(prev) => {
+                    store.get_mut().plugins.insert(plugin_id.clone(), prev);
+                }
+                None => {
+                    store.get_mut().plugins.remove(&plugin_id);
+                }
+            }
+            return Err(WebError::from(e));
+        }
         current
     };
     Ok(Json(result))
@@ -3218,6 +3390,9 @@ async fn dispatch_router_dispatch(state: &AppState, args: &Value) -> Result<Json
     )
     .map_err(|e| WebError::BadRequest(format!("无效的 dispatch 请求: {}", e)))?;
 
+    let is_config_patch = req.target == "cap.config"
+        && req.payload.get("action").and_then(Value::as_str) == Some("patch");
+
     let env = crate::contracts::Envelope {
         id: crate::contracts::MsgId(format!("web-{}", uuid::Uuid::new_v4())),
         source: authenticated_remote_token(state),
@@ -3274,6 +3449,34 @@ async fn dispatch_router_dispatch(state: &AppState, args: &Value) -> Result<Json
         Ok(v) => (true, Some(v), None),
         Err(e) => (false, None, Some(e)),
     };
+
+    // v11.3.0：Web/HTTP 端保存配置后补齐与桌面 `config_patch_via_bus` 一致的副作用链：
+    // 1. 刷新 EngineRegistry（含默认引擎切换）使配置即时生效，无需重启；
+    // 2. 通过 EventBroadcaster 广播 config-changed 事件通知各端。
+    if ok && is_config_patch {
+        if let Ok(latest_cfg) = state.clone_config() {
+            {
+                let mut registry = state.engine_registry.lock().await;
+                registry.refresh_all_configs(latest_cfg.clone());
+                let default_engine = crate::ai::EngineId::parse_any(&latest_cfg.default_engine);
+                let _ = registry.set_default(default_engine);
+            }
+            if let Ok(mut payload) = serde_json::to_value(&latest_cfg) {
+                if let Some(web) = payload.as_object_mut().and_then(|o| o.get_mut("web")) {
+                    if let Some(tok) = web.get_mut("token") {
+                        if tok.is_string() {
+                            *tok = Value::String("****".to_string());
+                        }
+                    }
+                }
+                let msg = serde_json::json!({
+                    "event": "config-changed",
+                    "payload": payload,
+                });
+                let _ = state.event_broadcast.send(msg.to_string());
+            }
+        }
+    }
 
     Ok(Json(serde_json::json!({
         "msgId": reply.msg_id.0,

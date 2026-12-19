@@ -19,9 +19,13 @@ import { ReactNode, useEffect, useRef, useState, useCallback } from 'react'
 import { X, Maximize2, Minimize2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useViewStore, LeftPanelType } from '@/stores/viewStore'
+import { useTerminalStore } from '@/stores/terminalStore'
 import { pluginPanelRegistry } from '@/plugin-system/panelRegistry'
 import { PluginPanelHost } from '../Plugins/PluginPanelHost'
 import { ResizeHandle } from '../Common'
+
+/** 左侧面板保活 LRU 上限（不含默认常驻的 files 及存在活会话的 terminal） */
+const MAX_KEPT_EXTRA_PANELS = 3
 
 interface LeftPanelProps {
   children?: ReactNode
@@ -281,14 +285,28 @@ export function LeftPanelContent({
     ?? (storeActiveType in builtinPanels || pluginPanelRegistry.has(storeActiveType) ? storeActiveType : type)
     ?? (type in builtinPanels || pluginPanelRegistry.has(type) ? type : 'none')
 
-  // 懒挂载集合：已访问过的面板常驻，未访问过的不渲染。
-  // 用 ref 而非 state：挂载集合只增不减，不需要触发重渲染（激活切换已由 store 驱动）。
-  // 初始 `files` 常挂（默认面板，首屏即见）。useState 惰性初始化保证每次渲染引用一致。
-  const mountedRef = useRef<Set<string>>(new Set(['files']))
-  const mounted = mountedRef.current
+  // 存在活跃终端会话时豁免 terminal 面板卸载，避免中断终端视图状态
+  const hasActiveTerminalSessions = useTerminalStore((state) => state.sessions.length > 0)
+
+  // 有界 LRU 懒挂载（v11.3.0）：files 默认常驻，其余面板最多保活最近访问的
+  // MAX_KEPT_EXTRA_PANELS 个（活跃 terminal 豁免），超出卸载释放 DOM 与订阅。
+  const mountedOrderRef = useRef<string[]>(['files'])
+  const order = mountedOrderRef.current
   if (active !== 'none') {
-    mounted.add(active)
+    const idx = order.indexOf(active)
+    if (idx >= 0) {
+      order.splice(idx, 1)
+    }
+    order.push(active)
   }
+  const extraPanels = order.filter(
+    (p) => p !== 'files' && !(p === 'terminal' && hasActiveTerminalSessions),
+  )
+  if (extraPanels.length > MAX_KEPT_EXTRA_PANELS) {
+    const toDrop = new Set(extraPanels.slice(0, extraPanels.length - MAX_KEPT_EXTRA_PANELS))
+    mountedOrderRef.current = order.filter((p) => !toDrop.has(p) || p === active)
+  }
+  const mounted = new Set(mountedOrderRef.current)
 
   // 渲染所有已挂载面板，各包一个显隐 wrapper：切换只切 display，不卸载。
   // wrapper 显隐：active 面板 h-full 撑满，其余 display:none（保活常驻 DOM）。

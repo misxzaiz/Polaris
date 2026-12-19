@@ -92,15 +92,26 @@ export function TopMenuBar({ onToggleRightPanel, rightPanelCollapsed, isCompactM
 
     checkMaximized();
 
-    import('@tauri-apps/api/window').then(({ getCurrentWindow }) => {
-      const window = getCurrentWindow();
-      const unlisten = window.onResized(() => {
+    let cancelled = false;
+    let unlistenFn: (() => void) | null = null;
+
+    import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+      const win = getCurrentWindow();
+      const unlisten = await win.onResized(() => {
         checkMaximized();
       });
-      return unlisten;
+      if (cancelled) {
+        unlisten();
+      } else {
+        unlistenFn = unlisten;
+      }
     }).catch(() => {});
 
-    return () => {};
+    return () => {
+      cancelled = true;
+      unlistenFn?.();
+      unlistenFn = null;
+    };
   }, []);
 
   // 同步置顶状态

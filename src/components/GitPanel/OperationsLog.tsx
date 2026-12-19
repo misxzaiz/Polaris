@@ -41,24 +41,26 @@ function formatDuration(ms: number): string {
 
 const OK_COLOR = 'bg-emerald-500'
 const FAIL_COLOR = 'bg-red-500'
+const EMPTY_OPERATIONS: never[] = []
 
 export function OperationsLog({ workspacePath }: OperationsLogProps) {
   const { t } = useTranslation('git')
   const [open, setOpen] = useState(false)
 
   const operations = useGitStore((s) =>
-    workspacePath ? s.operationsByWs?.[workspacePath] ?? [] : s.operations ?? []
+    workspacePath ? s.operationsByWs?.[workspacePath] ?? EMPTY_OPERATIONS : s.operations ?? EMPTY_OPERATIONS
   )
   const clearOperations = useGitStore((s) => s.clearOperations)
-  const toast = useToastStore()
+  const toastSuccess = useToastStore((s) => s.success)
+  const toastError = useToastStore((s) => s.error)
 
   const handleClear = async () => {
     if (!workspacePath) return
     try {
       await clearOperations(workspacePath)
-      toast.success(t('operations.cleared'))
+      toastSuccess(t('operations.cleared'))
     } catch (err) {
-      toast.error(t('operations.clearFailed'), String(err instanceof Error ? err.message : err))
+      toastError(t('operations.clearFailed'), String(err instanceof Error ? err.message : err))
     }
   }
 

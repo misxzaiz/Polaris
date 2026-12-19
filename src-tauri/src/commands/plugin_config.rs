@@ -56,12 +56,13 @@ pub async fn plugin_set_config(
     let patch_obj = patch.as_object().ok_or_else(|| {
         AppError::ConfigError("插件配置 patch 必须是 JSON 对象".to_string())
     })?;
-    // 读当前值 → 合并 patch → 写回
+    // 读当前值 → 合并 patch → 写回（落盘失败自动回滚内存，防止内存与磁盘分裂）
     let result = {
         let mut store = state
             .config_store
             .lock()
             .map_err(|e| AppError::Unknown(e.to_string()))?;
+        let old_entry = store.get().plugins.get(&plugin_id).cloned();
         let plugins: &mut BTreeMap<String, serde_json::Value> = &mut store.get_mut().plugins;
         let mut current = plugins.get(&plugin_id).cloned().unwrap_or(json!({}));
         if let Some(obj) = current.as_object_mut() {
@@ -70,7 +71,17 @@ pub async fn plugin_set_config(
             }
         }
         plugins.insert(plugin_id.clone(), current.clone());
-        store.save()?;
+        if let Err(e) = store.save() {
+            match old_entry {
+                Some(prev) => {
+                    store.get_mut().plugins.insert(plugin_id.clone(), prev);
+                }
+                None => {
+                    store.get_mut().plugins.remove(&plugin_id);
+                }
+            }
+            return Err(e);
+        }
         current
     };
     Ok(result)

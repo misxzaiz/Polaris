@@ -9,6 +9,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLspStore, type LspServerConfig, type LspConnectionStatus } from '@/stores/lspStore';
 import { useEditorSettingsStore } from '@/stores/editorSettingsStore';
+import { useToastStore } from '@/stores/toastStore';
+import { currentMode } from '@/services/transport';
 import {
   lspConfigUpsert,
   lspConfigRemove,
@@ -144,6 +146,7 @@ type CmdCheck = { checking: boolean; found: boolean | null; path: string | null 
 
 export function LspTab() {
   const { t } = useTranslation('settings');
+  const toastError = useToastStore((s) => s.error);
   const servers = useLspStore((s) => s.servers);
   const status = useLspStore((s) => s.status);
   const toggleServer = useLspStore((s) => s.toggleServer);
@@ -218,6 +221,7 @@ export function LspTab() {
     } catch (err) {
       log.error('Failed to toggle LSP server', undefined, { id, error: String(err) });
       toggleServer(id); // 回滚
+      toastError(t('messages.saveFailed', '保存失败'), err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -230,14 +234,17 @@ export function LspTab() {
     }
   };
 
-  // 删除（先调后端，成功再从 store 移除）
+  // 删除（先调后端，成功再停进程并从 store 移除；Web 模式无本地 LSP 进程跳过 deactivate）
   const handleRemove = async (id: string) => {
     try {
       await lspConfigRemove(id);
-      await deactivateServer(id);
+      if (currentMode === 'tauri') {
+        await deactivateServer(id).catch(() => {});
+      }
       removeServer(id);
     } catch (err) {
       log.error('Failed to remove LSP server', undefined, { id, error: String(err) });
+      toastError(t('messages.saveFailed', '删除失败'), err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -247,7 +254,7 @@ export function LspTab() {
     (addForm.languages?.length ?? 0) > 0 &&
     (isIndexMode || !!addForm.command);
 
-  // 添加自定义服务器
+  // 添加自定义服务器（先落盘再入 store，失败明确提示不留幽灵项）
   const handleAdd = async () => {
     if (!canAdd) return;
     const id = addForm.id?.trim();
@@ -263,13 +270,14 @@ export function LspTab() {
       mode: addForm.mode ?? 'lsp',
     };
     try {
-      addServer(config);
       await lspConfigUpsert(config);
+      addServer(config);
       setShowAdd(false);
       setCmdCheck({ checking: false, found: null, path: null });
       setAddForm({ languages: [], args: [], enabled: true, mode: 'lsp' });
     } catch (err) {
       log.error('Failed to add LSP server', undefined, { error: String(err) });
+      toastError(t('messages.saveFailed', '添加失败'), err instanceof Error ? err.message : String(err));
     }
   };
 

@@ -72,35 +72,27 @@ pub struct AgnesVideoTask {
 }
 
 // ============================================================================
-// 配置读写
+// 配置读写（纯核心实现，Tauri 与 Web HTTP 共用）
 // ============================================================================
 
-#[cfg(feature = "tauri-app")]
-fn config_dir_from_window(_window: &Window) -> Result<PathBuf> {
-    // 统一到数据存储根（DataRoot），与 ConfigStore 一致；
-    // 历史用 window.path().app_config_dir() 导致配置分裂。
-    Ok(crate::services::data_root::data_root().config_dir())
+fn agnes_config_dir() -> PathBuf {
+    crate::services::data_root::data_root().config_dir()
 }
 
-#[cfg(feature = "tauri-app")]
-#[tauri::command]
-pub async fn agnes_get_config(window: Window) -> Result<AgnesConfigView> {
-    let dir = config_dir_from_window(&window)?;
+pub fn agnes_get_config_impl() -> Result<AgnesConfigView> {
+    let dir = agnes_config_dir();
     let config = AgnesConfig::load(&dir);
     Ok(AgnesConfigView::from(&config))
 }
 
-#[cfg(feature = "tauri-app")]
-#[tauri::command]
-pub async fn agnes_save_config(
-    window: Window,
+pub fn agnes_save_config_impl(
     api_key: Option<String>,
     api_base: Option<String>,
     image_model: Option<String>,
     video_model: Option<String>,
     default_size: Option<String>,
 ) -> Result<AgnesConfigView> {
-    let dir = config_dir_from_window(&window)?;
+    let dir = agnes_config_dir();
     let mut config = AgnesConfig::load(&dir);
     if let Some(key) = api_key {
         config.api_key = key;
@@ -127,6 +119,25 @@ pub async fn agnes_save_config(
     }
     config.save(&dir)?;
     Ok(AgnesConfigView::from(&config))
+}
+
+#[cfg(feature = "tauri-app")]
+#[tauri::command]
+pub async fn agnes_get_config(_window: Window) -> Result<AgnesConfigView> {
+    agnes_get_config_impl()
+}
+
+#[cfg(feature = "tauri-app")]
+#[tauri::command]
+pub async fn agnes_save_config(
+    _window: Window,
+    api_key: Option<String>,
+    api_base: Option<String>,
+    image_model: Option<String>,
+    video_model: Option<String>,
+    default_size: Option<String>,
+) -> Result<AgnesConfigView> {
+    agnes_save_config_impl(api_key, api_base, image_model, video_model, default_size)
 }
 
 // ============================================================================
@@ -189,16 +200,13 @@ async fn read_json_response(resp: reqwest::Response) -> Result<Value> {
 // 生图
 // ============================================================================
 
-#[cfg(feature = "tauri-app")]
-#[tauri::command]
-pub async fn agnes_generate_image(
-    window: Window,
+pub async fn agnes_generate_image_impl(
     prompt: String,
     size: Option<String>,
     images: Option<Vec<String>>,
     response_format: Option<String>,
 ) -> Result<AgnesImageResult> {
-    let dir = config_dir_from_window(&window)?;
+    let dir = agnes_config_dir();
     let config = AgnesConfig::load(&dir);
     config.validate()?;
 
@@ -247,15 +255,24 @@ pub async fn agnes_generate_image(
     })
 }
 
+#[cfg(feature = "tauri-app")]
+#[tauri::command]
+pub async fn agnes_generate_image(
+    _window: Window,
+    prompt: String,
+    size: Option<String>,
+    images: Option<Vec<String>>,
+    response_format: Option<String>,
+) -> Result<AgnesImageResult> {
+    agnes_generate_image_impl(prompt, size, images, response_format).await
+}
+
 // ============================================================================
 // 生视频 + 查询
 // ============================================================================
 
-#[cfg(feature = "tauri-app")]
-#[tauri::command]
-#[allow(clippy::too_many_arguments)] // 存量签名：调用方多，参数聚合重构另行立项（AGENTS.md 八）
-pub async fn agnes_create_video(
-    window: Window,
+#[allow(clippy::too_many_arguments)]
+pub async fn agnes_create_video_impl(
     prompt: String,
     width: Option<u32>,
     height: Option<u32>,
@@ -268,7 +285,7 @@ pub async fn agnes_create_video(
     negative_prompt: Option<String>,
     num_inference_steps: Option<u64>,
 ) -> Result<AgnesVideoTask> {
-    let dir = config_dir_from_window(&window)?;
+    let dir = agnes_config_dir();
     let config = AgnesConfig::load(&dir);
     config.validate()?;
 
@@ -355,11 +372,39 @@ pub async fn agnes_create_video(
 
 #[cfg(feature = "tauri-app")]
 #[tauri::command]
-pub async fn agnes_query_video(
-    window: Window,
-    video_id: String,
+#[allow(clippy::too_many_arguments)] // 存量签名：调用方多，参数聚合重构另行立项（AGENTS.md 八）
+pub async fn agnes_create_video(
+    _window: Window,
+    prompt: String,
+    width: Option<u32>,
+    height: Option<u32>,
+    num_frames: Option<u32>,
+    frame_rate: Option<u32>,
+    image: Option<String>,
+    images: Option<Vec<String>>,
+    mode: Option<String>,
+    seed: Option<u64>,
+    negative_prompt: Option<String>,
+    num_inference_steps: Option<u64>,
 ) -> Result<AgnesVideoTask> {
-    let dir = config_dir_from_window(&window)?;
+    agnes_create_video_impl(
+        prompt,
+        width,
+        height,
+        num_frames,
+        frame_rate,
+        image,
+        images,
+        mode,
+        seed,
+        negative_prompt,
+        num_inference_steps,
+    )
+    .await
+}
+
+pub async fn agnes_query_video_impl(video_id: String) -> Result<AgnesVideoTask> {
+    let dir = agnes_config_dir();
     let config = AgnesConfig::load(&dir);
     config.validate()?;
 
@@ -407,6 +452,15 @@ pub async fn agnes_query_video(
         error,
         frames_normalized: None,
     })
+}
+
+#[cfg(feature = "tauri-app")]
+#[tauri::command]
+pub async fn agnes_query_video(
+    _window: Window,
+    video_id: String,
+) -> Result<AgnesVideoTask> {
+    agnes_query_video_impl(video_id).await
 }
 
 // ============================================================================

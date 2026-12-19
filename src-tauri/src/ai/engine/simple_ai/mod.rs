@@ -82,43 +82,21 @@ impl SimpleAIEngine {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             session_counter: std::sync::atomic::AtomicU64::new(0),
         };
-        engine.restore_persisted_sessions();
+        engine.init_session_counter_from_disk();
         engine
     }
 
-    /// 从 `<DataRoot>/simple-ai/sessions/` 恢复历史会话（进程重启后 continue 不丢上下文）。
-    ///
-    /// 恢复的会话 is_running=false、abort 信号复位；继续会话时 `continue_session`
-    /// 会重新标记运行并替换 watch channel。
-    fn restore_persisted_sessions(&self) {
+    /// 启动阶段仅扫描文件名提取最大自增计数器（v11.3.0 懒加载优化）：
+    /// 不再在启动期同步读取/反序列化全部历史会话 JSON；真正需要 continue 时
+    /// 由 `continue_session` 按需调用 `store::load_session` 懒恢复单会话。
+    fn init_session_counter_from_disk(&self) {
         use crate::services::data_root;
         let root = data_root::data_root().root().to_path_buf();
-        let records = store::load_all_sessions(&root);
-        if records.is_empty() {
-            return;
+        let max_counter = store::scan_max_session_counter(&root);
+        if max_counter > 0 {
+            self.session_counter
+                .store(max_counter + 1, std::sync::atomic::Ordering::Relaxed);
         }
-        let mut guard = match self.sessions.try_lock() {
-            Ok(g) => g,
-            Err(_) => {
-                tracing::warn!("[SimpleAI] 启动恢复时 sessions 锁被占用，跳过恢复");
-                return;
-            }
-        };
-        let mut max_counter = 0u64;
-        for (sid, work_dir, messages) in records {
-            if guard.contains_key(&sid) {
-                continue;
-            }
-            let mut session = session::SimpleAISession::new(work_dir.clone());
-            session.messages = messages;
-            guard.insert(sid.clone(), session);
-            // 依据会话 ID 中的自增计数器推进 session_counter，避免恢复后新会话 ID 冲突。
-            if let Some(counter) = parse_session_counter(&sid) {
-                max_counter = max_counter.max(counter);
-            }
-            tracing::info!("[SimpleAI] 已恢复会话: {} (work_dir={})", sid, work_dir);
-        }
-        self.session_counter.store(max_counter + 1, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn next_session_id(&self) -> String {
@@ -154,7 +132,8 @@ impl SimpleAIEngine {
     }
 }
 
-/// 从会话 ID `simple-ai-<ts>-<counter>` 解析自增计数器（恢复时推进 session_counter 用）。
+/// 从会话 ID `simple-ai-<ts>-<counter>` 解析自增计数器（保留供测试使用）。
+#[allow(dead_code)]
 fn parse_session_counter(session_id: &str) -> Option<u64> {
     let last = session_id.rsplit('-').next()?;
     last.parse::<u64>().ok()
@@ -560,6 +539,31 @@ impl AIEngine for SimpleAIEngine {
 
         tokio::spawn(async move {
             tracing::info!("[SimpleAI] continue_session 后台任务启动, session={}", sid);
+
+            // v11.3.0 按需懒恢复：若内存 sessions 中未命中（如进程重启后首次续聊），
+            // 在 blocking 线程池中读取该会话单文件并载入内存。
+            let needs_disk_load = {
+                let guard = sessions.lock().await;
+                !guard.contains_key(&sid)
+            };
+            if needs_disk_load {
+                let sid_for_load = sid.clone();
+                let loaded = tokio::task::spawn_blocking(move || {
+                    let root = crate::services::data_root::data_root().root().to_path_buf();
+                    store::load_session(&root, &sid_for_load)
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some((persisted_work_dir, persisted_messages)) = loaded {
+                    let mut guard = sessions.lock().await;
+                    guard.entry(sid.clone()).or_insert_with(|| {
+                        let mut s = SimpleAISession::new(persisted_work_dir);
+                        s.messages = persisted_messages;
+                        s
+                    });
+                }
+            }
 
             // 引擎级轮次互斥（spec B1）：同一会话的轮次串行化，消除双
             // run_chat_loop 并发（旧轮迟到 SessionEnd 与新轮事件交错、

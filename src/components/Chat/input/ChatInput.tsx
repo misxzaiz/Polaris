@@ -348,7 +348,8 @@ export function ChatInput({
   const [conversationMatches, setConversationMatches] = useState<ConversationSuggestion[]>([])
   const [conversationMode, setConversationMode] = useState(false)
 
-  const { currentWorkspaceId, workspaces } = useWorkspaceStore()
+  const currentWorkspaceId = useWorkspaceStore((s) => s.currentWorkspaceId)
+  const workspaces = useWorkspaceStore((s) => s.workspaces)
   const { fileMatches, searchFiles, clearResults } = useFileSearch()
 
   // 加载历史会话列表（全引擎聚合：后端统一归档所有引擎会话）供 @对话 引用
@@ -375,16 +376,14 @@ export function ChatInput({
       setConversationMatches([])
     }
   }, [])
-  const {
-    setInputLength,
-    setAttachmentCount,
-    setSuggestionMode,
-    speechTranscript,
-    speechCommand,
-    clearSpeechTranscript,
-    setSpeechCommand,
-    setSpeechWakeActive,
-  } = useVoiceInputStore()
+  const setInputLength = useVoiceInputStore((s) => s.setInputLength)
+  const setAttachmentCount = useVoiceInputStore((s) => s.setAttachmentCount)
+  const setSuggestionMode = useVoiceInputStore((s) => s.setSuggestionMode)
+  const speechTranscript = useVoiceInputStore((s) => s.speechTranscript)
+  const speechCommand = useVoiceInputStore((s) => s.speechCommand)
+  const clearSpeechTranscript = useVoiceInputStore((s) => s.clearSpeechTranscript)
+  const setSpeechCommand = useVoiceInputStore((s) => s.setSpeechCommand)
+  const setSpeechWakeActive = useVoiceInputStore((s) => s.setSpeechWakeActive)
 
   // 处理语音识别文字
   useEffect(() => {
@@ -1309,6 +1308,12 @@ export function ChatInput({
     }
     if (!trimmed && attachments.length === 0 && !hasBlocks) return
 
+    // 编辑模式前置拦截：流式期按回车/发送明确提示，不误走上方 isStreaming 排队分支
+    if (editMode && onEditSend && isStreaming) {
+      useToastStore.getState().warning(t('input.editBlockedWhileStreaming', '回复进行中，暂不能发送编辑消息，请稍候'))
+      return
+    }
+
     // 流式回复中：不直接发送，整条入队，session_end / 中断后自动逐条发送
     if (isStreaming) {
       // 本地斜杠命令在流式中忽略（保持原行为：流式中本地命令不执行、不入队）
@@ -1384,6 +1389,8 @@ export function ChatInput({
     // Polaris 本地斜杠命令：/nexus /agent /dispatch /assault → 委托 chatCommandRouter
     const cmd = tryHandleSlashCommand(trimmed, { activeSessionId })
     if (cmd.handled) {
+      // 先快照待物化的引用块，再清空本地输入，修复原先先清 ref 导致 TCB/cap 静默丢失的问题
+      const pendingBlocks = contextBlocksRef.current.slice()
       cancelPersistDraft()
       setLocalText('')
       setLocalAttachments([])
@@ -1393,9 +1400,10 @@ export function ChatInput({
       setHistoryIndex(null)
       resetPromptOptimize()
       if (cmd.sendText) {
-        // 本地斜杠命令发送：当前挂着的引用 chips 一并物化追加在 sendText 末尾
-        //（修复旧分支静默丢弃 TCB 的洞）；prompt 历史照旧记录 sendText 全文
-        const { trailing } = await materializeContextBlocks(contextBlocksRef.current, currentWorkspace?.path)
+        for (const b of pendingBlocks) {
+          useMarqueeStore.getState().removeBlock(b.id)
+        }
+        const { trailing } = await materializeContextBlocks(pendingBlocks, currentWorkspace?.path)
         const sendText = trailing ? `${cmd.sendText}\n\n${trailing}` : cmd.sendText
         void commitPromptHistory(sendText, () =>
           onSend(sendText, currentWorkspace?.path, attachments.length > 0 ? attachments : undefined)
@@ -1607,8 +1615,9 @@ export function ChatInput({
     onCancelEdit,
   ])
 
-  // 点击外部关闭建议
+  // 点击外部关闭建议（仅在建议弹层打开时挂载全局监听，避免每次点击全应用触发无谓重渲染）
   useEffect(() => {
+    if (!showSuggestions) return
     const handleClickOutside = () => {
       setShowSuggestions(false)
       setSuggestionItems([])
@@ -1616,7 +1625,7 @@ export function ChatInput({
 
     document.addEventListener('click', handleClickOutside)
     return () => document.removeEventListener('click', handleClickOutside)
-  }, [])
+  }, [showSuggestions])
 
   const canSend = (value.trim() || attachments.length > 0 || contextBlocksRef.current.length > 0) && !disabled
   // 是否有可提交草稿（与 canSend 内容判定同源）。

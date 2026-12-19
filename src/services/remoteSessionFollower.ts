@@ -29,8 +29,9 @@ import { sessionStoreManager } from '@/stores/conversationStore/sessionStoreMana
 
 const log = createLogger('RemoteSessionFollower')
 
-/** 发现轮询间隔（lifecycle 日志低量，2s 足够「<2s 见会话」验收） */
-const DISCOVERY_INTERVAL_MS = 2000
+/** 发现轮询间隔：有远程活跃会话或面板打开时 3s，空闲退避 15s，页面隐藏暂停 */
+const ACTIVE_DISCOVERY_INTERVAL_MS = 3000
+const IDLE_DISCOVERY_INTERVAL_MS = 15000
 
 /** 跟随视图的单条消息（T1/T2 渲染面） */
 export interface FollowerMessage {
@@ -92,8 +93,12 @@ const store = createStore<RemoteFollowerStoreState>((set, get) => ({
   stopFollower: () => {
     set({ followerStarted: false })
     if (discoveryTimer) {
-      clearInterval(discoveryTimer)
+      clearTimeout(discoveryTimer)
       discoveryTimer = null
+    }
+    if (visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', visibilityHandler)
+      visibilityHandler = null
     }
     if (liveUnlisten) {
       liveUnlisten()
@@ -103,6 +108,10 @@ const store = createStore<RemoteFollowerStoreState>((set, get) => ({
 
   openSession: async (conversationId: string) => {
     set({ viewingConversationId: conversationId })
+    // 打开远程面板时如正在空闲长间隔等待，立刻加速轮询
+    if (get().followerStarted) {
+      scheduleNextPoll()
+    }
     await backfillSession(conversationId)
   },
 
@@ -110,11 +119,43 @@ const store = createStore<RemoteFollowerStoreState>((set, get) => ({
 }))
 
 // ============================================================================
-// 发现：lifecycle 日志轮询
+// 发现：lifecycle 日志轮询（v11.3.0 自适应降频 + 页面隐藏暂停）
 // ============================================================================
 
-let discoveryTimer: ReturnType<typeof setInterval> | null = null
+let discoveryTimer: ReturnType<typeof setTimeout> | null = null
+let visibilityHandler: (() => void) | null = null
 let lastSeq = 0
+
+function computePollIntervalMs(): number {
+  const s = store.getState()
+  if (s.viewingConversationId) return ACTIVE_DISCOVERY_INTERVAL_MS
+  for (const session of s.sessions.values()) {
+    if (session.status === 'running') return ACTIVE_DISCOVERY_INTERVAL_MS
+  }
+  return IDLE_DISCOVERY_INTERVAL_MS
+}
+
+function scheduleNextPoll(): void {
+  if (!store.getState().followerStarted) return
+  if (discoveryTimer) {
+    clearTimeout(discoveryTimer)
+    discoveryTimer = null
+  }
+  if (typeof document !== 'undefined' && document.hidden) {
+    return
+  }
+  const delay = computePollIntervalMs()
+  discoveryTimer = setTimeout(() => {
+    discoveryTimer = null
+    if (!store.getState().followerStarted) return
+    if (typeof document !== 'undefined' && document.hidden) return
+    void pollOnce()
+      .catch((e) => log.debug('发现轮询失败', { error: String(e) }))
+      .finally(() => {
+        scheduleNextPoll()
+      })
+  }, delay)
+}
 
 async function discoveryLoop(): Promise<void> {
   if (discoveryTimer) return
@@ -128,9 +169,24 @@ async function discoveryLoop(): Promise<void> {
   await seedRunningSessions().catch((e) =>
     log.warn('running 会话全量补齐失败', { error: String(e) }),
   )
-  discoveryTimer = setInterval(() => {
-    void pollOnce().catch((e) => log.debug('发现轮询失败', { error: String(e) }))
-  }, DISCOVERY_INTERVAL_MS)
+  if (typeof document !== 'undefined' && !visibilityHandler) {
+    visibilityHandler = () => {
+      if (!store.getState().followerStarted) return
+      if (document.hidden) {
+        if (discoveryTimer) {
+          clearTimeout(discoveryTimer)
+          discoveryTimer = null
+        }
+      } else {
+        // 回到前台立即同步一次并恢复自适应调度
+        void pollOnce()
+          .catch((e) => log.debug('切回前台发现轮询失败', { error: String(e) }))
+          .finally(() => scheduleNextPoll())
+      }
+    }
+    document.addEventListener('visibilitychange', visibilityHandler)
+  }
+  scheduleNextPoll()
 }
 
 /** 冷启动全量：读全部 lifecycle 事件推导当前 running 集合 */

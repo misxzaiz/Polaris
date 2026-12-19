@@ -135,9 +135,23 @@ impl PolicyPermission {
         }
     }
 
-    /// 注入 web 鉴权 token（装配时从 config.web.token 读取；P1-f）
+    /// 注入 web 鉴权 token（装配时与 config 保存后热更新；P1-f）
     pub fn set_web_token(&self, token: Option<String>) {
         *self.web_token.write().unwrap() = token.filter(|t| !t.is_empty());
+    }
+
+    /// 配置变更后热刷新策略规则与 web_token（v11.3.0）：
+    /// 避免在设置页修改 `uiControlEnabled` / `permissions` / `web.token` 后仍需重启才能生效。
+    pub fn reload_from_config(
+        &self,
+        config: Option<&PermissionPolicyConfig>,
+        ui_control_enabled: bool,
+        web_token: Option<String>,
+    ) {
+        let rebuilt = Self::from_config(config, ui_control_enabled);
+        let next_rules = rebuilt.rules.into_inner().unwrap();
+        *self.rules.write().unwrap() = next_rules;
+        self.set_web_token(web_token);
     }
 
     /// source 是否为「已鉴权 Remote」（token 与 web_token 一致且非空）

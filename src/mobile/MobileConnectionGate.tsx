@@ -268,7 +268,15 @@ export function MobileConnectionGate({ children }: MobileConnectionGateProps) {
             </div>
           )}
 
-          <div className="space-y-4">
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!checking && serverInput.trim()) {
+                void saveConnection();
+              }
+            }}
+          >
             <label className="block space-y-2">
               <span className="text-sm text-text-secondary">服务地址</span>
               <input
@@ -329,12 +337,13 @@ export function MobileConnectionGate({ children }: MobileConnectionGateProps) {
               </div>
             )}
 
-            <Button onClick={saveConnection} disabled={checking || !serverInput.trim()} className="w-full">
+            <Button type="submit" disabled={checking || !serverInput.trim()} className="w-full">
               {checking ? '连接中...' : '保存并连接'}
             </Button>
 
             {connected && (
               <Button
+                type="button"
                 onClick={handleDisconnect}
                 variant="danger"
                 className="w-full"
@@ -342,7 +351,7 @@ export function MobileConnectionGate({ children }: MobileConnectionGateProps) {
                 断开当前连接
               </Button>
             )}
-          </div>
+          </form>
         </div>
       </div>
 

@@ -10,7 +10,8 @@
  */
 
 import { useEffect, useRef } from 'react';
-import { listen } from '@/services/transport';
+import { currentMode, listen } from '@/services/transport';
+import { useConfigStore } from '@/stores/configStore';
 import { useTabStore } from '@/stores/tabStore';
 import { eventBus } from '@/services/eventBus';
 import { useViewStore } from '@/stores/viewStore';
@@ -35,9 +36,13 @@ const log = createLogger('AppEvents');
 
 export function useAppEvents() {
   const eventListenerCleanupRef = useRef<(() => void) | null>(null);
+  // HTTP/Web 模式下仅在鉴权成功后注册远端 WS 事件监听，避免登录页前并发建连刷 401/WS 报错
+  const connectionState = useConfigStore((s) => s.connectionState);
+  const canListenRemote = currentMode === 'tauri' || connectionState === 'success';
 
   // 初始化事件路由器
   useEffect(() => {
+    if (!canListenRemote) return;
     let mounted = true;
 
     const router = getEventRouter();
@@ -55,18 +60,20 @@ export function useAppEvents() {
       eventListenerCleanupRef.current?.();
       eventListenerCleanupRef.current = null;
     };
-  }, []);
+  }, [canListenRemote]);
 
   // AI 执行控制台：App 级安装集成执行监听（面板未打开也累计历史）
   useEffect(() => {
+    if (!canListenRemote) return;
     initExecutionConsoleListeners().catch((e) =>
       log.warn('Execution console listeners init failed', { error: String(e) })
     );
-  }, []);
+  }, [canListenRemote]);
 
   // 定时任务到期 → 执行任务（App 级常驻监听，原在 SchedulerPanel 内，
   // 面板未打开时事件无人消费导致任务不执行；handleTaskDue 自带重入保护）
   useEffect(() => {
+    if (!canListenRemote) return;
     const unlistenPromise = listen<TaskDueEvent>('scheduler-task-due', async (event) => {
       const toast = useToastStore.getState();
       try {
@@ -87,18 +94,20 @@ export function useAppEvents() {
     return () => {
       unlistenPromise.then(unlisten => unlisten());
     };
-  }, []);
+  }, [canListenRemote]);
 
   // 派发任务请求（dispatch_task MCP）→ 创建静默后台会话执行
   useEffect(() => {
+    if (!canListenRemote) return;
     return initDispatchTaskListener();
-  }, []);
+  }, [canListenRemote]);
 
   // 插件生命周期事件（plugin.lifecycle）→ 刷新插件状态/清单（App 级常驻，
   // 非 PluginTab 消费方也能感知安装/卸载/更新/开关变化）
   useEffect(() => {
+    if (!canListenRemote) return;
     return initPluginLifecycleSubscriber();
-  }, []);
+  }, [canListenRemote]);
 
   // file:opened → 创建 Editor Tab
   // 窄窗口（isCompact）下 CenterStage 被门控不渲染，tab 静默创建无反馈。
@@ -135,6 +144,7 @@ export function useAppEvents() {
 
   // browser://acquire-request -> create an agent-owned browser tab
   useEffect(() => {
+    if (!canListenRemote) return;
     const unlistenPromise = listen<BrowserAcquireRequest>('browser://acquire-request', async (payload) => {
       try {
         const normalizedUrl = normalizeBrowserUrl(payload.url);
@@ -158,10 +168,11 @@ export function useAppEvents() {
     return () => {
       unlistenPromise.then(unlisten => unlisten());
     };
-  }, []);
+  }, [canListenRemote]);
 
   // browser://activate-tab-request -> focus a browser tab by id
   useEffect(() => {
+    if (!canListenRemote) return;
     const unlistenPromise = listen<{ tabId: string }>('browser://activate-tab-request', (payload) => {
       if (!payload.tabId) return;
       useTabStore.getState().switchTab(payload.tabId);
@@ -170,7 +181,7 @@ export function useAppEvents() {
     return () => {
       unlistenPromise.then(unlisten => unlisten());
     };
-  }, []);
+  }, [canListenRemote]);
 
   // editor:closed → 隐藏编辑器视图
   useEffect(() => {
@@ -186,15 +197,17 @@ export function useAppEvents() {
 
   // 文件系统变更监听
   useEffect(() => {
+    if (!canListenRemote) return;
     const cleanup = initEditorFileChangeListener();
     return cleanup;
-  }, []);
+  }, [canListenRemote]);
 
   // 终端脚本运行状态监听
   useEffect(() => {
+    if (!canListenRemote) return;
     const cleanup = useTerminalStore.getState().initScriptEventListeners();
     return cleanup;
-  }, []);
+  }, [canListenRemote]);
 
   // 工作区切换时清除聊天错误
   useEffect(() => {

@@ -4,6 +4,7 @@
  */
 
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -75,10 +76,22 @@ impl FileWatcherManager {
         self.stop();
 
         let (tx, rx) = mpsc::channel();
+        let watch_root_filter = root.clone();
 
-        // 创建监听器
+        // 创建监听器：在回调前置过滤 IGNORED_DIRS，避免 node_modules/target/.git
+        // 大量事件涌入 channel 唤醒处理线程
         let mut watcher = RecommendedWatcher::new(
             move |res: Result<Event, notify::Error>| {
+                if let Ok(ref event) = res {
+                    let all_ignored = !event.paths.is_empty()
+                        && event
+                            .paths
+                            .iter()
+                            .all(|p| should_ignore(p, &watch_root_filter));
+                    if all_ignored {
+                        return;
+                    }
+                }
                 let _ = tx.send(res);
             },
             Config::default().with_poll_interval(Duration::from_millis(500)),
@@ -161,16 +174,44 @@ impl FileWatcherRunner {
         }
     }
 
-    /// 运行事件处理循环
+    /// 运行事件处理循环（v11.3.0 零闲置唤醒优化）：
+    /// - 无待防抖事件时走阻塞 `rx.recv()`（闲置 0 CPU 唤醒）；
+    /// - 有待发射目录时仅按防抖剩余窗口 `recv_timeout`；
+    /// - `pending_dirs` 用 `HashSet` 去重，避免 O(n²) 扫描。
     fn run(self) {
-        let mut pending_dirs: Vec<String> = Vec::new();
-        let mut last_emit = std::time::Instant::now();
+        let mut pending_dirs: HashSet<String> = HashSet::new();
+        let mut batch_started = std::time::Instant::now();
         let debounce_interval = Duration::from_millis(300);
 
         loop {
-            match self.rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(Ok(event)) => {
-                    // 提取受影响的父目录
+            let received = if pending_dirs.is_empty() {
+                match self.rx.recv() {
+                    Ok(ev) => Some(ev),
+                    Err(_) => break,
+                }
+            } else {
+                let remain = debounce_interval.saturating_sub(batch_started.elapsed());
+                if remain.is_zero() {
+                    None
+                } else {
+                    match self.rx.recv_timeout(remain) {
+                        Ok(ev) => Some(ev),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            tracing::info!("[FileWatcher] 监听通道断开，退出事件循环");
+                            let change = FsChangeEvent {
+                                affected_dirs: pending_dirs.drain().collect(),
+                            };
+                            let _ = self.app_handle.emit("file-system-change", &change);
+                            break;
+                        }
+                    }
+                }
+            };
+
+            match received {
+                Some(Ok(event)) => {
+                    let was_empty = pending_dirs.is_empty();
                     for path in &event.paths {
                         if should_ignore(path, &self.watch_root) {
                             continue;
@@ -185,49 +226,34 @@ impl FileWatcherRunner {
 
                         if let Ok(rel) = parent.strip_prefix(&self.watch_root) {
                             let rel_str = rel.to_string_lossy().replace('\\', "/");
-                            // 根目录变化
                             let dir_key = if rel_str.is_empty() {
                                 ".".to_string()
                             } else {
                                 rel_str
                             };
-                            if !pending_dirs.contains(&dir_key) {
-                                pending_dirs.push(dir_key);
-                            }
+                            pending_dirs.insert(dir_key);
                         }
                     }
+                    if was_empty && !pending_dirs.is_empty() {
+                        batch_started = std::time::Instant::now();
+                    }
                 }
-                Ok(Err(e)) => {
+                Some(Err(e)) => {
                     tracing::warn!("[FileWatcher] 监听事件错误: {:?}", e);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    // 防抖：攒够间隔后发射
-                    if !pending_dirs.is_empty() && last_emit.elapsed() >= debounce_interval {
+                None => {
+                    if !pending_dirs.is_empty() {
                         let change = FsChangeEvent {
-                            affected_dirs: pending_dirs.clone(),
+                            affected_dirs: pending_dirs.drain().collect(),
                         };
-
                         if let Err(e) = self.app_handle.emit("file-system-change", &change) {
                             tracing::warn!("[FileWatcher] 发射事件失败: {:?}", e);
                         }
-
-                        pending_dirs.clear();
-                        last_emit = std::time::Instant::now();
                     }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    tracing::info!("[FileWatcher] 监听通道断开，退出事件循环");
-                    // 发射最后一批事件
-                    if !pending_dirs.is_empty() {
-                        let change = FsChangeEvent {
-                            affected_dirs: pending_dirs,
-                        };
-                        let _ = self.app_handle.emit("file-system-change", &change);
-                    }
-                    break;
                 }
             }
         }
+        tracing::info!("[FileWatcher] 监听通道断开，退出事件循环");
     }
 }
 

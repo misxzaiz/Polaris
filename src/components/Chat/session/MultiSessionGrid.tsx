@@ -121,11 +121,24 @@ export const MultiSessionGrid = memo(forwardRef<MultiSessionGridRef, MultiSessio
       setExpandSessionId(expandSessionId === sessionId ? null : sessionId);
     }, [expandSessionId, setExpandSessionId]);
 
+    const handleCollapseExpand = useCallback(() => {
+      setExpandSessionId(null);
+    }, [setExpandSessionId]);
+
+    // 若展开的会话已被删除/回收，在 effect 中清理 expandSessionId（避免渲染期同步 setState）
+    const expandedSession = useMemo(
+      () => (expandSessionId ? allSessionMetadata.find(m => m.id === expandSessionId) : undefined),
+      [expandSessionId, allSessionMetadata],
+    );
+    useEffect(() => {
+      if (expandSessionId && !expandedSession) {
+        setExpandSessionId(null);
+      }
+    }, [expandSessionId, expandedSession, setExpandSessionId]);
+
     // 展开模式：只显示展开的会话
     if (expandSessionId) {
-      const expandedSession = allSessionMetadata.find(m => m.id === expandSessionId);
       if (!expandedSession) {
-        setExpandSessionId(null);
         return null;
       }
 
@@ -136,7 +149,8 @@ export const MultiSessionGrid = memo(forwardRef<MultiSessionGridRef, MultiSessio
               sessionId={expandSessionId}
               isActive={true}
               isExpanded={true}
-              onToggleExpand={() => setExpandSessionId(null)}
+              onToggleExpand={handleCollapseExpand}
+              onEditMessage={onEditMessage}
             />
           </div>
         </div>

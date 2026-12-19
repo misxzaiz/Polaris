@@ -217,14 +217,22 @@ export function createHttpTransport(
         resolve();
       };
 
+      const closeHandler = () => {
+        ws = null;
+        wsConnecting = null;
+        stopHeartbeat();
+        clearProbe();
+        options?.onStatusChange?.('disconnected');
+        scheduleReconnect();
+      };
+
       const errorHandler = (_ev: Event) => {
         socket.removeEventListener('open', openHandler);
         socket.removeEventListener('error', errorHandler);
+        socket.removeEventListener('close', closeHandler);
         ws = null;
         wsConnecting = null;
         options?.onStatusChange?.('disconnected');
-        // Prevent close handler from also scheduling a reconnect
-        socket.onclose = null;
         reject(new Error('WebSocket connection failed'));
       };
 
@@ -287,14 +295,7 @@ export function createHttpTransport(
         }
       });
 
-      socket.addEventListener('close', () => {
-        ws = null;
-        wsConnecting = null;
-        stopHeartbeat();
-        clearProbe();
-        options?.onStatusChange?.('disconnected');
-        scheduleReconnect();
-      });
+      socket.addEventListener('close', closeHandler);
     });
 
     return wsConnecting;
@@ -356,10 +357,11 @@ export function createHttpTransport(
     connectWs().catch(() => { /* scheduleReconnect called on close */ });
   }
 
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'visible') wakeUp();
+  };
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') wakeUp();
-    });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
   }
   if (typeof window !== 'undefined') {
     window.addEventListener('online', wakeUp);
@@ -444,16 +446,22 @@ export function createHttpTransport(
     },
 
     async listen<T>(event: string, handler: (payload: T) => void): Promise<() => void> {
-      await connectWs();
-
+      // v11.3.0：先登记本地 listeners 并返回 unlisten，再非阻塞建立 WS。
+      // 避免未登录前 WS 握手失败抛出未捕获错误或导致监听注册丢失；
+      // WS 建立后 openHandler 会统一调用 syncSubscriptions() 补齐全部订阅。
       const eventListeners = listeners.get(event);
       const wasEmpty = !eventListeners || eventListeners.size === 0;
       if (!listeners.has(event)) listeners.set(event, new Set());
       listeners.get(event)?.add(handler as (p: unknown) => void);
 
-      // Subscribe on server when first handler for this event type is registered
-      if (wasEmpty) {
-        sendWsMsg({ type: 'subscribe', events: [event] });
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        if (wasEmpty) {
+          sendWsMsg({ type: 'subscribe', events: [event] });
+        }
+      } else if (!intentionalClose && baseUrl) {
+        void connectWs().catch(() => {
+          /* 未登录/后端未就绪时静默等待重连或鉴权后 manualReconnect */
+        });
       }
 
       return () => {
@@ -475,6 +483,13 @@ export function createHttpTransport(
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', wakeUp);
+        window.removeEventListener('focus', wakeUp);
       }
       if (ws) {
         ws.close();

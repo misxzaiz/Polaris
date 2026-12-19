@@ -140,8 +140,8 @@ fn config_schema() -> Vec<SectionSchema> {
         SectionSchema {
             name: "web",
             kind: SectionKind::Object,
-            fields: &["enabled", "host", "port"],
-            // token 属敏感（Locked 语义），写走独立动作（后续 apply_web）
+            // v11.3.0：允许通过设置页修改/清空 token（掩码回写仍走 no-op 保护，不烧毁真值）
+            fields: &["enabled", "host", "port", "token"],
         },
         // modelProfiles / providerGroups 不列入白名单：patch 走透传整体替换
         //（do_patch 第 0 步，与摘旧前 update_config_patch 行为对齐）。
@@ -469,6 +469,13 @@ fn merge_section_value(config: &Config, section: &str, patch_val: &Value) -> Res
                         section, k, section_schema.fields
                     ));
                 }
+                // web.token 传入空串时归一化为 null（清空 token），便于开关无鉴权或重新设置
+                if section == "web" && k == "token" {
+                    if v.as_str().map(|s| s.trim().is_empty()).unwrap_or(false) {
+                        effective.insert(k.clone(), Value::Null);
+                        continue;
+                    }
+                }
                 effective.insert(k.clone(), v.clone());
             }
             // 深层合并：当前值为基底，patch 覆盖（掩码 no-op 字段已剔除，真值不动）
@@ -544,6 +551,16 @@ fn do_get(config: &Config, section: &str, remote: bool) -> Result<Value, String>
         if schema.kind == SectionKind::Locked {
             return Err(format!("section {} 已锁定，不对外读", section));
         }
+        // core 为虚拟逻辑 section：Config 中 defaultEngine/workDir/sessionDir 位于顶层
+        if section == "core" {
+            let mut core_map = serde_json::Map::new();
+            for f in schema.fields {
+                if let Some(fv) = full_obj.get(*f) {
+                    core_map.insert((*f).to_string(), fv.clone());
+                }
+            }
+            return Ok(serde_json::json!({ "section": section, "value": Value::Object(core_map) }));
+        }
         let mut v = full_obj
             .get(section)
             .cloned()
@@ -558,6 +575,16 @@ fn do_get(config: &Config, section: &str, remote: bool) -> Result<Value, String>
         if schema.kind == SectionKind::Locked {
             continue;
         }
+        if schema.name == "core" {
+            let mut core_map = serde_json::Map::new();
+            for f in schema.fields {
+                if let Some(fv) = full_obj.get(*f) {
+                    core_map.insert((*f).to_string(), fv.clone());
+                }
+            }
+            out.insert("core".to_string(), Value::Object(core_map));
+            continue;
+        }
         let mut v = full_obj
             .get(schema.name)
             .cloned()
@@ -568,61 +595,141 @@ fn do_get(config: &Config, section: &str, remote: bool) -> Result<Value, String>
     Ok(Value::Object(out))
 }
 
-/// `patch`：白名单 section 深层合并 → 经 ConfigStore.patch 持久化。
-///
-/// D 阶段扩展：section 若**不在白名单 schema**（即「顶层自由 key」，如
-/// `workspaces`/`chatDisplay`），走**透传**路径 —— `store.patch` 对该顶层
-/// key 整体替换（`merge_json_object` 只并第一层，等价旧 `update_config_patch`
-/// 行为）。这样前端旧 `updateConfigPatch({...顶层对象...})` 的所有字段都能被
-/// cap.config 统一承载，同时白名单 section 仍保持严格校验（越权/字段拒绝）。
-fn do_patch(
-    config_store: &Arc<Mutex<crate::services::config_store::ConfigStore>>,
+/// 对响应中的 `web.token` 脱敏（各来源统一掩码，防止 patch 返回明文导致二次保存校验失配或远端泄露）
+fn mask_web_token_in_full(full: &mut Value) {
+    if let Some(obj) = full.as_object_mut() {
+        if let Some(web) = obj.get_mut("web") {
+            apply_masks("web", web);
+        }
+    }
+}
+
+/// 将单个 section 的变更准备为待合并到 `ConfigStore::patch` 的顶层键值对（不落盘）。
+/// 便于多 key `top_patch` 先全量校验再原子一次落盘。
+fn prepare_top_patch_entries(
+    current: &Config,
     section: &str,
     patch_val: &Value,
     remote: bool,
-) -> Result<Value, String> {
-    // 0. 未知顶层自由 key → 透传整体替换（兼容旧 update_config_patch 语义）
+    out_top_patch: &mut serde_json::Map<String, Value>,
+    explicit_web_token_change: &mut bool,
+) -> Result<(), String> {
     if schema_named(section).is_none() {
-        let mut store = config_store
-            .lock()
-            .map_err(|e| format!("config 锁获取失败: {}", e))?;
-        // Remote 来源：落盘前把读到的脱敏哨兵还原为现值（spec §3），
-        // 哨兵无法还原时拒绝整个 patch——宁可失败也不把哨兵写进 config。
-        let mut patch_val = patch_val.clone();
+        let mut val = patch_val.clone();
         if remote {
-            let current_full = serde_json::to_value(store.get().clone())
+            let current_full = serde_json::to_value(current)
                 .map_err(|e| format!("config 序列化失败: {}", e))?;
-            restore_remote_sentinels(section, &mut patch_val, &current_full)?;
+            restore_remote_sentinels(section, &mut val, &current_full)?;
         }
-        let mut top_patch = serde_json::Map::new();
-        top_patch.insert(section.to_string(), patch_val);
-        let saved = store
-            .patch(Value::Object(top_patch))
-            .map_err(|e| format!("config patch 失败: {}", e))?;
-        return serde_json::to_value(saved).map_err(|e| e.to_string());
+        out_top_patch.insert(section.to_string(), val);
+        return Ok(());
     }
 
-    // 1. 白名单 section 校验（ReadOnly/Locked 拒绝）
     let schema = schema_named(section).ok_or_else(|| format!("未知 section: {}", section))?;
     if matches!(schema.kind, SectionKind::ReadOnly | SectionKind::Locked) {
         return Err(format!("section {} 只读/锁定，不可写", section));
     }
 
-// 2. 持锁：读当前 → 嵌套合并 → 顶层整体写
+    // core 虚拟 section：校验白名单字段后展平写回 Config 顶层字段
+    if section == "core" {
+        let patch_obj = patch_val
+            .as_object()
+            .ok_or_else(|| "section core 的值必须是对象".to_string())?;
+        for (k, v) in patch_obj {
+            if !schema.fields.contains(&k.as_str()) {
+                return Err(format!(
+                    "section core 不允许字段: {}（白名单: {:?}）",
+                    k, schema.fields
+                ));
+            }
+            out_top_patch.insert(k.clone(), v.clone());
+        }
+        return Ok(());
+    }
+
+    // 检查是否显式修改了 web.token（非掩码回写）
+    if section == "web" {
+        if let Some(patch_obj) = patch_val.as_object() {
+            if let Some(tv) = patch_obj.get("token") {
+                let cur_token = current.web.token.as_deref().unwrap_or("");
+                let is_masked_echo = tv.as_str().map(|pv| mask_value(cur_token) == pv).unwrap_or(false);
+                if !is_masked_echo {
+                    *explicit_web_token_change = true;
+                }
+            }
+        }
+    }
+
+    let merged = merge_section_value(current, section, patch_val)?;
+    out_top_patch.insert(section.to_string(), merged);
+    Ok(())
+}
+
+/// 单 section patch：校验 + 合并 → 经 ConfigStore.patch 持久化。
+fn do_patch(
+    config_store: &Arc<Mutex<crate::services::config_store::ConfigStore>>,
+    section: &str,
+    patch_val: &Value,
+    remote: bool,
+) -> Result<(Config, Value), String> {
     let mut store = config_store
         .lock()
         .map_err(|e| format!("config 锁获取失败: {}", e))?;
     let current = store.get().clone();
-    let merged = merge_section_value(&current, section, patch_val)?;
-
-    // 3. 只把合并后的完整 section 对象交给顶层 patch（此时顶层替换安全，
-    //    因为对象已是全量字段）。其他顶层字段一律不动。
     let mut top_patch = serde_json::Map::new();
-    top_patch.insert(section.to_string(), merged);
+    let mut explicit_web_token_change = false;
+    prepare_top_patch_entries(
+        &current,
+        section,
+        patch_val,
+        remote,
+        &mut top_patch,
+        &mut explicit_web_token_change,
+    )?;
+    if explicit_web_token_change {
+        store.clear_runtime_web_token_override();
+    }
     let saved = store
         .patch(Value::Object(top_patch))
         .map_err(|e| format!("config patch 失败: {}", e))?;
-    serde_json::to_value(saved).map_err(|e| e.to_string())
+    let saved_val = serde_json::to_value(&saved).map_err(|e| e.to_string())?;
+    Ok((saved, saved_val))
+}
+
+/// 顶层多 key 原子 patch：在单次持锁内先校验并合并全部 key，再一次性落盘。
+fn do_patch_top_atomic(
+    config_store: &Arc<Mutex<crate::services::config_store::ConfigStore>>,
+    top_obj: &serde_json::Map<String, Value>,
+    remote: bool,
+) -> Result<(Config, Value), String> {
+    let mut store = config_store
+        .lock()
+        .map_err(|e| format!("config 锁获取失败: {}", e))?;
+    let current = store.get().clone();
+    if top_obj.is_empty() {
+        let val = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+        return Ok((current, val));
+    }
+    let mut merged_top = serde_json::Map::new();
+    let mut explicit_web_token_change = false;
+    for (k, v) in top_obj {
+        prepare_top_patch_entries(
+            &current,
+            k,
+            v,
+            remote,
+            &mut merged_top,
+            &mut explicit_web_token_change,
+        )?;
+    }
+    if explicit_web_token_change {
+        store.clear_runtime_web_token_override();
+    }
+    let saved = store
+        .patch(Value::Object(merged_top))
+        .map_err(|e| format!("config patch 失败: {}", e))?;
+    let saved_val = serde_json::to_value(&saved).map_err(|e| e.to_string())?;
+    Ok((saved, saved_val))
 }
 
 impl ConfigCapability {
@@ -696,26 +803,18 @@ impl Capability for ConfigCapability {
                 do_get(config.get(), section, remote)
             }
             "patch" => {
-                // 全源放行（含远程 Web/移动端）：写保护已移除，鉴权靠传输层 token。
-                // 白名单 schema 校验 + 敏感脱敏仍在 do_patch / do_get 内生效。
-                // Remote 来源：哨兵还原（do_patch 内）+ 响应掩码（下方统一处理，
-                // 堵"写回响应带出原文"的旁路）。
                 let remote = matches!(ctx.source(), crate::contracts::Source::Remote { .. });
-                // 顶层对象形态：{ "patch": { key: value, ... } } —— 前端
-                // updateConfigPatch 切换后走此协议（一次 patch 多个顶层 key，
-                // 白名单 section 严格深层合并 / 自由 key 透传 store.patch）。
                 if let Some(top_patch) = params.get("patch") {
                     let top_obj = top_patch.as_object().ok_or_else(|| {
                         "cap.config patch 的 patch 参数必须是对象".to_string()
                     })?;
-                    let mut saved = Value::Null;
-                    for (k, v) in top_obj {
-                        saved = do_patch(&self.config_store, k, v, remote)?;
-                        // 副作用链回调（每个顶层 key 落盘后都触发；on_patch 幂等）
-                        if let Ok(config) = serde_json::from_value::<Config>(saved.clone()) {
-                            (self.on_patch)(&config);
-                        }
+                    let (saved_cfg, mut saved) =
+                        do_patch_top_atomic(&self.config_store, top_obj, remote)?;
+                    if !top_obj.is_empty() {
+                        (self.on_patch)(&saved_cfg);
                     }
+                    // 响应统一脱敏 web.token（避免明文回传前端导致二次保存校验失配或远端泄露）
+                    mask_web_token_in_full(&mut saved);
                     if remote {
                         mask_remote_secrets(&mut saved);
                     }
@@ -728,11 +827,9 @@ impl Capability for ConfigCapability {
                 let value = params
                     .get("value")
                     .ok_or_else(|| "patch 需要 value 参数".to_string())?;
-                let mut saved = do_patch(&self.config_store, section, value, remote)?;
-                // 副作用链回调（上层注入：cascade / refresh / emit）
-                if let Ok(config) = serde_json::from_value::<Config>(saved.clone()) {
-                    (self.on_patch)(&config);
-                }
+                let (saved_cfg, mut saved) = do_patch(&self.config_store, section, value, remote)?;
+                (self.on_patch)(&saved_cfg);
+                mask_web_token_in_full(&mut saved);
                 if remote {
                     mask_remote_secrets(&mut saved);
                 }
@@ -959,13 +1056,19 @@ mod tests {
     }
 
     #[test]
-    fn new_token_value_still_rejected_by_whitelist() {
-        // 掩码豁免不开洞：token 真实写入仍被白名单拒绝（走未来独立动作）
+    fn new_token_value_updates_and_empty_clears_token() {
+        // v11.3.0：WebTab 支持通过 cap.config web section 修改或清空 token；
+        // 掩码回写保持原值（不烧毁），新明文正常写入，空串归一化为 null 清空。
         let config = config_with_web_token("real-token-29++");
-        let patch_val = serde_json::json!({ "enabled": false, "token": "brand-new-token" });
-        let err = merge_section_value(&config, "web", &patch_val)
-            .expect_err("新 token 值必须仍被白名单拒绝");
-        assert!(err.contains("不允许字段") && err.contains("token"), "错误应指明 token: {err}");
+        let patch_val = serde_json::json!({ "enabled": true, "token": "brand-new-token" });
+        let merged = merge_section_value(&config, "web", &patch_val)
+            .expect("新 token 值应允许保存");
+        assert_eq!(merged["token"], "brand-new-token");
+
+        let clear_val = serde_json::json!({ "enabled": true, "token": "   " });
+        let cleared = merge_section_value(&config, "web", &clear_val)
+            .expect("空串应归一化为 null 清空 token");
+        assert!(cleared["token"].is_null());
     }
 
     #[test]
@@ -975,5 +1078,13 @@ mod tests {
         let err = merge_section_value(&config, "web", &patch_val)
             .expect_err("非法非敏感字段维持拒绝");
         assert!(err.contains("foo"), "错误应指明字段: {err}");
+    }
+
+    #[test]
+    fn core_section_reads_top_level_fields() {
+        let mut config = Config::default();
+        config.default_engine = "simple-ai".into();
+        let res = do_get(&config, "core", false).expect("core section 应可读");
+        assert_eq!(res["value"]["defaultEngine"], "simple-ai");
     }
 }

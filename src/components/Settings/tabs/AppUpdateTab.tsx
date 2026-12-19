@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw } from 'lucide-react'
 
@@ -113,6 +113,24 @@ export function AppUpdateTab() {
     }
   }, [loadReleases, t, toast])
 
+  const [localManifestDraft, setLocalManifestDraft] = useState(updateSource?.localManifestPath ?? '')
+  const [customManifestDraft, setCustomManifestDraft] = useState(updateSource?.manifestUrl ?? '')
+  const saveDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    setLocalManifestDraft(updateSource?.localManifestPath ?? '')
+  }, [updateSource?.localManifestPath])
+
+  useEffect(() => {
+    setCustomManifestDraft(updateSource?.manifestUrl ?? '')
+  }, [updateSource?.manifestUrl])
+
+  useEffect(() => {
+    return () => {
+      if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current)
+    }
+  }, [])
+
   const handleSaveSource = async (patch: Partial<UpdateSourcePatch>) => {
     const merged: UpdateSourcePatch = {
       sourceType: updateSource?.sourceType ?? 'github',
@@ -128,6 +146,13 @@ export function AppUpdateTab() {
       const message = error instanceof Error ? error.message : String(error)
       toast.error(t('appUpdate.checkFailed'), message)
     }
+  }
+
+  const scheduleSaveSource = (patch: Partial<UpdateSourcePatch>) => {
+    if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current)
+    saveDebounceRef.current = setTimeout(() => {
+      void handleSaveSource(patch)
+    }, 500)
   }
 
   const handleRunUpdate = async () => {
@@ -186,16 +211,32 @@ export function AppUpdateTab() {
             {updateSource?.sourceType === 'local' ? (
               <input
                 type="text"
-                value={updateSource?.localManifestPath ?? ''}
-                onChange={(e) => handleSaveSource({ localManifestPath: e.target.value })}
+                value={localManifestDraft}
+                onChange={(e) => {
+                  const val = e.target.value
+                  setLocalManifestDraft(val)
+                  scheduleSaveSource({ localManifestPath: val })
+                }}
+                onBlur={() => {
+                  if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current)
+                  void handleSaveSource({ localManifestPath: localManifestDraft })
+                }}
                 placeholder="D:\\dist\\latest.json"
                 className="mt-1 w-full text-sm bg-transparent text-text-primary border border-border-subtle rounded px-1.5 py-0.5 focus:outline-none focus:border-primary"
               />
             ) : updateSource?.sourceType === 'custom' ? (
               <input
                 type="text"
-                value={updateSource?.manifestUrl ?? ''}
-                onChange={(e) => handleSaveSource({ manifestUrl: e.target.value })}
+                value={customManifestDraft}
+                onChange={(e) => {
+                  const val = e.target.value
+                  setCustomManifestDraft(val)
+                  scheduleSaveSource({ manifestUrl: val })
+                }}
+                onBlur={() => {
+                  if (saveDebounceRef.current) clearTimeout(saveDebounceRef.current)
+                  void handleSaveSource({ manifestUrl: customManifestDraft })
+                }}
                 placeholder="https://host/latest.json"
                 className="mt-1 w-full text-sm bg-transparent text-text-primary border border-border-subtle rounded px-1.5 py-0.5 focus:outline-none focus:border-primary"
               />

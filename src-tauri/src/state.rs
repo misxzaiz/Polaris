@@ -448,10 +448,10 @@ pub fn create_app_state(
                 }
                 audit_sink::ArchiveOutcome::NotOversized => {}
             }
-            match FileAuditSink::open(&audit_path) {
+            match FileAuditSink::open_async(&audit_path, 64 * 1024 * 1024) {
                 Ok(sink) => {
                     tracing::info!(
-                        "[AuditSink] dispatch 审计已接线（尾读 {} 行续链，O(1) 启动）",
+                        "[AuditSink] dispatch 审计已接线（异步批量落盘 + 64MB 轮转，尾读 {} 行续链）",
                         sink.count()
                     );
                     Some(Arc::new(sink))
@@ -463,6 +463,7 @@ pub fn create_app_state(
             }
         };
 
+        let perm_for_config = permission.clone();
         let bus = Arc::new(RouterBus::new(
             adapter,
             permission,
@@ -548,15 +549,19 @@ pub fn create_app_state(
             plugin_service_manager.clone(),
             config_dir.clone(),
         )));
-        // cap.config —— 第八步：系统配置统一入口（性能开关试点）。
-        // on_patch：cascade（级联激活 Profile 凭证写 Claude settings.json，同步、无 Tauri
-        // 依赖，桌面/Web 跨模式可用）。refresh/emit 由调用方 tauri command / Web API 补
-        // （桌面 `config_patch_via_bus` 有 AppHandle 全量副作用；Web 桥无 AppHandle，emit 缺
-        // 与 handle_update_settings 现状一致）。
+        // cap.config —— 第八步：系统配置统一入口。
+        // on_patch：
+        // 1. 级联激活 Profile 凭证写 Claude settings.json；
+        // 2. 热更新 PolicyPermission（uiControlEnabled / permissions / web.token），保存即生效无需重启。
         let _ = bus.register_handle(Box::new(ConfigCapability::new(
             config_store_arc.clone(),
-            Box::new(|config: &crate::models::config::Config| {
+            Box::new(move |config: &crate::models::config::Config| {
                 crate::services::ModelProfileService::cascade_active_profile_to_claude(config);
+                perm_for_config.reload_from_config(
+                    config.permissions.as_ref(),
+                    config.ui_control_enabled,
+                    config.web.token.clone(),
+                );
             }),
         )));
         // 第六步：流式能力（平行表，走 dispatch_stream）

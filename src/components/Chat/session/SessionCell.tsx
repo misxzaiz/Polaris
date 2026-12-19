@@ -9,11 +9,12 @@
  */
 
 import { memo, useCallback, useState, useRef, useMemo } from 'react';
+import { useStore } from 'zustand';
 import { useTranslation } from 'react-i18next';
 import { clsx } from 'clsx';
 import { Loader2, XCircle, X, Circle, Maximize2, Minimize2, Square, ArrowUpToLine } from 'lucide-react';
 import { SessionMessagesView } from '../messages/SessionMessagesView';
-import { useSessionMetadataList, useSessionManagerActions } from '@/stores/conversationStore/sessionStoreManager';
+import { useSessionManagerActions } from '@/stores/conversationStore/sessionStoreManager';
 import { useSessionStreaming, useSessionHasPendingQuestion, useSessionHasPendingCards } from '@/stores/conversationStore/useActiveSession';
 import { sessionStoreManager } from '@/stores/conversationStore/sessionStoreManager';
 import { useViewStore } from '@/stores/viewStore';
@@ -60,8 +61,8 @@ export const SessionCell = memo(function SessionCell({
   const chatDisplay = useConfigStore((state) => state.config?.chatDisplay);
   const chatDisplayStyle = useMemo(() => getChatDisplayStyleVars(chatDisplay), [chatDisplay]);
 
-  // 获取会话元数据
-  const sessionMetadata = useSessionMetadataList().find(m => m.id === sessionId);
+  // 精确订阅当前 sessionId 元数据：其他会话更新状态/时间不再触发本格子重渲染
+  const sessionMetadata = useStore(sessionStoreManager, (s) => s.sessionMetadata.get(sessionId));
 
   // 获取流式状态
   const isStreaming = useSessionStreaming(sessionId);

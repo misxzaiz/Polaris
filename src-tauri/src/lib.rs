@@ -157,7 +157,6 @@ async fn config_patch_via_bus(
     let saved_config: Config =
         serde_json::from_value(saved.clone()).map_err(|e| error::AppError::Unknown(e.to_string()))?;
 
-    cascade_active_model_profile(&saved_config);
     refresh_engine_configs(&state, saved_config.clone()).await;
     emit_config_changed(&app_handle, &saved_config).await;
 
@@ -173,6 +172,7 @@ async fn config_patch_via_bus(
 /// 实现委托 `ModelProfileService::cascade_active_profile_to_claude`（services 层，
 /// 桌面/Web 跨模式共用），避免 cap.config `on_patch` 与旧命令双份重复漂移。
 #[cfg(feature = "tauri-app")]
+#[allow(dead_code)]
 fn cascade_active_model_profile(config: &Config) {
     crate::services::ModelProfileService::cascade_active_profile_to_claude(config)
 }
@@ -184,7 +184,9 @@ fn cascade_active_model_profile(config: &Config) {
 #[cfg(feature = "tauri-app")]
 async fn refresh_engine_configs(state: &AppState, new_config: Config) {
     let mut registry = state.engine_registry.lock().await;
+    let default_engine = ai::EngineId::parse_any(&new_config.default_engine);
     registry.refresh_all_configs(new_config);
+    let _ = registry.set_default(default_engine);
 }
 
 /// 单实例/多实例注册点（扩展 trait）。
@@ -443,14 +445,49 @@ pub(crate) fn ip_interface_priority(ip: &str, iface_name: &str) -> u32 {
     10
 }
 
-/// 设置工作目录
+/// 设置工作目录（并刷新引擎配置缓存）
 #[cfg(feature = "tauri-app")]
 #[tauri::command]
-fn set_work_dir(path: Option<String>, state: tauri::State<AppState>) -> Result<()> {
+async fn set_work_dir(path: Option<String>, state: tauri::State<'_, AppState>) -> Result<()> {
+    let next_config = {
+        let mut store = state.config_store.lock()
+            .map_err(|e| error::AppError::Unknown(e.to_string()))?;
+        let path_buf = path.map(|p| p.into());
+        store.set_work_dir(path_buf)?;
+        store.get().clone()
+    };
+    refresh_engine_configs(&state, next_config).await;
+    Ok(())
+}
+
+/// 写入 Personal Hub session token（桌面端补齐，与 Web HTTP 同源）
+#[cfg(feature = "tauri-app")]
+#[tauri::command]
+fn set_personal_hub_session(session_token: String, state: tauri::State<'_, AppState>) -> Result<()> {
+    let token = session_token.trim().to_string();
     let mut store = state.config_store.lock()
         .map_err(|e| error::AppError::Unknown(e.to_string()))?;
-    let path_buf = path.map(|p| p.into());
-    store.set_work_dir(path_buf)
+    let mut config = store.get().clone();
+    config.personal_hub.session_token = token;
+    store.update(config)
+}
+
+/// 检查 Personal Hub 是否已同步 session token（桌面端补齐）
+#[cfg(feature = "tauri-app")]
+#[tauri::command]
+fn get_personal_hub_session_token(state: tauri::State<'_, AppState>) -> Result<bool> {
+    let store = state.config_store.lock()
+        .map_err(|e| error::AppError::Unknown(e.to_string()))?;
+    Ok(!store.get().personal_hub.session_token.is_empty())
+}
+
+/// 查询聊天会话是否仍在任一引擎中运行（桌面端补齐，与 Web HTTP 同源）
+#[cfg(feature = "tauri-app")]
+#[tauri::command]
+async fn is_chat_session_running(session_id: String, state: tauri::State<'_, AppState>) -> Result<serde_json::Value> {
+    let registry = state.engine_registry.lock().await;
+    let running = registry.is_session_active(&session_id);
+    Ok(serde_json::json!({ "running": running }))
 }
 
 /// 重置 CLI 路径(测试/调试用):
@@ -568,9 +605,9 @@ pub fn run() {
     {
         if let Ok(dev_token) = std::env::var("POLARIS_DEV_WEB_TOKEN") {
             if !dev_token.is_empty() {
-                config_store.get_mut().web.token = Some(dev_token);
+                config_store.set_runtime_web_token_override(dev_token);
                 tracing::info!(
-                    "[Dev] Web token overridden by POLARIS_DEV_WEB_TOKEN (not persisted to config.json)"
+                    "[Dev] Web token overridden by POLARIS_DEV_WEB_TOKEN (isolated from config.json persistence)"
                 );
             }
         }
@@ -655,109 +692,39 @@ pub fn run() {
                     .router
                     .register_streaming(Arc::new(crate::services::router::StreamEchoCapability));
 
-                // 桌面 chat-event 中继：订阅广播通道（总线流式与同步直发两条路径
-                // 都经同一 EventBroadcaster），→ Tauri emit。
-                // 旧命令层的 window.emit 双发语义由此承接（step7 §A2）。
-                // 完成通知已移至前端按需调用 notify_session_complete（审计 1.5 根因：
-                // 此处曾对任何端的 session_end 无条件弹系统通知，手机/web 跑完的
-                // 会话桌面也弹——改为前端事件命中本端 store 且非静默时才通知）。
+                // 桌面统一事件中继（v11.3.0 合并优化）：
+                // 原来对同一个 EventBroadcaster 起 4 个独立任务，每条广播帧无条件
+                // 做 4 次 serde_json::from_str::<Value>。合并为单任务后：先做轻量
+                // 子串快筛，非目标事件直接跳过反序列化；命中时仅解析一次并按事件名透传。
                 {
                     let mut raw_rx = state.event_broadcast.subscribe();
                     let handle = app.handle().clone();
                     tauri::async_runtime::spawn(async move {
+                        const RELAY_EVENTS: [&str; 4] = [
+                            "chat-event",
+                            "plugin.service.status",
+                            "git-undo-snapshot",
+                            "git-operation",
+                        ];
                         loop {
                             match raw_rx.recv().await {
                                 Ok(msg) => {
-                                    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&msg) else { continue };
-                                    if parsed.get("event").and_then(|e| e.as_str()) != Some("chat-event") {
+                                    if !RELAY_EVENTS.iter().any(|name| msg.contains(name)) {
                                         continue;
                                     }
-                                    let Some(payload) = parsed.get("payload") else { continue };
-                                    let _ = handle.emit("chat-event", payload);
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                                Err(_) => break,
-                            }
-                        }
-                    });
-                }
-
-                // 插件服务状态回推中继（P1-3，2026-10-24 审计）：总线事件
-                // `plugin.service.status` → Tauri emit（WS 侧 EventBroadcaster 直达）。
-                // 前端 pluginLifecycleSubscriber 回填 pluginServiceStore。
-                {
-                    let mut raw_rx = state.event_broadcast.subscribe();
-                    let handle = app.handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        loop {
-                            match raw_rx.recv().await {
-                                Ok(msg) => {
-                                    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&msg) else { continue };
-                                    if parsed.get("event").and_then(|e| e.as_str()) != Some("plugin.service.status") {
-                                        continue;
-                                    }
-                                    let Some(payload) = parsed.get("payload") else { continue };
-                                    let _ = handle.emit("plugin.service.status", payload);
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                                Err(_) => break,
-                            }
-                        }
-                    });
-                }
-
-                // 桌面 git-undo-snapshot 中继：cap.git 危险操作快照事件 → Tauri emit，
-                // 前端 toast「撤销」按钮据此弹出（FR-P2-3）。与 chat-event 同经
-                // EventBroadcaster，只在事件 kind 匹配时透传 payload。
-                {
-                    let mut raw_rx = state.event_broadcast.subscribe();
-                    let handle = app.handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        loop {
-                            match raw_rx.recv().await {
-                                Ok(msg) => {
-                                    let Ok(parsed) =
-                                        serde_json::from_str::<serde_json::Value>(&msg)
-                                    else {
+                                    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&msg) else {
                                         continue;
                                     };
-                                    if parsed.get("event").and_then(|e| e.as_str())
-                                        != Some("git-undo-snapshot")
-                                    {
-                                        continue;
-                                    }
-                                    let Some(payload) = parsed.get("payload") else { continue };
-                                    let _ = handle.emit("git-undo-snapshot", payload);
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                                Err(_) => break,
-                            }
-                        }
-                    });
-                }
-
-                // 桌面 git-operation 中继：cap.git 写动作留痕事件 → Tauri emit，
-                // 前端操作流水面板据此实时追加（FR-P2-4）。与 git-undo-snapshot
-                // 同经 EventBroadcaster，只在事件 kind 匹配时透传 payload。
-                {
-                    let mut raw_rx = state.event_broadcast.subscribe();
-                    let handle = app.handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        loop {
-                            match raw_rx.recv().await {
-                                Ok(msg) => {
-                                    let Ok(parsed) =
-                                        serde_json::from_str::<serde_json::Value>(&msg)
-                                    else {
+                                    let Some(event_name) = parsed.get("event").and_then(|e| e.as_str()) else {
                                         continue;
                                     };
-                                    if parsed.get("event").and_then(|e| e.as_str())
-                                        != Some("git-operation")
-                                    {
+                                    if !RELAY_EVENTS.contains(&event_name) {
                                         continue;
                                     }
-                                    let Some(payload) = parsed.get("payload") else { continue };
-                                    let _ = handle.emit("git-operation", payload);
+                                    let Some(payload) = parsed.get("payload") else {
+                                        continue;
+                                    };
+                                    let _ = handle.emit(event_name, payload);
                                 }
                                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                                 Err(_) => break,
@@ -1061,6 +1028,9 @@ pub fn run() {
             get_server_config,
             set_server_config,
             set_work_dir,
+            set_personal_hub_session,
+            get_personal_hub_session_token,
+            is_chat_session_running,
             reset_cli_config,
             find_claude_paths,
             validate_claude_path,
@@ -1147,6 +1117,13 @@ pub fn run() {
             commands::browser::browser_zoom,
             commands::browser::browser_get_network_info,
             commands::browser::browser_network_requests,
+            commands::browser::browser_wait,
+            commands::browser::browser_scroll,
+            commands::browser::browser_press_key,
+            commands::browser::browser_type_text,
+            commands::browser::browser_set_muted,
+            commands::browser::browser_toggle_reader,
+            commands::browser::browser_save_screenshot,
             commands::browser::browser_storage_get,
             commands::browser::browser_storage_set,
             commands::browser::browser_storage_clear,
@@ -1493,8 +1470,8 @@ pub fn run_web_server(cli_port: Option<u16>, cli_host: Option<String>, cli_token
     // CLI token 覆盖（优先级: CLI args > 环境变量 > 配置文件）。
     // 仅内存覆盖，不持久化到 config.json。
     if let Some(ref t) = cli_token {
-        config_store.get_mut().web.token = Some(t.clone());
-        tracing::info!("[Polaris-Web] Token auth enabled via CLI/env (not persisted)");
+        config_store.set_runtime_web_token_override(t.clone());
+        tracing::info!("[Polaris-Web] Token auth enabled via CLI/env (isolated from config.json persistence)");
     }
 
     // 初始化 AI 引擎注册表

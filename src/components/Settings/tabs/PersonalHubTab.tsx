@@ -34,7 +34,16 @@ export function PersonalHubTab({ config, onConfigChange, loading }: PersonalHubT
   const [showKey, setShowKey] = useState(false)
 
   const update = (patch: Partial<PersonalHubConfig>) => {
-    onConfigChange({ ...config, personalHub: { ...ph, ...patch } })
+    // 保留后端可能存在的 sessionToken（避免设置页保存时把已登录的 Supabase sessionToken 清空）
+    const existing = config.personalHub as (PersonalHubConfig & { sessionToken?: string }) | undefined
+    onConfigChange({
+      ...config,
+      personalHub: {
+        ...DEFAULT_PH,
+        ...(existing ?? {}),
+        ...patch,
+      },
+    })
   }
 
   // 预览默认配置前缀，让用户知道留空时用的是什么（不展示完整 key）

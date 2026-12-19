@@ -1,6 +1,6 @@
 [package]
 name = "polaris"
-version = "11.2.4"
+version = "11.3.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -60,7 +60,9 @@ lsp-index = ["dep:tree-sitter", "dep:tree-sitter-java", "dep:rayon", "dep:xxhash
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "polaris_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# v11.3.0 提速：桌面构建仅需 rlib；保留 staticlib/cdylib 会让每次增量构建重写 1.5GB
+# polaris_lib.lib 与额外链接 polaris_lib.dll（移动端子工程 polaris-mobile 独立维护）。
+crate-type = ["rlib"]
 
 [[bin]]
 name = "polaris"
@@ -106,10 +108,10 @@ glob = "0.3"
 base64 = "0.22"
 urlencoding = "2"
 url = "2"
-# git2 按需依赖（`git` feature）：vendored-openssl 会为每个目标编译 OpenSSL,
-# Android aarch64 交叉编译被其构建脚本阻塞（探路闸门①,plans/mobile-self-contained-spike.md）。
-# 桌面/默认构建含 `git` feature,行为不变;移动/web-only 构建可剔除。
-git2 = { version = "0.18", features = ["vendored-openssl"], optional = true }
+# git2 按需依赖（`git` feature）：services/git 仅使用本地仓库 API，push/pull/fetch
+# 全走系统 git CLI，禁用 default-features 可彻底跳过 vendored-openssl + libssh2 C 编译，
+# 显著提速冷编译并消除交叉编译阻塞。
+git2 = { version = "0.18", default-features = false, optional = true }
 similar = "2.4"
 bitflags = "2.4"
 walkdir = "2"

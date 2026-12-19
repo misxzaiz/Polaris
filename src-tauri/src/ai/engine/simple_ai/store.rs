@@ -96,10 +96,70 @@ pub(crate) fn delete_session(data_root: &Path, session_id: &str) {
     }
 }
 
-/// 扫描存档目录，恢复全部会话（引擎启动时调用）。
+/// 仅扫描存档目录文件名，提取最大自增计数器（不读取文件内容，O(N) 目录遍历）。
+/// 用于启动阶段初始化 `session_counter`，避免冷启动同步反序列化全部历史会话 JSON。
+pub(crate) fn scan_max_session_counter(data_root: &Path) -> u64 {
+    let dir = sessions_root(data_root);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut max_counter = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if let Some(counter) = stem.rsplit('-').next().and_then(|s| s.parse::<u64>().ok()) {
+            max_counter = max_counter.max(counter);
+        }
+    }
+    max_counter
+}
+
+/// 按需读取单个会话存档（continue_session 内存未命中时懒加载）。
+pub(crate) fn load_session(data_root: &Path, session_id: &str) -> Option<(String, Vec<Value>)> {
+    let path = session_file_path(data_root, session_id);
+    if !path.is_file() {
+        return None;
+    }
+    match fs::read_to_string(&path) {
+        Ok(content) => match serde_json::from_str::<SessionRecord>(&content) {
+            Ok(record) => {
+                tracing::info!(
+                    "[SimpleAI] 按需恢复会话存档: {} ({} 条消息)",
+                    session_id,
+                    record.messages.len()
+                );
+                Some((record.work_dir, record.messages))
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "[SimpleAI] 会话存档解析失败: {}: {}",
+                    path.display(),
+                    e
+                );
+                None
+            }
+        },
+        Err(e) => {
+            tracing::warn!(
+                "[SimpleAI] 读取会话存档失败: {}: {}",
+                path.display(),
+                e
+            );
+            None
+        }
+    }
+}
+
+/// 扫描存档目录，恢复全部会话（保留供测试/显式全量恢复使用）。
 ///
 /// 返回 (session_id → (work_dir, messages)) 映射；损坏/不可读的单个存档
 /// 记 warn 跳过，不阻断整体恢复。
+#[allow(dead_code)]
 pub(crate) fn load_all_sessions(
     data_root: &Path,
 ) -> Vec<(String, String, Vec<Value>)> {
@@ -242,5 +302,36 @@ mod tests {
     fn sanitize_filename_replaces_illegal_chars() {
         assert_eq!(sanitize_filename("simple-ai-1700-0"), "simple-ai-1700-0");
         assert_eq!(sanitize_filename("a/b\\c:d*e?f\"g<h>i|j"), "a_b_c_d_e_f_g_h_i_j");
+    }
+
+    #[test]
+    fn scan_counter_and_lazy_load_single_session() {
+        let (_tmp, root) = tmp_root();
+        assert_eq!(scan_max_session_counter(&root), 0);
+
+        save_session(
+            &root,
+            &SessionRecord {
+                session_id: "simple-ai-1700000000000-4".into(),
+                work_dir: "D:/repoA".into(),
+                messages: vec![json!({ "role": "user", "content": "hello" })],
+                updated_at_ms: 1,
+            },
+        );
+        save_session(
+            &root,
+            &SessionRecord {
+                session_id: "simple-ai-1700000000001-17".into(),
+                work_dir: "D:/repoB".into(),
+                messages: vec![json!({ "role": "user", "content": "world" })],
+                updated_at_ms: 2,
+            },
+        );
+
+        assert_eq!(scan_max_session_counter(&root), 17);
+        let loaded = load_session(&root, "simple-ai-1700000000000-4").unwrap();
+        assert_eq!(loaded.0, "D:/repoA");
+        assert_eq!(loaded.1.len(), 1);
+        assert!(load_session(&root, "simple-ai-missing-99").is_none());
     }
 }

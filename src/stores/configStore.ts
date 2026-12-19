@@ -170,10 +170,12 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       await applyConfig(savedConfig);
       set({ config: savedConfig, loading: false });
     } catch (e) {
+      const message = e instanceof Error ? e.message : i18n.t('errors:updateConfigFailed');
       set({
-        error: e instanceof Error ? e.message : i18n.t('errors:updateConfigFailed'),
+        error: message,
         loading: false
       });
+      throw e instanceof Error ? e : new Error(message);
     }
   },
 
@@ -219,10 +221,12 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
       const config = await tauri.getConfig();
       set({ config, loading: false });
     } catch (e) {
+      const message = e instanceof Error ? e.message : i18n.t('errors:setWorkDirFailed');
       set({
-        error: e instanceof Error ? e.message : i18n.t('errors:setWorkDirFailed'),
+        error: message,
         loading: false
       });
+      throw e instanceof Error ? e : new Error(message);
     }
   },
 
@@ -286,22 +290,18 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
         tauri.healthCheck(),
       ]);
       const connectionState = 'success';
-      set({ config, healthStatus: health, loading: false, isConnecting: false, connectionState });
+      set({ config, healthStatus: health, loading: false, isConnecting: false, connectionState, error: null });
       await applyConfig(config);
-
-      // Token 认证成功后，reload 页面以触发完整初始化链路（runPostAuthInit 在
-      // useAppInit useEffect[] 中内联调用），避免 React effect 链的时序竞态。
-      if (connectionState === 'success') {
-        // 给 store 同步和 ConnectingOverlay 卸载一个渲染帧的时间
-        setTimeout(() => {
-          window.location.reload();
-        }, 0);
-      }
     } catch (e: unknown) {
-      // Token still wrong → stay in needsToken state
+      // Token still wrong → stay in needsToken state with visible feedback
       if (isAuthError(e)) {
         storeTokenMd5('');
-        set({ connectionState: 'needsToken', error: null, loading: false, isConnecting: false });
+        set({
+          connectionState: 'needsToken',
+          error: i18n.t('common:connection.tokenInvalid', { defaultValue: 'Token 验证失败，请检查后重试' }),
+          loading: false,
+          isConnecting: false,
+        });
         return;
       }
       set({

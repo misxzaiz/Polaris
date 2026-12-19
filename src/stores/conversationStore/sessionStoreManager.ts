@@ -34,22 +34,21 @@ import { OFFICIAL_API_PROFILE } from '@/types/modelProfile'
 const log = createLogger('SessionStoreManager')
 
 // ============================================================================
-// 受保护会话（AI-1 驱逐豁免 · 规范先于事实）
+// 受保护会话与 LRU 内存收敛（v11.3.0）
 // ============================================================================
 //
-// master-plan AI-1 / C12 预防性修复：本管理器**目前没有**任何 LRU 或数量上限
-// 驱逐策略（会话只在 deleteSession 显式删除时销毁）。这是当前事实，不是设计
-// 保障。未来任何引入「按数量驱逐 / 后台超时回收 / store 数量上限」的改动，
-// 必须先查询 isProtectedSession —— 受保护 kind（面向 GitPanel 等功能面板的
-// 挂载型会话）被静默回收会直接破坏「回流锚点」订阅（建议条失效、用户视角的
-// AI 输出丢失），属于不可接受的隐性故障。
-//
-// 新增受保护 kind 时在此登记；新增驱逐逻辑时必须消费本函数。
+// 保留最近访问的 MAX_CACHED_SESSIONS 个会话完整 store，超出后按 LRU 仅释放
+// 前端内存（调用 dispose() 并移出内存 Map，绝不删除磁盘/后端持久化数据）。
+// 严格豁免：activeSessionId、isProtectedSession(metadata)、isStreaming、
+// backgroundSessionIds 以及 multiSessionIds 网格中展示中的会话。
 
 const PROTECTED_SESSION_KINDS: ReadonlySet<NonNullable<SessionMetadata['kind']>> = new Set([
   'commit-message',
   'git-atomic',
 ])
+
+/** 内存中保留的非豁免会话 store 上限（超出时按 LRU 释放最旧空闲会话） */
+export const MAX_CACHED_SESSIONS = 10
 
 /** 该会话是否受驱逐豁免保护（未来任何回收策略前必查） */
 export function isProtectedSession(metadata: SessionMetadata | undefined): boolean {
@@ -79,7 +78,69 @@ type SessionManagerStore = SessionManagerState & SessionManagerActions
  * 创建 SessionStoreManager store
  */
 function createSessionManagerStore() {
-  return createStore<SessionManagerStore>((set, get) => ({
+  // 记录每个会话最近访问时间戳（仅用于 LRU 排序，不参与 React 渲染）
+  const sessionLastAccessed = new Map<string, number>()
+  const touchSession = (sessionId: string) => {
+    sessionLastAccessed.set(sessionId, Date.now())
+  }
+
+  return createStore<SessionManagerStore>((set, get) => {
+    /**
+     * 按 LRU 回收超出 MAX_CACHED_SESSIONS 的非活跃会话 store（仅释内存，不动磁盘）。
+     */
+    const evictStaleSessionStores = () => {
+      const state = get()
+      if (state.stores.size <= MAX_CACHED_SESSIONS) return
+
+      const multiIds = new Set(useViewStore.getState().multiSessionIds)
+      const bgIds = new Set(state.backgroundSessionIds)
+      const candidates: Array<{ id: string; lastUsed: number }> = []
+
+      for (const [id, convStore] of state.stores.entries()) {
+        if (id === state.activeSessionId) continue
+        if (multiIds.has(id) || bgIds.has(id)) continue
+        const meta = state.sessionMetadata.get(id)
+        if (isProtectedSession(meta)) continue
+        if (convStore.getState().isStreaming) continue
+        candidates.push({ id, lastUsed: sessionLastAccessed.get(id) ?? 0 })
+      }
+
+      const overflow = state.stores.size - MAX_CACHED_SESSIONS
+      if (overflow <= 0 || candidates.length === 0) return
+
+      candidates.sort((a, b) => a.lastUsed - b.lastUsed)
+      const toEvict = candidates.slice(0, overflow)
+      if (toEvict.length === 0) return
+
+      const evictedIds = new Set<string>()
+      for (const { id } of toEvict) {
+        const s = state.stores.get(id)
+        if (s) {
+          try {
+            s.getState().dispose()
+          } catch {
+            // best-effort dispose
+          }
+          evictedIds.add(id)
+          sessionLastAccessed.delete(id)
+        }
+      }
+
+      if (evictedIds.size > 0) {
+        set((curr) => {
+          const newStores = new Map(curr.stores)
+          const newMetadata = new Map(curr.sessionMetadata)
+          for (const id of evictedIds) {
+            newStores.delete(id)
+            newMetadata.delete(id)
+          }
+          return { stores: newStores, sessionMetadata: newMetadata }
+        })
+        log.info('LRU 回收空闲会话内存', { count: evictedIds.size, remaining: get().stores.size })
+      }
+    }
+
+    return {
     // ===== 状态 =====
     stores: new Map<string, ConversationStoreInstance>(),
     activeSessionId: null,
@@ -214,6 +275,9 @@ function createSessionManagerStore() {
         useViewStore.getState().addToMultiView(sessionId)
       }
 
+      touchSession(sessionId)
+      evictStaleSessionStores()
+
       return sessionId
     },
 
@@ -304,6 +368,7 @@ function createSessionManagerStore() {
 
       // 同步从多窗口视图移除
       useViewStore.getState().removeFromMultiView(sessionId)
+      sessionLastAccessed.delete(sessionId)
 
       log.info('删除会话', { sessionId })
     },
@@ -368,6 +433,9 @@ function createSessionManagerStore() {
           targetMetadata.profileMode ?? globalProfileMode,
         )
       }
+
+      touchSession(sessionId)
+      evictStaleSessionStores()
 
       log.info('切换会话', { sessionId })
     },
@@ -957,7 +1025,8 @@ function createSessionManagerStore() {
       set({ isInitialized: true })
       log.info('初始化完成')
     },
-  }))
+    }
+  })
 }
 
 // ============================================================================

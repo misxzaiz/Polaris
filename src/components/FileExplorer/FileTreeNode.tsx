@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, useCallback, useRef } from 'react';
+import { memo, useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, ChevronDown, Folder, Loader2, Copy, FolderOpen, Download, Info } from 'lucide-react';
 import { clsx } from 'clsx';
@@ -50,8 +50,14 @@ export const FileTreeNode = memo<FileTreeNodeProps>(({
     selected_file: storeSelectedFile,
     highlighted_path,
   } = useFileExplorerStore();
-  const { openFile } = useFileEditorStore();
-  const toast = useToastStore();
+  const openFile = useFileEditorStore((s) => s.openFile);
+  // 使用稳定函数引用而非订阅整 toastStore，避免每次弹窗通知导致整棵文件树重渲染
+  const toast = useMemo(() => ({
+    success: (title: string, message?: string) => useToastStore.getState().success(title, message),
+    error: (title: string, message?: string) => useToastStore.getState().error(title, message),
+    info: (title: string, message?: string) => useToastStore.getState().info(title, message),
+    warning: (title: string, message?: string) => useToastStore.getState().warning(title, message),
+  }), []);
 
   const nodeRef = useRef<HTMLDivElement>(null);
 

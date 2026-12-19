@@ -275,6 +275,8 @@ export function useMessageAutoScroll(
 
   /** 强制回到底部并恢复跟随（显式入口：ScrollToBottomButton 等）。 */
   const scrollToBottom = useCallback(() => {
+    // 保护窗口：smooth 滚动期间中间帧距底仍较大，若不设保护窗口会被 handleScroll 立即误判离开
+    programmaticUntilRef.current = performance.now() + 600;
     if (virtuosoRef.current) {
       virtuosoRef.current.scrollTo({
         top: Number.MAX_SAFE_INTEGER,

@@ -117,20 +117,40 @@ let transport: TransportAdapter = currentMode === 'tauri'
   ? tauriTransport
   : createConfiguredHttpTransport();
 
+interface ActiveRemoteSubscription {
+  event: string;
+  handler: (payload: unknown) => void;
+  unlisten: () => void;
+}
+const activeRemoteSubscriptions = new Set<ActiveRemoteSubscription>();
+
 function rebuildHttpTransport(): void {
   if (currentMode !== 'http') return;
   transport.disconnect?.();
   transport = createConfiguredHttpTransport();
+  // 重建 HTTP transport 后平滑迁移已注册的事件监听，避免自发现/切换服务地址后丢事件
+  for (const sub of activeRemoteSubscriptions) {
+    void transport.listen(sub.event, sub.handler).then((fn) => {
+      if (activeRemoteSubscriptions.has(sub)) {
+        sub.unlisten = fn;
+      } else {
+        fn();
+      }
+    }).catch(() => {});
+  }
 }
 
 /** 供 MobileConnectionGate 在用户保存新服务地址后重建 HTTP transport */
 export const rebuildTransport = rebuildHttpTransport;
 
 // Dev-only: 后端发现文件就绪后重建 HTTP transport。
-// 首次模块初始化时 fetch('/.polaris-dev/server.json') 可能尚未返回，
-// getServerUrl() 会回退到页面 origin(9827)；发现文件到达后需重建以指向真实后端。
-// 仅 dev + VITE_FORCE_HTTP=1 时该事件会被 auth.ts 派发，线上不受影响。
-if (typeof window !== 'undefined' && import.meta.env.DEV && import.meta.env.VITE_FORCE_HTTP === '1') {
+// 与 auth.ts 的 isDevHttpDiscoveryEnabled 对齐：dev 下任意非 Tauri HTTP 环境均响应。
+if (
+  typeof window !== 'undefined' &&
+  import.meta.env.DEV &&
+  currentMode === 'http' &&
+  typeof eventBus?.on === 'function'
+) {
   eventBus.on('polaris:dev-discovery-ready', () => {
     rebuildHttpTransport();
     void transport.manualReconnect?.().catch(() => {});
@@ -288,11 +308,24 @@ export const invoke = <T>(cmd: string, args?: Record<string, unknown>): Promise<
  * Tauri 模式：Tauri event system
  * HTTP 模式：WebSocket 消息分发
  */
-export const listen = <T>(event: string, handler: (p: T) => void): Promise<() => void> => {
+export const listen = async <T>(event: string, handler: (p: T) => void): Promise<() => void> => {
   if (currentMode === 'http' && LOCAL_EVENTS.has(event)) {
-    return Promise.resolve(listenLocal(event, handler));
+    return listenLocal(event, handler);
   }
-  return transport.listen<T>(event, handler);
+  const initialUnlisten = await transport.listen<T>(event, handler);
+  if (currentMode !== 'http') {
+    return initialUnlisten;
+  }
+  const entry: ActiveRemoteSubscription = {
+    event,
+    handler: handler as (payload: unknown) => void,
+    unlisten: initialUnlisten,
+  };
+  activeRemoteSubscriptions.add(entry);
+  return () => {
+    activeRemoteSubscriptions.delete(entry);
+    entry.unlisten();
+  };
 };
 
 /**

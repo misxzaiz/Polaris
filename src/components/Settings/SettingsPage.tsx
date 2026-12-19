@@ -61,8 +61,12 @@ export function SettingsPage({ onClose, initialTab }: SettingsPageProps) {
   const { t } = useTranslation('settings');
   const { t: tCommon } = useTranslation('common');
 
-  const { config, loading, error, updateConfigPatch } = useConfigStore();
-  const { success, error: toastError } = useToastStore();
+  const config = useConfigStore((s) => s.config);
+  const loading = useConfigStore((s) => s.loading);
+  const error = useConfigStore((s) => s.error);
+  const updateConfigPatch = useConfigStore((s) => s.updateConfigPatch);
+  const success = useToastStore((s) => s.success);
+  const toastError = useToastStore((s) => s.error);
 
   const [localConfig, setLocalConfig] = useState<Config | null>(config);
   const baseConfigRef = useRef<Config | null>(config);
@@ -72,20 +76,35 @@ export function SettingsPage({ onClose, initialTab }: SettingsPageProps) {
   const [webStatusRefreshKey, setWebStatusRefreshKey] = useState(0);
   const snippetTabRef = useRef<PromptSnippetTabRef>(null);
 
-  // 同步远程配置到本地：仅在首次加载时执行，避免保存后 useEffect 覆盖 localConfig
-  // 保存操作由 handleSaveCurrentTab 直接管理 localConfig 和 baseConfigRef
+  // 同步远程配置到本地（v11.3.0 增量合并）：
+  // 首次加载全量初始化；此后后端 config 若因外部写入（ThemeTab / AppUpdateTab /
+  // PersonalHub 登录 / cap.config）更新，仅覆盖用户未在本地改动的字段，
+  // 防止过期 baseConfigRef 反向覆盖并发保存的字段。
   const initialLoadDone = useRef(false);
   useEffect(() => {
-    if (config && !initialLoadDone.current) {
+    if (!config) return;
+    if (!initialLoadDone.current) {
       setLocalConfig(config);
       baseConfigRef.current = config;
       initialLoadDone.current = true;
+      return;
     }
+    const prevBase = baseConfigRef.current;
+    setLocalConfig((prevLocal) => {
+      if (!prevLocal || !prevBase) return config;
+      const merged = { ...config };
+      for (const key of Object.keys(prevLocal) as (keyof Config)[]) {
+        if (JSON.stringify(prevLocal[key] ?? null) !== JSON.stringify(prevBase[key] ?? null)) {
+          (merged as Record<string, unknown>)[key] = prevLocal[key];
+        }
+      }
+      return merged;
+    });
+    baseConfigRef.current = config;
   }, [config]);
 
   const topLevelKeysByTab: Partial<Record<SettingsTabId, (keyof Config)[]>> = {
     general: ['language', 'baiduTranslate', 'uiControlEnabled', 'autoLaunch'],
-    theme: ['theme'],
     speech: ['speech', 'tts', 'wakeWord', 'voiceNotification', 'voiceCommands'],
     advanced: ['gitBinPath', 'sessionDir'],
     web: ['web'],
@@ -94,6 +113,9 @@ export function SettingsPage({ onClose, initialTab }: SettingsPageProps) {
     'model-provider': ['modelProfiles', 'activeModelProfileId'],
     performance: ['performance', 'perfMigrationDismissed'],
   };
+
+  /** 当前 Tab 是否需要底部「保存分组」栏（即时生效型 Tab 隐藏无效保存按钮，避免误导） */
+  const hasGroupSaveBar = Boolean(topLevelKeysByTab[activeTab]?.length) || activeTab === 'prompt-snippet';
 
   const hasChanged = (a: unknown, b: unknown) => JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
 
@@ -165,11 +187,29 @@ export function SettingsPage({ onClose, initialTab }: SettingsPageProps) {
     }
   };
 
+  // 取消关闭设置页：将 modelProfileStore 回滚到已持久化的后端快照，避免取消后残留未保存草稿
+  const handleCancel = () => {
+    const persisted = useConfigStore.getState().config;
+    if (persisted) {
+      void import('@/stores/modelProfileStore').then(({ useModelProfileStore }) => {
+        const s = useModelProfileStore.getState();
+        s.setProfiles(persisted.modelProfiles ?? []);
+        s.setActiveProfileId(persisted.activeModelProfileId ?? null);
+      });
+    }
+    onClose();
+  };
+
   // 保存所有配置并关闭
   const handleSaveAndClose = async () => {
-    // 快捷片段表单打开时，先保存片段
+    // 快捷片段表单打开时，先保存片段；校验失败时不继续关闭设置页
     if (activeTab === 'prompt-snippet' && snippetTabRef.current?.isFormOpen) {
-      await snippetTabRef.current.saveForm();
+      try {
+        await snippetTabRef.current.saveForm();
+      } catch (err) {
+        toastError(t('messages.saveFailed'), err instanceof Error ? err.message : String(err));
+        return;
+      }
     }
 
     if (!localConfig) return;
@@ -207,7 +247,7 @@ export function SettingsPage({ onClose, initialTab }: SettingsPageProps) {
         <div className="flex items-center gap-3">
           <Button
             variant="ghost"
-            onClick={onClose}
+            onClick={handleCancel}
             disabled={saving}
           >
             {tCommon('actions.cancel')}
@@ -336,21 +376,23 @@ export function SettingsPage({ onClose, initialTab }: SettingsPageProps) {
 
             </div>
 
-          {/* 底部保存按钮 - 支持分组保存 */}
-          <div className="px-3 sm:px-6 py-3 sm:py-4 border-t border-border-subtle">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-text-tertiary">
-                {t('currentGroup', '当前分组：{{name}}', { name: t(TAB_TITLE_KEYS[activeTab]) })}
-              </span>
-              <Button
-                variant="secondary"
-                onClick={handleSaveCurrentTab}
-                disabled={saving || loading}
-              >
-                {saving ? tCommon('status.saving') : t('saveTab', '保存{{name}}', { name: t(TAB_TITLE_KEYS[activeTab]) })}
-              </Button>
+          {/* 底部保存按钮 - 仅对需要手动保存的分组显示 */}
+          {hasGroupSaveBar && (
+            <div className="px-3 sm:px-6 py-3 sm:py-4 border-t border-border-subtle">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-text-tertiary">
+                  {t('currentGroup', '当前分组：{{name}}', { name: t(TAB_TITLE_KEYS[activeTab]) })}
+                </span>
+                <Button
+                  variant="secondary"
+                  onClick={handleSaveCurrentTab}
+                  disabled={saving || loading}
+                >
+                  {saving ? tCommon('status.saving') : t('saveTab', '保存{{name}}', { name: t(TAB_TITLE_KEYS[activeTab]) })}
+                </Button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

@@ -1180,49 +1180,66 @@ impl PluginService {
         }
 
         let pids: Vec<u32> = if cfg!(windows) {
-            // Windows 用 wmic 按命令行匹配
-            // 转义 LIKE 中的特殊字符：% → [%], _ → [_]
-            let escaped = plugin_dir
-                .replace('\\', "\\\\")
-                .replace('%', "[%]")
-                .replace('_', "[_]");
-            let filter = format!("commandline like '%{}%'", escaped);
-            let output = Command::new("wmic")
-                .args([
-                    "process",
-                    "where",
-                    &filter,
-                    "get",
-                    "processid",
-                    "/format:csv",
-                ])
+            // Windows 11 已弃用/移除 wmic：优先用 PowerShell Get-CimInstance 按命令行安全过滤 PID，
+            // 失败时回退旧 wmic 路径兼容旧系统。
+            let ps_escaped = plugin_dir.replace('\'', "''");
+            let ps_script = format!(
+                "$needle = '{}'; Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -and $_.CommandLine.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }} | ForEach-Object {{ $_.ProcessId }}",
+                ps_escaped
+            );
+            let ps_output = Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_script])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .output();
 
-            match output {
-                Ok(output) => {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    stdout
-                        .lines()
-                        .filter_map(|line| {
-                            let trimmed = line.trim();
-                            // CSV 格式：Node,ProcessId 或空行
-                            if trimmed.is_empty() || !trimmed.contains(',') {
-                                return None;
-                            }
-                            // 取逗号后部分（ProcessId）
-                            let pid_str = trimmed.split(',').next_back()?.trim();
-                            if pid_str.is_empty() || pid_str == "ProcessId" {
-                                return None;
-                            }
-                            pid_str.parse::<u32>().ok()
-                        })
-                        .collect()
-                }
-                Err(e) => {
-                    tracing::warn!("wmic 查询失败: {}", e);
-                    Vec::new()
+            match ps_output {
+                Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter_map(|line| line.trim().parse::<u32>().ok())
+                    .collect(),
+                _ => {
+                    let escaped = plugin_dir
+                        .replace('\\', "\\\\")
+                        .replace('%', "[%]")
+                        .replace('_', "[_]");
+                    let filter = format!("commandline like '%{}%'", escaped);
+                    let output = Command::new("wmic")
+                        .args([
+                            "process",
+                            "where",
+                            &filter,
+                            "get",
+                            "processid",
+                            "/format:csv",
+                        ])
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::null())
+                        .output();
+
+                    match output {
+                        Ok(output) => {
+                            let stdout = String::from_utf8_lossy(&output.stdout);
+                            stdout
+                                .lines()
+                                .filter_map(|line| {
+                                    let trimmed = line.trim();
+                                    if trimmed.is_empty() || !trimmed.contains(',') {
+                                        return None;
+                                    }
+                                    let pid_str = trimmed.split(',').next_back()?.trim();
+                                    if pid_str.is_empty() || pid_str == "ProcessId" {
+                                        return None;
+                                    }
+                                    pid_str.parse::<u32>().ok()
+                                })
+                                .collect()
+                        }
+                        Err(e) => {
+                            tracing::warn!("CIM/wmic 进程查询均失败: {}", e);
+                            Vec::new()
+                        }
+                    }
                 }
             }
         } else {

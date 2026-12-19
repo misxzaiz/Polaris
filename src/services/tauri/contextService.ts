@@ -150,7 +150,8 @@ export async function upsertContextMany(entries: ContextEntry[]): Promise<void> 
 
 /** 获取所有上下文 */
 export async function getAllContext(): Promise<ContextEntry[]> {
-  return (contextDispatch('get_all') as unknown as { entries: ContextEntry[] }).entries;
+  const res = await contextDispatch<ContextEntry[] | { entries: ContextEntry[] }>('get_all');
+  return Array.isArray(res) ? res : (res?.entries ?? []);
 }
 
 /** 移除上下文 */

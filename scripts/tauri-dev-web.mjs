@@ -23,12 +23,28 @@
  * 停止：与 tauri:dev 相同，Ctrl+C 即可。
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+// 确保 dev 模式下内置 MCP 二进制存在，避免启动时 10 个内置 MCP server 全部跳过告警
+const mcpBinName = process.platform === 'win32' ? 'polaris-mcp.exe' : 'polaris-mcp';
+const mcpBinPath = join(root, 'src-tauri', 'target', 'debug', mcpBinName);
+if (!existsSync(mcpBinPath)) {
+  console.log(`[tauri:dev:web] ${mcpBinName} 不存在，先构建一次内置 MCP 二进制...`);
+  const res = spawnSync('cargo', ['build', '--bin', 'polaris-mcp'], {
+    cwd: join(root, 'src-tauri'),
+    stdio: 'inherit',
+    shell: true,
+  });
+  if (res.status !== 0) {
+    console.warn('[tauri:dev:web] polaris-mcp 构建未成功，继续启动主窗口（MCP 将按可选降级）');
+  }
+}
 
 // 解析 dev 数据根：Windows 用 %APPDATA%/Polaris-dev，其他平台用 XDG_CONFIG_HOME
 //（或 ~/.config）/Polaris-dev，与 Rust 端 dirs::config_dir() 语义对齐。

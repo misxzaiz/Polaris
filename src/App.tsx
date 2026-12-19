@@ -79,7 +79,8 @@ import { useWorkspaceSync } from './hooks/useWorkspaceSync';
 
 function App() {
   const { t } = useTranslation('common');
-  const { isConnecting, connectionState } = useConfigStore();
+  const isConnecting = useConfigStore((s) => s.isConnecting);
+  const connectionState = useConfigStore((s) => s.connectionState);
 
   // Chat 状态
   const isStreaming = useActiveSessionStreaming();
@@ -209,7 +210,7 @@ function App() {
     isCreateSessionModalOpen: showCreateSession,
   });
 
-  useWorkspaceSync(true);
+  useWorkspaceSync(connectionState === 'success');
 
   // 监听 polaris:open-settings 事件（从 ContextMeter 等组件触发）
   useEffect(() => {
@@ -251,12 +252,6 @@ function App() {
   const hasLeftPanel = leftPanelType !== 'none' &&
     (!!activeLeftPanelContribution &&
       isPluginUiEnabled(pluginStates, activeLeftPanelContribution.pluginId));
-  // [诊断] 临时：追踪 hasLeftPanel 从 true 变 false 的时刻
-  const hasLeftPanelRef = useRef(hasLeftPanel);
-  if (hasLeftPanelRef.current && !hasLeftPanel) {
-    console.warn(`[PanelTrace] hasLeftPanel false → leftPanelType="${leftPanelType}" contribution=${!!activeLeftPanelContribution} pluginStates keys=${Object.keys(pluginStates).length}`, new Error().stack?.split('\n').slice(2, 6).join(' | '))
-  }
-  hasLeftPanelRef.current = hasLeftPanel;
   // 左面板关闭退场：hasLeftPanel true→false 时外壳淡出 150ms。
   // 注意：LeftPanel 本身始终渲染保活（内容组件不卸载），leaving 只控制外壳淡出，
   // 不再触发卸载——见渲染段注释。

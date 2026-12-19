@@ -397,8 +397,8 @@ async function fsDispatch<T = unknown>(action: string, payload: Record<string, u
 
 /** 列出目录直接子项（含 size/modified） */
 export async function fsListDirectory(path: string): Promise<FileInfo[]> {
-  const res = await fsDispatch<{ items: FileInfo[] }>('list', { path });
-  return res.items;
+  const res = await fsDispatch<FileInfo[] | { items: FileInfo[] }>('list', { path });
+  return Array.isArray(res) ? res : (res?.items ?? []);
 }
 
 /** 获取单个文件/目录详情（文件：大小+时间；目录：子项数+时间） */

@@ -2286,4 +2286,11 @@ html.focus-mode .chat-prose:hover > blockquote:not(:hover) {
   [style*="think-dot"] { animation: none !important; opacity: 0.7; }
 }
 
+/* 窗口最小化/隐藏时暂停所有 CSS 动画，降低后台 GPU 空转（前台 100% 无变化） */
+html.polaris-window-hidden *,
+html.polaris-window-hidden *::before,
+html.polaris-window-hidden *::after {
+  animation-play-state: paused !important;
+}
+
 

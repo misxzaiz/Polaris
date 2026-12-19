@@ -162,6 +162,11 @@ export function getTokenMd5(): string {
 
 /** 保存 token 的 md5（传入空字符串表示清空/关闭鉴权） */
 export function storeTokenMd5(tokenMd5: string): void {
+  // 用户显式输入/清空 Token 时同步失效旧的 devDiscovery.tokenMd5，
+  // 防止过期的自发现 token 覆盖用户输入（导致登录后仍 401）。
+  if (devDiscovery) {
+    devDiscovery = { ...devDiscovery, tokenMd5: null };
+  }
   localStorage.setItem(TOKEN_MD5_KEY, tokenMd5);
   saveToMobileBackend(localStorage.getItem(SERVER_URL_KEY) || '');
 }

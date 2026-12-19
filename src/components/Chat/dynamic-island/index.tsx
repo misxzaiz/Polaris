@@ -218,10 +218,12 @@ export function DynamicIsland({ sessionId = null }: DynamicIslandProps) {
   const marqueeRef = useRef<HTMLSpanElement>(null);
   const [marqueeScroll, setMarqueeScroll] = useState(true);
   // 节流 scrollWidth 读取：思考文本每 token 变长，若每次同步读 scrollWidth（强制 reflow）
-  // + setState，高频卡顿。改为 200ms 节流，视觉无感知但 reflow 频率降一个数量级。
+  // + setState，高频卡顿。改为真正 200ms 节流（仅首次进思考态立即测一次，后续 200ms 窗口内不重复 reflow）。
   const marqueeMeasureRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastMeasureAtRef = useRef<number>(0);
   useEffect(() => {
     const measure = () => {
+      lastMeasureAtRef.current = performance.now();
       const el = marqueeRef.current;
       if (!el) return;
       if (el.scrollWidth <= el.clientWidth) {
@@ -230,10 +232,15 @@ export function DynamicIsland({ sessionId = null }: DynamicIslandProps) {
         setMarqueeScroll(true);
       }
     };
-    // 首次立即测一次（进思考态时确立是否滚动），后续 token 变化节流
-    measure();
-    if (marqueeMeasureRef.current) clearTimeout(marqueeMeasureRef.current);
-    marqueeMeasureRef.current = setTimeout(measure, 200);
+    const elapsed = performance.now() - lastMeasureAtRef.current;
+    if (elapsed >= 200) {
+      measure();
+    } else if (!marqueeMeasureRef.current) {
+      marqueeMeasureRef.current = setTimeout(() => {
+        marqueeMeasureRef.current = null;
+        measure();
+      }, 200 - elapsed);
+    }
     return () => {
       if (marqueeMeasureRef.current) {
         clearTimeout(marqueeMeasureRef.current);

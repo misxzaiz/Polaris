@@ -88,19 +88,19 @@ interface ChatStatusBarProps {
  */
 export function ChatStatusBar({ children, embedded = false }: ChatStatusBarProps) {
   const { t } = useTranslation('chat');
-  const { config, healthStatus, updateConfigPatch } = useConfigStore();
+  const config = useConfigStore((s) => s.config);
+  const healthStatus = useConfigStore((s) => s.healthStatus);
+  const updateConfigPatch = useConfigStore((s) => s.updateConfigPatch);
   const isStreaming = useActiveSessionStreaming();
   const activeSessionId = useActiveSessionId();
   const sessionMetadataList = useSessionMetadataList();
-  const {
-    inputLength,
-    attachmentCount,
-    suggestionMode,
-    appendSpeechTranscript,
-    speechCommand,
-    setSpeechCommand,
-    undoSpeechTranscript,
-  } = useVoiceInputStore();
+  const inputLength = useVoiceInputStore((s) => s.inputLength);
+  const attachmentCount = useVoiceInputStore((s) => s.attachmentCount);
+  const suggestionMode = useVoiceInputStore((s) => s.suggestionMode);
+  const appendSpeechTranscript = useVoiceInputStore((s) => s.appendSpeechTranscript);
+  const speechCommand = useVoiceInputStore((s) => s.speechCommand);
+  const setSpeechCommand = useVoiceInputStore((s) => s.setSpeechCommand);
+  const undoSpeechTranscript = useVoiceInputStore((s) => s.undoSpeechTranscript);
 
   // 直接从 conversationStore 获取状态（消除 chatInputStore 冗余同步）
   const hasPendingQuestion = useHasPendingQuestion();

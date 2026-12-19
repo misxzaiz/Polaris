@@ -33,16 +33,14 @@ import { initPluginToolUsageObserver } from '@/services/pluginToolUsageObserver'
 // ============================================================================
 
 const HOST_INVOKE_ALLOWLIST: ReadonlySet<string> = new Set([
-  // 插件域（config / kv / 服务管理）
-  'plugin_get_config', 'plugin_set_config', 'plugin_service_list', 'plugin_service_start',
-  'plugin_service_stop', 'plugin_service_logs', 'plugin_discovery_list',
-  'plugin_discovery_install', 'plugin_discovery_uninstall',
+  // 插件域（config；服务/发现管理面统一经 router_dispatch → cap.pluginServiceManager / cap.pluginDiscovery）
+  'plugin_get_config', 'plugin_set_config',
   // 会话只读（MultiChat 回补）
   'message_read',
   // AI 会话（经 RouterBus，后端仍有权限 gate）
   'router_dispatch', 'router_dispatch_stream',
   // 基础
-  'health_check', 'get_cli_info',
+  'health_check', 'cli_get_version', 'cli_get_agents', 'cli_get_auth_status',
 ])
 
 ;(window as any).__POLARIS_HOST_INVOKE__ = (cmd: string, args?: Record<string, unknown>) => {
@@ -155,6 +153,15 @@ eventBus.on('workspace-changed', (ws) => {
   bootstrapTheme();
 })();
 
+// 后台挂机省电（v11.3.0）：仅窗口隐藏/最小化时暂停无限 CSS 动画，前台视觉 100% 不变
+if (typeof document !== 'undefined') {
+  const syncVisibilityPause = () => {
+    document.documentElement.classList.toggle('polaris-window-hidden', document.hidden);
+  };
+  syncVisibilityPause();
+  document.addEventListener('visibilitychange', syncVisibilityPause);
+}
+
 // 插件 MCP 工具调用观测（needs/027）：订阅全局 AIEvent tool_call_end，
 // 按真实注册表把调用归属到插件并落 plugin.toolusage.*（守望台读时合并）。
 // fire-and-forget、失败静默，不阻塞启动主链路。
@@ -170,11 +177,12 @@ if (import.meta.env.PROD && typeof navigator !== 'undefined' && 'serviceWorker' 
   })
 }
 
-// 跨端只读会话跟随（批 3/v2）：lifecycle 轮询发现 + chat-event 实时订阅。
-// 静态 import + 顶层启动——此前动态 import 排在 useAppInit 长链尾部（连坐跳过）
-// 和 main 动态 import（早期时序不稳）两种形态都实测未执行；静态模块图无失败面。
-// start 内部幂等；invoke 懒初始化 transport，此处无需等待连接建立。
-remoteSessionFollower.start();
+// 跨端只读会话跟随（v11.3.0）：
+// 仅在桌面 Tauri 端顶层直接启动；Web/HTTP 模式延后至 useAppInit 鉴权成功后启动，
+// 彻底消灭 Token 登录页前的 401 与 WS 报错刷屏。
+if ('__TAURI_INTERNALS__' in globalThis) {
+  remoteSessionFollower.start();
+}
 
 const root = document.getElementById("root") as HTMLElement;
 

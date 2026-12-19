@@ -6,25 +6,24 @@
  * 引擎不可用不再阻塞界面，用户可进入 App 后在设置中配置。
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useConfigStore } from '@/stores';
 import { Button } from './index';
-import { currentMode } from '@/services/transport';
-import { createLogger } from '@/utils/logger';
-
-const log = createLogger('ConnectingOverlay');
 
 export function ConnectingOverlay() {
   const { t } = useTranslation('common');
-  const { connectionState, submitToken, initPhase } = useConfigStore();
+  const connectionState = useConfigStore((s) => s.connectionState);
+  const submitToken = useConfigStore((s) => s.submitToken);
+  const initPhase = useConfigStore((s) => s.initPhase);
+  const loading = useConfigStore((s) => s.loading);
+  const authError = useConfigStore((s) => s.error);
   const [tokenInput, setTokenInput] = useState('');
   // 前向进度条（只增不减）：进度条提供环境动效，真实进度由 initPhase 文案承载
   const [progress, setProgress] = useState(8);
 
   // 连接中时启动文字轮播
   const isConnecting = connectionState === 'connecting';
-  const needsToken = connectionState === 'needsToken';
 
   useEffect(() => {
     if (!isConnecting) {
@@ -47,15 +46,9 @@ export function ConnectingOverlay() {
     };
   }, [isConnecting]);
 
-  log.info('Overlay state', {
-    currentMode,
-    connectionState,
-    isConnecting,
-    needsToken,
-  });
-
-  const handleTokenSubmit = async () => {
-    if (!tokenInput.trim()) return;
+  const handleTokenSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (loading || !tokenInput.trim()) return;
     await submitToken(tokenInput.trim());
   };
 
@@ -132,29 +125,37 @@ export function ConnectingOverlay() {
           </p>
         </div>
 
-        {/* Token 输入界面 */}
-        <div className="space-y-3 w-full max-w-sm px-4">
+        {/* Token 输入界面（form 原生回车提交 + 明确错误反馈） */}
+        <form onSubmit={handleTokenSubmit} className="space-y-3 w-full max-w-sm px-4">
           <div className="bg-background-surface p-4 rounded-lg space-y-3">
             <p className="text-sm text-text-secondary">{t('connection.tokenPrompt')}</p>
             <input
               type="password"
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleTokenSubmit(); }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void handleTokenSubmit();
+                }
+              }}
               placeholder={t('connection.tokenPlaceholder')}
               className="w-full px-3 py-2 bg-background-base border border-border-subtle rounded-lg text-sm text-text-primary focus:outline-none focus:border-primary"
               autoFocus
             />
+            {authError && (
+              <p className="text-xs text-danger text-left">{authError}</p>
+            )}
           </div>
           <Button
-            onClick={handleTokenSubmit}
+            type="submit"
             variant="primary"
             className="w-full"
-            disabled={!tokenInput.trim()}
+            disabled={loading || !tokenInput.trim()}
           >
             {t('connection.tokenSubmit')}
           </Button>
-        </div>
+        </form>
       </div>
     </div>
   );

@@ -133,16 +133,16 @@ export const SessionMessagesView = memo(function SessionMessagesView({ sessionId
   // 用户主动上滑才停止跟随（handleWheel），内容高度增长不误判为用户离开；
   // 流式结束/内容测量完成后 compensateScroll 补偿贴底。
   const scrollState = useMessageAutoScroll(virtuosoRef, { isStreaming: scrollIsStreaming, initialAutoScroll: atBottomOnMount });
-  const { autoScroll, followOutput, handleAtBottomStateChange, handleWheel, handleScroll, handleKeyDown, setAutoScroll, compensateScroll, setScrollerRef, suspendFollow } = scrollState;
+  const { autoScroll, followOutput, handleAtBottomStateChange, handleWheel, handleScroll, handleKeyDown, setAutoScroll, scrollToBottom: scrollToBottomHook, compensateScroll, setScrollerRef, suspendFollow } = scrollState;
 
   // 流式结束 / 内容变化后补偿一次贴底（锚点模式核心：测量完成后主动贴底）
   useEffect(() => {
-    if (!isStreaming && autoScroll) {
+    if (!scrollIsStreaming && autoScroll) {
       compensateScroll();
     }
-    // 依赖 displayMessages 末尾消息内容长度：流式结束归档后补偿
+    // 依赖流式结束态：归档后补偿贴底
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isStreaming]);
+  }, [scrollIsStreaming]);
 
   // 对话轮次分组
   const conversationRounds = useMemo(() => {
@@ -199,15 +199,8 @@ export const SessionMessagesView = memo(function SessionMessagesView({ sessionId
     setAutoScroll(false);
   }, [setAutoScroll]);
 
-  // 滚动到底部
-  const scrollToBottom = useCallback(() => {
-    if (!virtuosoRef.current) return;
-    virtuosoRef.current.scrollTo({
-      top: Number.MAX_SAFE_INTEGER,
-      behavior: 'smooth',
-    });
-    setAutoScroll(true);
-  }, [setAutoScroll]);
+  // 滚动到底部：复用 useMessageAutoScroll 的 scrollToBottom（含程序化滚动保护窗口，防止流式期点击立刻失效）
+  const scrollToBottom = scrollToBottomHook;
 
   // 消息滚动操作集合
   const scrollActions = useMemo<MessageScrollActions>(() => ({
@@ -266,8 +259,42 @@ export const SessionMessagesView = memo(function SessionMessagesView({ sessionId
     return Scroller;
   }, [handleWheel, handleScroll, handleKeyDown, setScrollerRef]);
 
+  // 稳定 Context 与 Virtuoso Header/Footer 引用：防止流式每 token 卸载重建 ThinkingOrb 与消费方重渲染
+  const chatScrollContextValue = useMemo(() => ({ suspendFollow }), [suspendFollow]);
+
+  const HeaderComponent = useMemo(() => {
+    const Header = () => <div style={ISLAND_HEADER_SPACER_STYLE} />;
+    Header.displayName = 'SessionMessagesHeader';
+    return Header;
+  }, []);
+
+  const FooterComponent = useMemo(() => {
+    const Footer = ({ context }: { context?: boolean }) => (
+      <>
+        {context && (
+          <ThinkingOrb isPending={true} compact={true} />
+        )}
+        <div style={FOOTER_SPACER_STYLE} />
+      </>
+    );
+    Footer.displayName = 'SessionMessagesFooter';
+    return Footer;
+  }, []);
+
+  const virtuosoComponents = useMemo(() => ({
+    EmptyPlaceholder: EmptyState,
+    Header: HeaderComponent,
+    Scroller,
+    Footer: FooterComponent,
+  }), [HeaderComponent, Scroller, FooterComponent]);
+
+  const itemContent = useCallback(
+    (index: number, item: ChatMessage) => renderChatMessage(item, index, scrollActions, messageActions),
+    [scrollActions, messageActions],
+  );
+
   return (
-    <ChatScrollContext.Provider value={{ suspendFollow }}>
+    <ChatScrollContext.Provider value={chatScrollContextValue}>
       <ArtifactVersionsProvider value={artifactVersions}>
         <div className="h-full w-full relative">
         {/* 灵动岛：顶部居中浮动进度指示器，per-session（多窗口各自独立） */}
@@ -277,26 +304,9 @@ export const SessionMessagesView = memo(function SessionMessagesView({ sessionId
           ref={virtuosoRef}
           style={{ height: '100%' }}
           data={displayMessages}
-          itemContent={(index, item) => {
-            return renderChatMessage(item, index, scrollActions, messageActions);
-          }}
-          components={{
-            // 空态用 EmptyPlaceholder 承接，避免 isEmpty 三元分支导致 Virtuoso 整树卸载重建
-            EmptyPlaceholder: EmptyState,
-            // 顶部占位：常驻灵动岛（v3 空闲也不卸载）贴顶悬浮，首条消息需避开
-            Header: () => <div style={ISLAND_HEADER_SPACER_STYLE} />,
-            // Scroller 包装：向上滚动=用户主动离开，通知锚点模式停止跟随
-            Scroller: Scroller,
-            Footer: () => (
-              <>
-                {/* PENDING 状态：在用户消息下方显示 Polaris 旋转图标 + 轮播文案 */}
-                {isPending && (
-                  <ThinkingOrb isPending={isPending} compact={true} />
-                )}
-                <div style={FOOTER_SPACER_STYLE} />
-              </>
-            ),
-          }}
+          context={isPending}
+          itemContent={itemContent}
+          components={virtuosoComponents}
           followOutput={followOutput}
           atBottomStateChange={handleAtBottomStateChange}
           atBottomThreshold={BOTTOM_ANCHOR_EPSILON_PX}

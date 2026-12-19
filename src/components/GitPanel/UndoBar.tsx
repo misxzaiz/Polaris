@@ -28,11 +28,15 @@ function formatTime(unixSecs: number): string {
     : d.toLocaleDateString([], { month: '2-digit', day: '2-digit' })
 }
 
+const EMPTY_UNDO_SNAPSHOTS: UndoSnapshotMeta[] = []
+
 export function UndoBar({ workspacePath }: { workspacePath: string }) {
   const { t } = useTranslation('git')
-  const toast = useToastStore()
+  const toastError = useToastStore((s) => s.error)
+  const toastWarning = useToastStore((s) => s.warning)
+  const toastSuccess = useToastStore((s) => s.success)
   const snapshots = useGitStore(
-    (s) => s.undoSnapshotsByWs?.[workspacePath] ?? s.undoSnapshots ?? [],
+    (s) => s.undoSnapshotsByWs?.[workspacePath] ?? s.undoSnapshots ?? EMPTY_UNDO_SNAPSHOTS,
   )
   const listUndoSnapshots = useGitStore((s) => s.listUndoSnapshots)
   const restoreUndoSnapshot = useGitStore((s) => s.restoreUndoSnapshot)
@@ -61,15 +65,15 @@ export function UndoBar({ workspacePath }: { workspacePath: string }) {
     try {
       const outcome = await restoreUndoSnapshot(workspacePath, snap.name)
       if (!outcome.ok) {
-        toast.error(outcome.conflictMessage ?? t('undo.restoreFailed'))
+        toastError(outcome.conflictMessage ?? t('undo.restoreFailed'))
       } else if (outcome.conflictedFiles.length > 0) {
-        toast.warning(t('undo.restoreConflict', { count: outcome.conflictedFiles.length }))
+        toastWarning(t('undo.restoreConflict', { count: outcome.conflictedFiles.length }))
       } else {
-        toast.success(t('undo.restored'))
+        toastSuccess(t('undo.restored'))
       }
       await refresh()
     } catch (err) {
-      toast.error(String(err))
+      toastError(String(err))
     } finally {
       setBusyRef(null)
     }
@@ -87,7 +91,7 @@ export function UndoBar({ workspacePath }: { workspacePath: string }) {
       await dropUndoSnapshot(workspacePath, snap.name)
       await refresh()
     } catch (err) {
-      toast.error(String(err))
+      toastError(String(err))
     } finally {
       setBusyRef(null)
     }
