@@ -1,0 +1,19 @@
+// 只有一个模块：app。构建与依赖全部走 Gradle 自带的插件仓库约定。
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'polaris-phone'
+include ':app'

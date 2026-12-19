@@ -1,0 +1,26 @@
+node_modules/
+dist/
+release/*.apk
+*.log
+.e2e/
+.build/
+.web-plugins/
+
+# 本地临时文件、测试产出与敏感配置
+.tmp-*
+*.mp4
+*.jks
+*.keystore
+local.env
+.env
+.env.*
+nul
+
+# Android 构建产物与本机配置
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+# 打包时由 scripts/build-apk.mjs 从 dist/ 复制过来
+android/app/src/main/assets/www/

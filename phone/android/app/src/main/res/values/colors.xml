@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 与网页里的配色保持一致：window_bg = 页面底色，top_bar = 顶栏与状态栏色带 -->
+<resources>
+    <color name="window_bg">#F4F5F9</color>
+    <color name="top_bar">#FFFFFF</color>
+    <color name="launcher_bg">#4F5BFF</color>
+</resources>

@@ -1,0 +1,537 @@
+/**
+ * 内置轻量浏览器与无黑屏视频播放器（v3.3 类画廊视觉 + 自由缩放 + 横屏自动放大 + 状态锁定）：
+ * - 对齐画廊 StageDock 视觉：克制中性边框、12-14px 圆角、置顶左右留白 10px 紧贴应用顶栏正下方、精简 3 钮顶条(折叠/⋯/✕)；
+ * - 精准安全边界框：浮窗拖拽与缩放严格锁在 .pp-screen 容器安全区内（上让顶栏 56px、下让输入框 116px、左右留 8px）；
+ * - 自由放大缩小：浮窗右下角拖拽缩放宽高 + 置顶底边拖拽调高；
+ * - 横屏自动全屏放大：移动端横屏时自动无缝切全屏，竖回自动还原原形态与位置，视频 0 重载。
+ */
+import { useEffect, useRef, useState } from 'react';
+import type { BrowserViewMode } from '../../core/browser.ts';
+import { app } from '../controller.ts';
+import { useStore } from '../store.ts';
+import { Button, Icon, IconButton } from '../ui.tsx';
+
+const QUICK_SITES = [
+  { label: 'B 站首页', url: 'https://www.bilibili.com', ua: 'desktop' as const },
+  { label: 'AI 工程师示例片', bvid: 'BV1C81cz6ERU', title: 'AI 应用开发工程师' },
+  { label: '知乎', url: 'https://www.zhihu.com', ua: 'mobile' as const },
+  { label: 'GitHub', url: 'https://github.com', ua: 'mobile' as const },
+];
+
+function getScreenBounds(): { left: number; right: number; top: number; bottom: number; width: number; height: number } {
+  const el = typeof document !== 'undefined' ? document.querySelector('.pp-screen') : null;
+  const r = el?.getBoundingClientRect();
+  if (r && r.width > 120) {
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+  }
+  const w = typeof window !== 'undefined' ? window.innerWidth : 390;
+  const h = typeof window !== 'undefined' ? window.innerHeight : 844;
+  return { left: 0, right: w, top: 0, bottom: h, width: w, height: h };
+}
+
+/** 同屏轻浏览器与无沙箱视频播控容器（对齐画廊视觉，支持自由缩放与横屏自动全屏） */
+export function WebBrowserDock(): React.JSX.Element | null {
+  const wb = useStore(app.store, (s) => s.webBrowser);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [pos, setPos] = useState<{ x: number; y: number }>(() => {
+    const b = getScreenBounds();
+    const defW = Math.min(258, Math.round(b.width * 0.68));
+    return { x: Math.round(b.right - defW - 8), y: Math.round(b.top + 58) };
+  });
+  const [size, setSize] = useState<{ w: number; h: number }>(() => {
+    const b = getScreenBounds();
+    const w = Math.min(258, Math.round(b.width * 0.68));
+    return { w, h: 36 + Math.round((w * 9) / 16) };
+  });
+  const [topH, setTopH] = useState<number>(0);
+  const [dragging, setDragging] = useState(false);
+
+  const posRef = useRef(pos);
+  posRef.current = pos;
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
+  const modeBeforeLandRef = useRef<BrowserViewMode | null>(null);
+  const dragRef = useRef<{ dx: number; dy: number; w: number; h: number } | null>(null);
+  const resizeRef = useRef<{ sx: number; sy: number; sw: number; sh: number; left: number; top: number } | null>(null);
+  const splitRef = useRef<{ sy: number; sh: number } | null>(null);
+
+  // 视口缩放与横屏自动放大/竖回还原
+  useEffect(() => {
+    const syncViewport = (): void => {
+      const b = getScreenBounds();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const mobileLand = vw > vh && vh <= 560;
+      const cur = app.state.webBrowser;
+      if (cur.visible) {
+        if (mobileLand && (cur.mode === 'floating' || cur.mode === 'top')) {
+          modeBeforeLandRef.current = cur.mode;
+          app.setWebBrowserMode('full');
+        } else if (!mobileLand && modeBeforeLandRef.current && cur.mode === 'full') {
+          const restore = modeBeforeLandRef.current;
+          modeBeforeLandRef.current = null;
+          app.setWebBrowserMode(restore);
+        }
+      }
+      // 重夹取浮窗安全区
+      const w = Math.max(180, Math.min(Math.round(b.width - 16), sizeRef.current.w));
+      const h = Math.max(132, Math.min(Math.round(b.height - 176), sizeRef.current.h));
+      const minX = Math.round(b.left + 8);
+      const maxX = Math.max(minX, Math.round(b.right - w - 8));
+      const minY = Math.round(b.top + 56);
+      const maxY = Math.max(minY, Math.round(b.bottom - h - 116));
+      const nx = Math.max(minX, Math.min(maxX, posRef.current.x));
+      const ny = Math.max(minY, Math.min(maxY, posRef.current.y));
+      setSize({ w, h });
+      setPos({ x: nx, y: ny });
+    };
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+    };
+  }, []);
+
+  if (!wb.visible || !wb.url) return null;
+
+  const isFloating = wb.mode === 'floating';
+  const isFull = wb.mode === 'full';
+  const isCollapsed = wb.mode === 'collapsed';
+  const isTop = wb.mode === 'top';
+  const frameSrc = wb.kind === 'bilibili' ? (wb.embedUrl || wb.url) : wb.url;
+
+  const onBarPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!isFloating || (e.target as HTMLElement).closest('button, a')) return;
+    e.preventDefault();
+    const barEl = e.currentTarget;
+    const dockEl = barEl.parentElement;
+    const box = dockEl?.getBoundingClientRect();
+    const curX = box ? box.left : posRef.current.x;
+    const curY = box ? box.top : posRef.current.y;
+    dragRef.current = {
+      dx: e.clientX - curX,
+      dy: e.clientY - curY,
+      w: box ? box.width : sizeRef.current.w,
+      h: box ? box.height : sizeRef.current.h,
+    };
+    try { barEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    dockEl?.classList.add('is-dragging');
+    setDragging(true);
+  };
+
+  const onBarPointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const d = dragRef.current;
+    if (!d) return;
+    const b = getScreenBounds();
+    const minX = Math.round(b.left + 8);
+    const maxX = Math.max(minX, Math.round(b.right - d.w - 8));
+    const minY = Math.round(b.top + 56);
+    const maxY = Math.max(minY, Math.round(b.bottom - d.h - 116));
+    const next = {
+      x: Math.round(Math.max(minX, Math.min(maxX, e.clientX - d.dx))),
+      y: Math.round(Math.max(minY, Math.min(maxY, e.clientY - d.dy))),
+    };
+    posRef.current = next;
+    setPos(next);
+  };
+
+  const onBarPointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    e.currentTarget.parentElement?.classList.remove('is-dragging');
+    setDragging(false);
+  };
+
+  const onResizeDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!isFloating) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const dockEl = e.currentTarget.closest('.pp-webb') as HTMLElement | null;
+    const box = dockEl?.getBoundingClientRect();
+    resizeRef.current = {
+      sx: e.clientX,
+      sy: e.clientY,
+      sw: box ? box.width : sizeRef.current.w,
+      sh: box ? box.height : sizeRef.current.h,
+      left: box ? box.left : posRef.current.x,
+      top: box ? box.top : posRef.current.y,
+    };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    dockEl?.classList.add('is-dragging');
+    setDragging(true);
+  };
+
+  const onResizeMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const r = resizeRef.current;
+    if (!r) return;
+    const b = getScreenBounds();
+    const maxW = Math.max(190, Math.round(b.right - r.left - 8));
+    const maxH = Math.max(140, Math.round(b.bottom - r.top - 116));
+    const next = {
+      w: Math.round(Math.max(180, Math.min(maxW, r.sw + (e.clientX - r.sx)))),
+      h: Math.round(Math.max(132, Math.min(maxH, r.sh + (e.clientY - r.sy)))),
+    };
+    sizeRef.current = next;
+    setSize(next);
+  };
+
+  const onResizeUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!resizeRef.current) return;
+    resizeRef.current = null;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    e.currentTarget.closest('.pp-webb')?.classList.remove('is-dragging');
+    setDragging(false);
+  };
+
+  const onSplitDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!isTop) return;
+    e.preventDefault();
+    const dockEl = e.currentTarget.closest('.pp-webb') as HTMLElement | null;
+    const box = dockEl?.getBoundingClientRect();
+    splitRef.current = { sy: e.clientY, sh: box ? box.height : 240 };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    dockEl?.classList.add('is-dragging');
+    setDragging(true);
+  };
+
+  const onSplitMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+    const s = splitRef.current;
+    if (!s) return;
+    const b = getScreenBounds();
+    const maxH = Math.max(180, Math.round((b.height - 170) * 0.75));
+    setTopH(Math.round(Math.max(150, Math.min(maxH, s.sh + (e.clientY - s.sy)))));
+  };
+
+  const onSplitUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (!splitRef.current) return;
+    splitRef.current = null;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    e.currentTarget.closest('.pp-webb')?.classList.remove('is-dragging');
+    setDragging(false);
+  };
+
+  const floatingStyle = isFloating
+    ? { left: pos.x, top: pos.y, width: size.w, height: size.h + (moreOpen ? 36 : 0) }
+    : isTop && topH > 0
+      ? { height: topH }
+      : undefined;
+
+  return (
+    <section
+      className={`pp-webb is-${wb.mode}${dragging ? ' is-dragging' : ''}`}
+      data-testid="web-browser-dock"
+      style={floatingStyle}
+    >
+      {/* 对齐画廊 StageDock 精简 3 钮顶条：左宽标题可抓 | 右 折叠 / ⋯ / ✕ */}
+      <div
+        className={`pp-webb-bar${isFloating ? ' is-drag' : ''}`}
+        onPointerDown={onBarPointerDown}
+        onPointerMove={onBarPointerMove}
+        onPointerUp={onBarPointerUp}
+        onPointerCancel={onBarPointerUp}
+      >
+        <span className="pp-webb-title pp-ellipsis" title={wb.title || wb.url}>
+          <Icon name="globe" size={13} />
+          <span className="pp-ellipsis">{wb.title || wb.url}</span>
+        </span>
+        <div className="pp-webb-acts">
+          <button
+            type="button"
+            className="pp-mini-btn"
+            data-testid="webb-fold-toggle"
+            onClick={() => {
+              setMoreOpen(false);
+              app.setWebBrowserMode(isCollapsed ? wb.preferredMode : 'collapsed');
+            }}
+          >
+            {isCollapsed ? '展开' : '折叠'}
+          </button>
+          <button
+            type="button"
+            className={`pp-mini-btn${moreOpen ? ' on' : ''}`}
+            aria-label="轻浏览器更多选项"
+            data-testid="webb-more-toggle"
+            onClick={() => setMoreOpen((v) => !v)}
+          >
+            <Icon name="more" size={14} />
+          </button>
+          <IconButton label="关闭轻浏览器" onClick={() => { setMoreOpen(false); app.closeWebBrowser(); }}>
+            <Icon name="x" size={15} />
+          </IconButton>
+        </div>
+      </div>
+
+      {moreOpen && (
+        <div className="pp-webb-more" data-testid="webb-more-bar">
+          <button
+            type="button"
+            className={`pp-mini-btn${isFloating ? ' on' : ''}`}
+            data-testid="webb-dock-toggle"
+            onClick={() => {
+              setMoreOpen(false);
+              app.setWebBrowserMode(isFloating ? 'top' : 'floating');
+            }}
+          >
+            {isFloating ? '切置顶' : '切悬浮'}
+          </button>
+          <button
+            type="button"
+            className={`pp-mini-btn${isFull ? ' on' : ''}`}
+            data-testid="webb-full-toggle"
+            onClick={() => {
+              setMoreOpen(false);
+              app.setWebBrowserMode(isFull ? wb.preferredMode : 'full');
+            }}
+          >
+            {isFull ? '退全屏' : '全屏'}
+          </button>
+          <button
+            type="button"
+            className="pp-mini-btn"
+            data-testid="webb-translate-page"
+            onClick={() => {
+              setMoreOpen(false);
+              if (app.supports('browser.translate')) {
+                void app.translateActiveBrowserPage().catch((e) => app.toast(app.errorText(e), 'error'));
+              } else {
+                app.openPanelHub('translate', { url: wb.url, autoRun: true });
+              }
+            }}
+          >
+            译页
+          </button>
+          <a
+            className="pp-mini-btn"
+            href={wb.bvid ? `https://www.bilibili.com/video/${wb.bvid}` : wb.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            原站打开
+          </a>
+        </div>
+      )}
+
+      {/* 折叠态仅用 CSS 压缩高度不卸载节点，确保音频不断流且切回展开不重载视频 */}
+      <div className="pp-webb-stage">
+        {wb.kind === 'video' ? (
+          <video className="pp-webb-video" src={wb.url} controls autoPlay playsInline />
+        ) : (
+          <iframe
+            key={frameSrc}
+            className="pp-webb-iframe"
+            src={frameSrc}
+            title={wb.title || '轻浏览器'}
+            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+            allowFullScreen
+            referrerPolicy="no-referrer"
+          />
+        )}
+        {isFloating && (
+          <div
+            className="pp-webb-resize"
+            data-testid="webb-resize-corner"
+            title="拖动自由缩放大小"
+            onPointerDown={onResizeDown}
+            onPointerMove={onResizeMove}
+            onPointerUp={onResizeUp}
+            onPointerCancel={onResizeUp}
+          >
+            ◢
+          </div>
+        )}
+      </div>
+
+      {isTop && (
+        <div
+          className="pp-webb-splitter"
+          data-testid="webb-top-splitter"
+          title="拖动调节高度"
+          onPointerDown={onSplitDown}
+          onPointerMove={onSplitMove}
+          onPointerUp={onSplitUp}
+          onPointerCancel={onSplitUp}
+          onDoubleClick={() => setTopH(0)}
+        >
+          <span className="pp-studio-grip" />
+        </div>
+      )}
+    </section>
+  );
+}
+
+interface BiliSearchItem {
+  bvid: string;
+  title: string;
+  author: string;
+  pic: string;
+  play?: number;
+  duration?: string;
+}
+
+export function BrowserPanel(): React.JSX.Element {
+  const wb = useStore(app.store, (s) => s.webBrowser);
+  const nativeSupported = app.supports('browser.open');
+
+  const [input, setInput] = useState('');
+  const [kw, setKw] = useState('');
+  const [openMode, setOpenMode] = useState<BrowserViewMode>(wb.preferredMode || 'floating');
+  const [searching, setSearching] = useState(false);
+  const [results, setResults] = useState<BiliSearchItem[]>([]);
+
+  const go = async (opts: { url?: string; bvid?: string; title?: string; ua?: 'mobile' | 'desktop'; mode?: BrowserViewMode }): Promise<void> => {
+    try {
+      await app.openBrowser({ ...opts, mode: opts.mode ?? openMode, forceMode: !wb.visible });
+      app.closePanelHub();
+    } catch (e) {
+      app.toast(e instanceof Error ? e.message : String(e), 'error');
+    }
+  };
+
+  const searchBili = async (): Promise<void> => {
+    const q = kw.trim();
+    if (!q) return;
+    setSearching(true);
+    try {
+      const resp = await app.relay({
+        url: `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(q)}&page=1`,
+        method: 'GET',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+          Referer: 'https://www.bilibili.com/',
+        },
+        timeoutMs: 12_000,
+      });
+      const json = (await resp.json().catch(() => null)) as { data?: { result?: BiliSearchItem[] } } | null;
+      const list = (json?.data?.result ?? []).filter((x) => !!x.bvid).slice(0, 10);
+      setResults(list);
+      if (!list.length) app.toast('未搜到结果或被风控限流，可直接粘贴 BV 号播放', 'info');
+    } catch (e) {
+      app.toast(`搜索失败：${e instanceof Error ? e.message : String(e)}`, 'error');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  return (
+    <div className="pp-stack" data-testid="browser-panel">
+      <div className="pp-note pp-small">
+        {nativeSupported
+          ? 'Android 原生轻浏览器就绪：默认悬浮画中画（支持自由缩放、置顶、横屏自动全屏与折叠态 AI 后台操控，绝不压下应用顶栏）。'
+          : '网页无沙箱轻播器就绪：默认悬浮画中画，支持自由缩放、置顶调高、横屏自动放大与折叠听音。'}
+      </div>
+
+      {/* 默认打开形态切换 */}
+      <div className="pp-card pp-row pp-wrap-row">
+        <span className="pp-small pp-muted">默认形态</span>
+        {([
+          ['floating', '悬浮(默认)'],
+          ['top', '置顶'],
+          ['full', '全屏'],
+          ['collapsed', '折叠后台'],
+        ] as Array<[BrowserViewMode, string]>).map(([m, lbl]) => (
+          <button
+            key={m}
+            type="button"
+            className={`pp-mini-btn${openMode === m ? ' on' : ''}`}
+            onClick={() => setOpenMode(m)}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {/* 网址 / BV号直达 */}
+      <div className="pp-card pp-stack">
+        <div className="pp-card-title">打开网页或直接播放视频</div>
+        <div className="pp-row">
+          <input
+            className="pp-input pp-grow"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && input.trim()) void go({ url: input.trim() });
+            }}
+            placeholder="输入网址、mp4/m3u8 或 B 站 BV 号…"
+            data-testid="browser-url-input"
+          />
+          <Button small variant="primary" disabled={!input.trim()} onClick={() => void go({ url: input.trim() })}>
+            打开
+          </Button>
+        </div>
+        <div className="pp-row pp-wrap-row">
+          {QUICK_SITES.map((s) => (
+            <button
+              key={s.label}
+              type="button"
+              className="pp-mini-btn"
+              onClick={() => void go({ url: s.url, bvid: s.bvid, title: s.title, ua: s.ua })}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* B 站视频直搜直播 */}
+      <div className="pp-card pp-stack">
+        <div className="pp-card-title">B 站视频直搜直播</div>
+        <div className="pp-row">
+          <input
+            className="pp-input pp-grow"
+            value={kw}
+            onChange={(e) => setKw(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void searchBili();
+            }}
+            placeholder="搜想看的视频（如 量子力学 / AI教程）…"
+          />
+          <Button small variant="soft" disabled={!kw.trim() || searching} onClick={() => void searchBili()}>
+            {searching ? '搜索中…' : '搜索'}
+          </Button>
+        </div>
+        {results.length > 0 && (
+          <div className="pp-stack">
+            {results.map((v) => {
+              const cleanTitle = v.title.replace(/<[^>]+>/g, '');
+              return (
+                <button
+                  key={v.bvid}
+                  type="button"
+                  className="pp-card pp-row pp-bili-item"
+                  onClick={() => void go({ bvid: v.bvid, title: cleanTitle })}
+                >
+                  <div className="pp-grow" style={{ textAlign: 'left', minWidth: 0 }}>
+                    <div className="pp-small pp-ellipsis"><strong>{cleanTitle}</strong></div>
+                    <div className="pp-muted pp-small">{v.author} · {v.bvid}{v.duration ? ` · ${v.duration}` : ''}</div>
+                  </div>
+                  <span className="pp-mini-btn on">播放</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 播放与浏览历史 */}
+      {wb.history.length > 0 && (
+        <div className="pp-card pp-stack">
+          <div className="pp-card-title">最近打开</div>
+          {wb.history.slice(0, 8).map((h) => (
+            <div key={h.url} className="pp-row pp-pc-rowitem">
+              <div className="pp-grow pp-ellipsis pp-small">{h.title}</div>
+              <button
+                type="button"
+                className="pp-mini-btn on"
+                onClick={() => void go({ url: h.url, bvid: h.bvid, title: h.title })}
+              >
+                打开
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

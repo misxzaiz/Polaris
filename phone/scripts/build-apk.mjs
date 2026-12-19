@@ -1,0 +1,166 @@
+/**
+ * 打包 Android 安装包（APK）。
+ *
+ *   npm run apk                 构建网页 → 放进 Android 工程 → Gradle 打包 → 拷到 release/
+ *   npm run apk -- --skip-web   不重新构建网页（网页没改时省时间）
+ *   npm run apk -- --online     强制联网解析 Gradle 依赖（默认先离线，缺东西才联网）
+ *
+ * 需要本机有 JDK 17+（环境变量 JAVA_HOME）和 Android SDK（platforms;android-35、build-tools）。
+ * Gradle 的找法：环境变量 GRADLE_BIN（可执行文件）或 GRADLE_HOME → 本机 Gradle 缓存里已下载的
+ * 发行版 → PATH 里的 gradle。打出来的是调试签名的包，可以直接安装，行为与正式包一致。
+ */
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ANDROID = path.join(ROOT, 'android');
+const WWW = path.join(ANDROID, 'app', 'src', 'main', 'assets', 'www');
+const RELEASE = path.join(ROOT, 'release');
+const IS_WIN = process.platform === 'win32';
+const SKIP_WEB = process.argv.includes('--skip-web');
+const FORCE_ONLINE = process.argv.includes('--online');
+
+const log = (msg) => console.log(msg);
+const die = (msg) => {
+  console.error(`\n打包失败：${msg}\n`);
+  process.exit(1);
+};
+
+function run(cmd, args, env = process.env) {
+  const r = spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit', env });
+  if (r.error) die(`无法执行 ${cmd}：${r.error.message}`);
+  if (r.status !== 0) die(`${path.basename(cmd)} 退出码 ${r.status}`);
+}
+
+// ---------- 1. 网页 ----------
+
+if (!SKIP_WEB) {
+  log('① 构建网页…');
+  const vite = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (!existsSync(vite)) die('缺少依赖，请先执行 npm install');
+  run(process.execPath, [vite, 'build']);
+}
+const dist = path.join(ROOT, 'dist');
+if (!existsSync(path.join(dist, 'index.html'))) die('dist/index.html 不存在，请去掉 --skip-web 重新执行');
+
+log('② 把网页放进 Android 工程…');
+await rm(WWW, { recursive: true, force: true });
+await mkdir(WWW, { recursive: true });
+await cp(dist, WWW, { recursive: true });
+
+// ---------- 2. 找 JDK、SDK、Gradle ----------
+
+const javaHome = process.env.JAVA_HOME;
+if (!javaHome || !existsSync(path.join(javaHome, 'bin', IS_WIN ? 'java.exe' : 'java'))) {
+  die('没有可用的 JAVA_HOME。Android 打包需要 JDK 17 或更新版本，请安装后把 JAVA_HOME 指向它。');
+}
+
+function findSdk() {
+  for (const p of [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT]) if (p && existsSync(p)) return p;
+  const candidates = [
+    path.join(homedir(), 'AppData', 'Local', 'Android', 'Sdk'),
+    path.join(homedir(), 'Android', 'Sdk'),
+    path.join(homedir(), 'Library', 'Android', 'sdk'),
+    '/opt/android-sdk',
+  ];
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+const sdk = findSdk();
+if (!sdk) die('找不到 Android SDK。请安装 Android Studio 的 SDK，或设置环境变量 ANDROID_HOME。');
+const platformJar = path.join(sdk, 'platforms', 'android-35', 'android.jar');
+if (!existsSync(platformJar)) die(`Android SDK 里缺少 platforms;android-35（当前 SDK：${sdk}）`);
+// local.properties 记下 SDK 位置（本机配置，不进版本库）
+await writeFile(path.join(ANDROID, 'local.properties'), `sdk.dir=${sdk.replace(/\\/g, '/').replace(/(^|[^\\]) /g, '$1\\\\ ')}\n`);
+
+function findGradle() {
+  const direct = process.env.GRADLE_BIN || (process.env.GRADLE_HOME ? path.join(process.env.GRADLE_HOME, 'bin', IS_WIN ? 'gradle.bat' : 'gradle') : null);
+  if (direct && existsSync(direct)) return direct;
+  const exe = path.join('bin', IS_WIN ? 'gradle.bat' : 'gradle');
+  const dists = path.join(homedir(), '.gradle', 'wrapper', 'dists');
+  if (existsSync(dists)) {
+    const found = [];
+    for (const name of readdirSync(dists)) {
+      // 目录名形如 gradle-8.14.3-bin / gradle-8.14.3-all，里面还有一层随机哈希目录
+      const base = path.join(dists, name);
+      if (!statSync(base).isDirectory()) continue;
+      const ver = (/\d+(\.\d+)+/.exec(name) ?? [])[0];
+      if (!ver) continue;
+      for (const sub of readdirSync(base)) {
+        const p = path.join(base, sub, `gradle-${ver}`, exe);
+        if (existsSync(p)) found.push({ p, ver });
+      }
+    }
+    found.sort((a, b) => b.ver.localeCompare(a.ver, 'en', { numeric: true }));
+    if (found.length) return found[0].p;
+  }
+  return null;
+}
+
+const gradle = findGradle();
+if (!gradle) {
+  die('找不到 Gradle。请安装 Gradle 8.13 以上版本，或设置环境变量 GRADLE_HOME / GRADLE_BIN。');
+}
+
+log(`   JDK    ${javaHome}`);
+log(`   SDK    ${sdk}`);
+log(`   Gradle ${gradle}`);
+
+// ---------- 3. 打包 ----------
+
+const env = { ...process.env, JAVA_HOME: javaHome, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk };
+// Gradle 客户端那层 JVM 默认按系统编码输出（中文 Windows 上是 GBK），统一成 UTF-8，日志才不会乱码
+env.GRADLE_OPTS = `${env.GRADLE_OPTS ?? ''} -Dfile.encoding=UTF-8`.trim();
+// Windows 上只能经 shell 执行 .bat；路径用双引号包住，兼容带空格的用户目录
+const quote = (s) => `"${s}"`;
+const gradleCmd = (args) => (IS_WIN ? [quote(gradle), ...args] : [quote(gradle), ...args]).join(' ');
+
+/** 运行 Gradle：输出原样转印，同时留一份文本，用来判断失败是不是因为离线缺依赖。 */
+function gradleBuild(args) {
+  return new Promise((resolve) => {
+    const child = spawn(gradleCmd(args), { cwd: ANDROID, stdio: ['ignore', 'pipe', 'pipe'], shell: true, env, windowsHide: true });
+    let text = '';
+    const take = (chunk) => {
+      const s = chunk.toString('utf8');
+      text += s;
+      process.stdout.write(s);
+    };
+    child.stdout.on('data', take);
+    child.stderr.on('data', take);
+    child.on('error', (e) => {
+      console.error(`无法执行 Gradle：${e.message}`);
+      resolve({ ok: false, missingDeps: false });
+    });
+    child.on('close', (code) => {
+      const missingDeps = /Could not (resolve|find|GET)|offline mode|No cached version|Offline modes/i.test(text);
+      resolve({ ok: code === 0, missingDeps });
+    });
+  });
+}
+
+const task = ['assembleDebug'];
+log(`③ Gradle ${task.join(' ')}…`);
+let r = FORCE_ONLINE ? { ok: false, missingDeps: true } : await gradleBuild(['--offline', '--no-daemon', '-q', ...task]);
+if (!r.ok && r.missingDeps) {
+  // 只有「离线拿不到依赖」才值得联网重来；代码写错了重试多少次都一样
+  log('   离线拿不到全部依赖，改为联网解析后重试…');
+  r = await gradleBuild(['--no-daemon', '-q', ...task]);
+}
+if (!r.ok) die('Gradle 打包失败，看上面的输出');
+
+// ---------- 4. 取出产物 ----------
+
+const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
+const built = path.join(ANDROID, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
+if (!existsSync(built)) die('Gradle 没有产出 app-debug.apk');
+await mkdir(RELEASE, { recursive: true });
+const out = path.join(RELEASE, `polaris-phone-${pkg.version}.apk`);
+await cp(built, out);
+log(`\n完成：${out}（${(statSync(out).size / 1024 / 1024).toFixed(1)} MB）`);
+log(`安装：adb install -r "${out}"`);
+// 让调用方拿得到路径
+await writeFile(path.join(tmpdir(), 'polaris-phone-last-apk.txt'), out);

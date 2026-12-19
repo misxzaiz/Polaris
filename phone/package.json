@@ -1,0 +1,31 @@
+{
+  "name": "polaris-phone",
+  "version": "5.3.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "纯手机独立使用的 AI 助手；电脑操作只是其中一个能力",
+  "scripts": {
+    "dev": "vite --port 5180 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 5181 --strictPort",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test --test-force-exit --test-timeout=30000 tests/*.test.mjs",
+    "test:e2e": "node dev/e2e-desktop.mjs",
+    "test:e2e:android": "node dev/e2e-android.mjs",
+    "mock": "node dev/mock-model.mjs",
+    "companion": "node computer/companion.mjs",
+    "apk": "node scripts/build-apk.mjs"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.9.3",
+    "vite": "^5.4.11"
+  }
+}
