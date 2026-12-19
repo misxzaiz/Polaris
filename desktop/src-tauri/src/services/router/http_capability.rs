@@ -254,18 +254,14 @@ impl HttpCapability {
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
             match body_type {
-                "json" => {
-                    if !has_ct {
-                        builder = builder.header(reqwest::header::CONTENT_TYPE, "application/json");
-                    }
+                "json" if !has_ct => {
+                    builder = builder.header(reqwest::header::CONTENT_TYPE, "application/json");
                 }
-                "form" => {
-                    if !has_ct {
-                        builder = builder.header(
-                            reqwest::header::CONTENT_TYPE,
-                            "application/x-www-form-urlencoded",
-                        );
-                    }
+                "form" if !has_ct => {
+                    builder = builder.header(
+                        reqwest::header::CONTENT_TYPE,
+                        "application/x-www-form-urlencoded",
+                    );
                 }
                 _ => {}
             }

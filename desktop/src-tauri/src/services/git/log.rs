@@ -703,9 +703,8 @@ pub fn blame_file(path: &Path, file_path: &str) -> Result<GitBlameResult, GitSer
     let blame = repo.blame_file(std::path::Path::new(file_path), None)?;
 
     let mut lines = Vec::new();
-    let mut line_number = 1;
 
-    for line_content in content.lines() {
+    for (line_number, line_content) in (1..).zip(content.lines()) {
         // 获取该行的 Blame 信息
         let blame_hunk = blame.get_line(line_number);
 
@@ -757,8 +756,6 @@ pub fn blame_file(path: &Path, file_path: &str) -> Result<GitBlameResult, GitSer
             summary,
             content: line_content.to_string(),
         });
-
-        line_number += 1;
     }
 
     Ok(GitBlameResult {

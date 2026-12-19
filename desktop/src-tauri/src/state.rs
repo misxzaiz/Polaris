@@ -907,7 +907,7 @@ impl AppState {
             };
             if map.len() > Self::MAX_PERSISTED_DISPATCHED_TASKS {
                 let mut all: Vec<_> = map.values().cloned().collect();
-                all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+                all.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
                 let keep: std::collections::HashSet<String> = all
                     .iter()
                     .take(Self::MAX_PERSISTED_DISPATCHED_TASKS)
@@ -916,7 +916,7 @@ impl AppState {
                 map.retain(|id, _| keep.contains(id));
             }
             let mut all: Vec<_> = map.values().cloned().collect();
-            all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            all.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
             all
         };
 
@@ -1027,7 +1027,7 @@ impl AppState {
             .lock()
             .map(|map| map.values().cloned().collect())
             .unwrap_or_default();
-        tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        tasks.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         tasks
     }
 

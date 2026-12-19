@@ -187,7 +187,8 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo check --no-default-features --bin polaris-web --bin polaris-mcp
 
-      # clippy 门槛形态（AGENTS.md §八：-D warnings -A dead_code）
+      # clippy 门槛形态（AGENTS.md §八：-D warnings -A dead_code）——不豁免任何 clippy 规则，
+      # 新版工具链新增的 lint 一律在源码里修掉，保持本地与 CI 口径一致
       # tauri-build 的 resources 校验 ../dist 目录存在，clippy 阶段建空占位目录即可
       - name: Clippy (blocking)
         working-directory: desktop/src-tauri

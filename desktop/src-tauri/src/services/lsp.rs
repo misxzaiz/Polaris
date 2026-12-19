@@ -261,7 +261,7 @@ impl LspManager {
                             prev[1] = prev[2];
                             prev[2] = prev[3];
                             prev[3] = byte[0];
-                            if prev == [b'\r', b'\n', b'\r', b'\n'] {
+                            if prev == *b"\r\n\r\n" {
                                 break;
                             }
                         }

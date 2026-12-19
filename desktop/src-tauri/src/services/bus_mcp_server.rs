@@ -340,11 +340,9 @@ fn read_mcp_bridge_params(path: &std::path::Path) -> Option<(u16, bool, usize)> 
                         }
                     }
                 }
-                Some("--polaris-token") => {
-                    if iter.next().is_some() {
-                        token_present = true;
-                        has_port = true; // 标记为 bridge server
-                    }
+                Some("--polaris-token") if iter.next().is_some() => {
+                    token_present = true;
+                    has_port = true; // 标记为 bridge server
                 }
                 _ => {}
             }

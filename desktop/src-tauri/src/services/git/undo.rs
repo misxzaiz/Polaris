@@ -269,7 +269,7 @@ pub fn list_undo_snapshots(ws_path: &Path) -> Result<Vec<UndoSnapshotMeta>, GitS
             branch,
         });
     }
-    metas.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    metas.sort_by_key(|a| std::cmp::Reverse(a.created_at));
     Ok(metas)
 }
 

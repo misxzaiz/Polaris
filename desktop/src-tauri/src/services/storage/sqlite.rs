@@ -494,7 +494,7 @@ impl Drop for SqliteTransaction<'_> {
     fn drop(&mut self) {
         // 未收尾而丢弃 → 自动回滚（防悬挂事务占用 WAL）
         if !self.finished {
-            for (_, conn) in self.conns.iter_mut() {
+            for conn in self.conns.values_mut() {
                 let _ = conn.execute("ROLLBACK", []);
             }
         }

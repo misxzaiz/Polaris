@@ -8,9 +8,13 @@
 //! - v2.1.98 及更早: `cli.js` Node.js 脚本（需要 node.exe + cli.js）
 
 use std::process::Command;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
-use crate::error::{AppError, Result};
+use crate::error::Result;
+#[cfg(windows)]
+use crate::error::AppError;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;

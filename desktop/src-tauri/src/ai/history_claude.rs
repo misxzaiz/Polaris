@@ -338,7 +338,7 @@ impl SessionHistoryProvider for ClaudeHistoryProvider {
         }
 
         // ── 阶段 3：排序 + 分页 ──
-        stat_entries.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        stat_entries.sort_by_key(|a| std::cmp::Reverse(a.mtime));
 
         let total = stat_entries.len();
         let page_entries: Vec<&StatEntry> = stat_entries

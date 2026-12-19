@@ -34,14 +34,14 @@ pub fn open_path_in_explorer_inner(path: PathBuf) -> Result<()> {
         std::process::Command::new("open")
             .arg(&path)
             .spawn()
-            .map_err(|e| AppError::IoError(e))?;
+            .map_err(AppError::IoError)?;
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
             .arg(&path)
             .spawn()
-            .map_err(|e| AppError::IoError(e))?;
+            .map_err(AppError::IoError)?;
     }
     Ok(())
 }

@@ -600,9 +600,9 @@ pub fn terminal_get(
 #[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub fn terminal_open_in_external(
-    command: String,
+    #[allow(unused_variables)] command: String,
     cwd: Option<String>,
-    env: Option<HashMap<String, String>>,
+    #[allow(unused_variables)] env: Option<HashMap<String, String>>,
 ) -> Result<()> {
     // 根因：外部系统终端（cmd / gnome-terminal 等）是桌面概念，android 上
     // 无外部终端可拉起，直接返回错误

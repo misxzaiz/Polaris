@@ -314,7 +314,7 @@ impl ContextMemoryStore {
             .collect();
 
         // 按优先级排序
-        entries.sort_by(|a, b| b.priority.cmp(&a.priority));
+        entries.sort_by_key(|a| std::cmp::Reverse(a.priority));
 
         // 计算 Token 预算
         let max_tokens = request.max_tokens.unwrap_or(8000);

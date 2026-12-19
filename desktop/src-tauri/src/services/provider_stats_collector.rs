@@ -279,10 +279,10 @@ impl ProfileStatsCollector {
     /// 获取快照
     pub fn snapshot(&self) -> ProviderStatsSnapshot {
         let mut profiles: Vec<ProfileStats> = self.profiles.values().cloned().collect();
-        profiles.sort_by(|a, b| b.selected.cmp(&a.selected));
+        profiles.sort_by_key(|a| std::cmp::Reverse(a.selected));
 
         let mut groups: Vec<GroupStats> = self.groups.values().cloned().collect();
-        groups.sort_by(|a, b| b.total_routes.cmp(&a.total_routes));
+        groups.sort_by_key(|a| std::cmp::Reverse(a.total_routes));
 
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -488,7 +488,7 @@ impl FailedCallCollector {
         }).collect();
 
         // 按时间倒序（最新在上）
-        filtered.sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms));
+        filtered.sort_by_key(|a| std::cmp::Reverse(a.ts_ms));
 
         let offset = filter.offset as usize;
         let limit = filter.limit as usize;
@@ -535,7 +535,7 @@ impl FailedCallCollector {
                     }
                 }
                 // 按 seq 排序
-                collector.logs.sort_by(|a, b| a.seq.cmp(&b.seq));
+                collector.logs.sort_by_key(|a| a.seq);
                 collector.seq = collector.logs.last().map(|l| l.seq + 1).unwrap_or(0);
                 collector
             }

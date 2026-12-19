@@ -743,10 +743,8 @@ impl ConfigStore {
             ];
 
             for path in common_paths {
-                if Path::new(&path).exists() && Self::validate_path(&path) {
-                    if !paths.contains(&path) {
-                        paths.push(path);
-                    }
+                if Path::new(&path).exists() && Self::validate_path(&path) && !paths.contains(&path) {
+                    paths.push(path);
                 }
             }
         }
@@ -962,6 +960,7 @@ impl CrossProcessLock {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(path)
         {
             Ok(f) => f,
