@@ -188,9 +188,12 @@ jobs:
         run: cargo check --no-default-features --bin polaris-web --bin polaris-mcp
 
       # clippy 门槛形态（AGENTS.md §八：-D warnings -A dead_code）
+      # tauri-build 的 resources 校验 ../dist 目录存在，clippy 阶段建空占位目录即可
       - name: Clippy (blocking)
         working-directory: desktop/src-tauri
-        run: cargo clippy --lib -- -D warnings -A dead_code
+        run: |
+          mkdir -p ../dist
+          cargo clippy --lib -- -D warnings -A dead_code
 
   tauri-build:
     name: Tauri Build Check
