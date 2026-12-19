@@ -123,6 +123,8 @@ node computer/companion.mjs --pair
 | **Lite** | `lite-v*`（如 `lite-v0.5.0`） | Polaris Lite 便携分发包（不覆盖桌面 `latest`） |
 | **Phone** | `phone-v*`（如 `phone-v5.3.0`） | Polaris Phone Android APK（不覆盖桌面 `latest`） |
 
+**发布说明**由 [`scripts/release-notes.sh`](scripts/release-notes.sh) 在打包时自动生成：正文只保留产品简介、下载/安装指引与一行变更概览，提交记录默认折叠且只统计对应子目录。修改该脚本或发布工作流时，`Release Notes Smoke` 会在 ubuntu / windows / macos 上先行验证。
+
 ---
 
 ## 社区

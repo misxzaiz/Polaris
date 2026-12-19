@@ -148,6 +148,7 @@
   3. 设计类（`too_many_arguments` 13 处）→ 逐个评估；存量可加 `#[allow(clippy::too_many_arguments)]`，新代码避免。
 - **门槛形态**：CI clippy job 用 `-D warnings -A dead_code`（死代码豁免、其余阻塞）。存量 warning 清到接近零后收紧。
 - **新增代码纪律**：新 Rust 代码按 clippy 默认 lint 编写（`cargo clippy --lib` 无新增 warning）。
+- **工具链版本漂移（2026-12-19）**：CI 用最新 stable clippy（当时 1.100），本地较旧（当时 1.93）时，部分 lint 只会在 CI 出现（v11.3.0 发布时 22 个，含仅 Linux 平台路径下的 unused import / unused variable）。处理原则：在源码里按 clippy 给出的建议修掉，**不往 CI 命令追加 `-A clippy::…` 豁免**；改 Rust 后以 CI 的 Rust Gate 为准。
 
 ---
 
