@@ -153,5 +153,4 @@ node computer/companion.mjs --pair
 
 ## 许可证
 
-- 根仓库、`desktop/` 与 `lite/`：[**MIT License**](LICENSE)
-- `phone/`：[**Apache License 2.0**](phone/LICENSE)
+本项目（含 `desktop/`、`lite/`、`phone/`）统一采用 [**Apache License 2.0**](LICENSE) 开源协议。
