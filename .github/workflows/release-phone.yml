@@ -136,6 +136,9 @@ jobs:
         id: notes
         shell: bash
         run: |
+          VERSION="${GITHUB_REF_NAME#phone-v}"
+          [ -n "$VERSION" ] || VERSION="$(node -p "require('./phone/package.json').version")"
+          echo "release_name=Phone v${VERSION}" >> "$GITHUB_OUTPUT"
           bash scripts/release-notes.sh phone > release_notes.md
           {
             echo "release_body<<NOTES_EOF"
@@ -149,7 +152,7 @@ jobs:
         with:
           files: phone/release/polaris-phone-*.apk
           tag_name: ${{ github.ref_name }}
-          name: 'Polaris Phone ${{ github.ref_name }}'
+          name: ${{ steps.notes.outputs.release_name }}
           body: ${{ steps.notes.outputs.release_body }}
           draft: false
           prerelease: false
