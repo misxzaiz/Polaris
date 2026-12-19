@@ -6,7 +6,9 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#f6f7fb" />
+    <!-- 首屏防闪：同步执行的外置小脚本，样式生效前先按已存外观打上主题属性（外置是为了过 APK 外壳的 script-src 'self'） -->
+    <script src="/boot-theme.js?v=1"></script>
+    <meta name="theme-color" content="#f6f2ea" />
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="Polaris Phone —— 纯手机独立使用的 AI 助手" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%234f5bff'/%3E%3Cpath d='M50 16l9 25 25 9-25 9-9 25-9-25-25-9 25-9z' fill='%23fff'/%3E%3C/svg%3E" />

@@ -616,9 +616,11 @@ export const DEFAULT_UI: UiConfig = {
   customSlashCommands: [],
 };
 
+/** 出厂外观：暖沙阅读 + 浅色（纸感护眼，不随系统深色变暗）。
+ *  改这里时同步 phone/public/boot-theme.js（首屏预置脚本没法 import，只能复制一份，测试会对账）。 */
 export const DEFAULT_APPEARANCE: AppearanceConfig = {
-  theme: 'aurora',
-  scheme: 'system',
+  theme: 'sand',
+  scheme: 'light',
   fontSize: 'md',
   bubbleGlass: true,
 };

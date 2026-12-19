@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { AppController } from '../src/app/controller.ts';
 import { highlightCode } from '../src/core/highlight.ts';
 import { buildSandboxedDocument } from '../src/core/htmltext.ts';
 import { renderMarkdown } from '../src/core/markdown.ts';
 import { MemoryRepo, createSession } from '../src/core/sessions.ts';
-import { DEFAULT_APPEARANCE, normalizeSettings } from '../src/core/settings.ts';
+import { DEFAULT_APPEARANCE, SETTINGS_KEY, normalizeSettings } from '../src/core/settings.ts';
 
 function installNodeGlobals() {
   if (typeof globalThis.window === 'undefined') {
@@ -58,6 +60,58 @@ test('appearance 主题与外观配置：4 套主题、明暗模式、字号与�
 
   const bad = normalizeSettings({ appearance: { theme: 'neon', scheme: 'purple', fontSize: 'xl' } });
   assert.deepEqual(bad.appearance, DEFAULT_APPEARANCE);
+});
+
+/** 在极简假环境里跑一遍首屏预置脚本，返回它写到根节点上的主题属性；stored 为 undefined 表示没存过 */
+function runBootTheme(stored) {
+  const dataset = {};
+  vm.runInNewContext(readFileSync(new URL('../public/boot-theme.js', import.meta.url), 'utf8'), {
+    document: { documentElement: { dataset } },
+    localStorage: { getItem: (k) => (k === SETTINGS_KEY && stored !== undefined ? stored : null) },
+  });
+  return dataset;
+}
+
+test('出厂外观 = 暖沙阅读 + 浅色，首屏预置脚本与之一致', () => {
+  assert.equal(DEFAULT_APPEARANCE.theme, 'sand');
+  assert.equal(DEFAULT_APPEARANCE.scheme, 'light');
+
+  // 没存过、存坏了、存了非法值：一律回落默认外观
+  const fallback = { theme: DEFAULT_APPEARANCE.theme, scheme: DEFAULT_APPEARANCE.scheme };
+  for (const stored of [undefined, '{oops', JSON.stringify({ appearance: null }), JSON.stringify({ appearance: { theme: 'neon', scheme: 'purple' } })]) {
+    assert.deepEqual(runBootTheme(stored), fallback);
+  }
+  // 存过合法外观：首屏就按用户的选择显示，不先闪默认主题；单个字段非法时只回落该字段
+  assert.deepEqual(runBootTheme(JSON.stringify({ appearance: { theme: 'forest', scheme: 'dark' } })), { theme: 'forest', scheme: 'dark' });
+  assert.deepEqual(runBootTheme(JSON.stringify({ appearance: { theme: 'obsidian' } })), { theme: 'obsidian', scheme: 'light' });
+
+  // 必须是外链而不是内联：APK 外壳的 CSP 是 script-src 'self'，内联脚本会被拦
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.match(html, /<script src="\/boot-theme\.js\?v=\d+"><\/script>/);
+});
+
+test('控制器初始状态即已存外观：默认主题与用户保存的不同时，冷启动不会先闪默认主题', () => {
+  const saved = JSON.stringify({ appearance: { theme: 'forest', scheme: 'dark' } });
+  globalThis.localStorage = { getItem: (k) => (k === SETTINGS_KEY ? saved : null) };
+  try {
+    const before = new AppController().state.settings.appearance;
+    assert.equal(before.theme, 'forest');
+    assert.equal(before.scheme, 'dark');
+  } finally {
+    delete globalThis.localStorage;
+  }
+  // 读不到存储时回落默认外观
+  assert.deepEqual(new AppController().state.settings.appearance, DEFAULT_APPEARANCE);
+});
+
+test('手动浅色是完整的浅色：强调色与语义色一并压回浅色值', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const start = css.indexOf(":root[data-scheme='light'] {");
+  assert.ok(start >= 0, '缺少强制浅色块');
+  const block = css.slice(start, css.indexOf('}', start));
+  for (const token of ['--accent:', '--accent-soft:', '--danger:', '--danger-soft:', '--ok:', '--ok-soft:', '--warn:']) {
+    assert.ok(block.includes(token), `强制浅色块缺少 ${token}`);
+  }
 });
 
 test('buildSandboxedDocument：自动注入运行时错误与 Promise 异常捕获 + 显式亮/暗模式变量', () => {

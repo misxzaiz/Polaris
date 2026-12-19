@@ -709,7 +709,10 @@ export class AppController {
   readonly store: Store<AppState> = createStore<AppState>({
     ready: false,
     initError: null,
-    settings: normalizeSettings(null),
+    // 读已存设置而不是纯默认值：启动画面到 init 完成之间就是用这份初始值上色的。
+    // 若用默认值，默认主题一旦与用户保存的不同，每次冷启动都会先闪一下默认主题再跳回去。
+    // 读不到存储时（如测试环境没有 localStorage）loadSettings 自会回落到默认值。
+    settings: loadSettings(LOCAL_KV),
     sessions: [],
     sessionId: null,
     messages: [],

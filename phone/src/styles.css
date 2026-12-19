@@ -3648,7 +3648,10 @@ h6.md-h {
   --topbar-bg: color-mix(in srgb, var(--surface) 84%, transparent);
 }
 
-/* 手动浅色强制覆盖 */
+/* 手动浅色强制覆盖。
+ * 强调色与语义色也要一并压回浅色值：它们只在文件头的 @media (prefers-color-scheme: dark) 里切深色，
+ * 不受 data-scheme 约束——系统深色 + 手动浅色时会残留深色值，放到浅色底上对比度不足。
+ * 各主题自带的强调色在后面声明，同特异性后者胜出，不受这里影响。 */
 :root[data-scheme='light'] {
   --bg: #f5f6fa;
   --surface: #ffffff;
@@ -3657,6 +3660,13 @@ h6.md-h {
   --muted: #687080;
   --border: #e2e5ee;
   --bg-surface: #ffffff;
+  --accent: #4f5bff;
+  --accent-soft: rgba(79, 91, 255, 0.12);
+  --danger: #dc3d43;
+  --danger-soft: rgba(220, 61, 67, 0.1);
+  --ok: #1f9a62;
+  --ok-soft: rgba(31, 154, 98, 0.12);
+  --warn: #b9770a;
   --shadow: 0 1px 2px rgba(10, 12, 40, 0.05), 0 8px 24px rgba(20, 24, 60, 0.07);
   color-scheme: light;
 }
