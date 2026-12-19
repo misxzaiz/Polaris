@@ -1,0 +1,72 @@
+name: Release Phone
+
+on:
+  push:
+    tags:
+      - 'phone-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-phone:
+    name: Build Polaris Phone Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: phone/package-lock.json
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          packages: platform-tools build-tools;35.0.0 platforms;android-35
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Install dependencies & build APK
+        working-directory: phone
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run apk -- --online
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: polaris-phone-apk
+          path: phone/release/polaris-phone-*.apk
+          retention-days: 14
+
+      - name: Upload Release asset
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/phone-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: phone/release/polaris-phone-*.apk
+          tag_name: ${{ github.ref_name }}
+          name: 'Polaris Phone ${{ github.ref_name }}'
+          draft: false
+          prerelease: false
+          # 重要：绝不覆盖 releases/latest（桌面端自动更新依赖 latest/download/latest.json）
+          make_latest: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

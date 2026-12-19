@@ -87,7 +87,7 @@ npm run mock         # 可选：启动本地假模型 http://127.0.0.1:8791/v1�
 
 ```bash
 npm run typecheck        # TypeScript 严格类型检查
-npm test                 # 单元测试（44 个测试文件 / 250+ 用例）
+npm test                 # 单元测试（50 个测试文件 / 250+ 用例）
 npm run test:e2e         # 桌面端到端测试（自起无头 Chrome，390×844 视口）
 npm run test:e2e:android # Android 端到端测试（模拟器或 adb 真机，-- --shots 保存截图）
 ```
@@ -110,7 +110,7 @@ npm run test:e2e:android # Android 端到端测试（模拟器或 adb 真机，-
 npm run apk                                      # 输出 release/polaris-phone-<version>.apk
 npm run apk -- --skip-web                        # 仅重打原生壳（跳过前端 build）
 npm run apk -- --online                          # 强制联网拉取 Gradle 依赖（默认离线优先）
-adb install -r release/polaris-phone-5.1.2.apk
+adb install -r release/polaris-phone-5.3.0.apk
 ```
 
 默认产物使用调试签名（仅调试包开启 WebView 调试端口）。如需正式分发或长期升级，请在 `android/app/build.gradle` 中配置你自己的签名密钥库（切勿将密钥库与签名密码提交到版本库）。

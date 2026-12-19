@@ -1,0 +1,41 @@
+name: CI (Lite)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lite/**'
+      - '.github/workflows/ci-lite.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'lite/**'
+      - '.github/workflows/ci-lite.yml'
+
+jobs:
+  build-and-test:
+    name: Build & Test (Polaris Lite)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: lite/package-lock.json
+
+      - name: Install dependencies
+        working-directory: lite
+        run: npm ci
+
+      - name: Build plugins & frontend
+        working-directory: lite
+        run: npm run build:plugins && npm run build
+
+      - name: Run fast test suite
+        working-directory: lite
+        run: npm run test:fast

@@ -1,0 +1,45 @@
+name: CI (Phone)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'phone/**'
+      - '.github/workflows/ci-phone.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'phone/**'
+      - '.github/workflows/ci-phone.yml'
+
+jobs:
+  build-and-test:
+    name: Build & Test (Polaris Phone)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: phone/package-lock.json
+
+      - name: Install dependencies
+        working-directory: phone
+        run: npm ci
+
+      - name: TypeScript type check
+        working-directory: phone
+        run: npm run typecheck
+
+      - name: Run unit tests
+        working-directory: phone
+        run: npm test
+
+      - name: Build web assets
+        working-directory: phone
+        run: npm run build

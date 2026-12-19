@@ -1,0 +1,58 @@
+name: Release Lite
+
+on:
+  push:
+    tags:
+      - 'lite-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-lite:
+    name: Package Polaris Lite
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: lite/package-lock.json
+
+      - name: Install & build
+        working-directory: lite
+        run: |
+          npm ci
+          npm run build:plugins
+          npm run build
+
+      - name: Pack portable archive
+        working-directory: lite
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#lite-v}"
+          [ -n "$VERSION" ] || VERSION="$(node -p "require('./package.json').version")"
+          ARCHIVE="polaris-lite-${VERSION}-portable.tar.gz"
+          tar czf "../${ARCHIVE}" \
+            dist/ server/ plugins/ public/ package.json package-lock.json README.md
+          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
+
+      - name: Upload Release asset
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/lite-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ARCHIVE }}
+          tag_name: ${{ github.ref_name }}
+          name: 'Polaris Lite ${{ github.ref_name }}'
+          draft: false
+          prerelease: false
+          # 重要：绝不覆盖 releases/latest（桌面端自动更新依赖 latest/download/latest.json）
+          make_latest: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
