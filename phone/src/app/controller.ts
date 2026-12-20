@@ -36,8 +36,9 @@ import {
 } from '../core/computer.ts';
 import { runAgentLoop, toToolSpec, type LoopResult, type ToolDef } from '../core/loop.ts';
 import { buildSystemPrompt, buildTurnTimeNote } from '../core/prompt.ts';
-import { chat as chatOpenai, listModels, ModelError } from '../core/providers/openai.ts';
+import { chat as chatOpenai, listModels, ModelError, type ChatOptions, type ChatResult } from '../core/providers/openai.ts';
 import { chat as chatAnthropic } from '../core/providers/anthropic.ts';
+import { providerKeyPool, runWithKeyFailover } from '../core/provider-keys.ts';
 import {
   buildAutoFlowExtraSystem,
   cleanSummaryText,
@@ -267,13 +268,16 @@ import {
   chromeForPreset,
   DEFAULT_VISIBLE_PANELS,
   effectiveProtocol,
+  getProviderKeys,
   getProviderModels,
   loadSettings,
   normalizeSettings,
   resolveActiveModel,
   resolveImageGenConfig,
+  resolvePrimaryKey,
   saveSettings,
   SNAPSHOTS_KEY,
+  syncProviderKeyFields,
   toModelConfig,
   validateProvider,
   type CustomSlashCommand,
@@ -302,6 +306,7 @@ import type {
   UsageRecord,
   UserContent,
   WireContentPart,
+  WireMessage,
 } from '../core/types.ts';
 import { attachmentsToContent, filesToAttach, type Attach } from './attachments.ts';
 
@@ -1963,12 +1968,27 @@ export class AppController {
       : opts.usePersona && personas.length
         ? personas[Math.floor(Math.random() * personas.length)]
         : null;
-    const generated = await generateImages(cfg, (req) => this.bridge!.relay(req), {
-      prompt: opts.prompt,
-      size: opts.size || cfg.size,
-      n: opts.n ?? 1,
-      referenceImage: opts.referenceImage || pickedPersona?.dataUrl,
-    });
+    const imgProvider = cfg.providerId
+      ? this.state.settings.providers.find((x) => x.id === cfg.providerId && x.enabled !== false) ?? null
+      : null;
+    const generated = imgProvider
+      ? await this.runProviderOp(
+          imgProvider,
+          (_p, apiKey) =>
+            generateImages({ ...cfg, apiKey }, (req) => this.bridge!.relay(req), {
+              prompt: opts.prompt,
+              size: opts.size || cfg.size,
+              n: opts.n ?? 1,
+              referenceImage: opts.referenceImage || pickedPersona?.dataUrl,
+            }),
+          { notifySwitch: true },
+        )
+      : await generateImages(cfg, (req) => this.bridge!.relay(req), {
+          prompt: opts.prompt,
+          size: opts.size || cfg.size,
+          n: opts.n ?? 1,
+          referenceImage: opts.referenceImage || pickedPersona?.dataUrl,
+        });
     const docs: GalleryItemDoc[] = generated.map((g) => ({
       id: newId('gal'),
       dataUrl: g.dataUrl,
@@ -2314,21 +2334,24 @@ export class AppController {
         });
       }
 
-      const runner = chatFor(resolved.provider, resolved.model);
-      const baseCfg = toModelConfig(resolved.provider, resolved.model, 'off');
       const outcome = await summarizeWireSlice(
         toSummarizeWire,
         windowTokens,
         async ({ system, user, maxTokens }) => {
           const t0 = Date.now();
-          const r = await runner(
-            { ...baseCfg, maxTokens: Math.max(maxTokens, resolved.model.capabilities.thinking ? 4096 : 2048) },
-            (req) => this.bridge!.relay(req),
+          const r = await this.runProviderChat(
+            resolved.provider,
+            resolved.model,
+            'off',
             [
               { role: 'system', content: system },
               { role: 'user', content: user },
             ],
             { timeoutMs: 90_000 },
+            {
+              maxTokens: Math.max(maxTokens, resolved.model.capabilities.thinking ? 4096 : 2048),
+              notifySwitch: true,
+            },
           );
           if (r.usage && ((r.usage.promptTokens ?? 0) > 0 || (r.usage.completionTokens ?? 0) > 0)) {
             void this.recordBgTokenUsage(r.usage, resolved.model.id, Date.now() - t0);
@@ -3072,22 +3095,14 @@ export class AppController {
       { role: 'user' as const, content: excerpt.slice(0, 3200) },
     ];
     try {
-      const cfg = {
-        baseUrl: resolved.provider.baseUrl,
-        apiKey: resolved.provider.apiKey,
-        model: resolved.model.id,
-        chatPath: resolved.provider.chatPath,
-        headers: resolved.provider.headers,
-        extraBody: resolved.provider.extraBody,
-        maxTokens,
-      };
-      const isAnthropic =
-        resolved.model.protocol === 'anthropic' ||
-        (resolved.model.protocol === 'inherit' && resolved.provider.protocol === 'anthropic');
-      const transport = (r: RelayRequest) => this.bridge!.relay(r);
-      const res = isAnthropic
-        ? await chatAnthropic(cfg, transport, wire, {})
-        : await chatOpenai(cfg, transport, wire, {});
+      const res = await this.runProviderChat(
+        resolved.provider,
+        resolved.model,
+        'off',
+        wire,
+        {},
+        { maxTokens, notifySwitch: false },
+      );
       const summary = cleanSummaryText(res.text || excerpt.slice(0, 180));
       if (!summary) return;
       const list = this.flowSummariesBySession.get(sid) ?? [];
@@ -3172,7 +3187,6 @@ export class AppController {
     maxStepsOverride?: number,
   ): Promise<void> {
     if (!this.bridge || !this.repo) return;
-    const bridge = this.bridge;
     const sid = doc.id;
     // 新一轮对话开始时取消上一轮挂起的防抖反思，避免连续追问时反复打扰
     const pendingReflect = this.reflectTimers.get(sid);
@@ -3376,7 +3390,6 @@ export class AppController {
       turnPrefix,
     });
     const wireEst = estimateWirePayload(messages, toolSpecs, doc.tokPerChar ?? 0.45);
-    const cfg = toModelConfig(provider, model, effort);
     const live = (): boolean => this.aborts.get(sid) === ac;
 
     let result: LoopResult;
@@ -3465,22 +3478,25 @@ export class AppController {
           ? Math.max(lastPromptTok, estimateWirePayload(hist, toolSpecs, doc.tokPerChar ?? 0.45).tokens)
           : estimateWirePayload(hist, toolSpecs, doc.tokPerChar ?? 0.45).tokens;
         if (estTok < Math.floor(windowTokens * policy.threshold)) return false;
-        const summaryCfg = toModelConfig(provider, model, model.capabilities.thinking ? 'off' : null);
-        const runner = chatFor(provider, model);
         const out = await compactWireMessages(
           hist,
           windowTokens,
           policy.keepRecent,
           async ({ system: cSys, user: cUser, maxTokens: cMax }) => {
             const t0 = Date.now();
-            const r = await runner(
-              { ...summaryCfg, maxTokens: Math.max(cMax, model.capabilities.thinking ? 4096 : 2048) },
-              (req) => bridge.relay(req),
+            const r = await this.runProviderChat(
+              provider,
+              model,
+              model.capabilities.thinking ? 'off' : null,
               [
                 { role: 'system', content: cSys },
                 { role: 'user', content: cUser },
               ],
               { signal: ac.signal, timeoutMs: reqTimeoutMs },
+              {
+                maxTokens: Math.max(cMax, model.capabilities.thinking ? 4096 : 2048),
+                notifySwitch: true,
+              },
             );
             if (r.usage && ((r.usage.promptTokens ?? 0) > 0 || (r.usage.completionTokens ?? 0) > 0)) {
               void this.recordBgTokenUsage(r.usage, model.id, Date.now() - t0);
@@ -3786,7 +3802,15 @@ export class AppController {
               }
             }),
         },
-        model: (m, o) => chatFor(provider, model)(cfg, (req) => bridge.relay(req), m, { ...o, signal: ac.signal, timeoutMs: reqTimeoutMs }),
+        model: (m, o) =>
+          this.runProviderChat(
+            provider,
+            model,
+            effort,
+            m,
+            { ...o, signal: ac.signal, timeoutMs: reqTimeoutMs },
+            { notifySwitch: true },
+          ),
       });
     } finally {
       flush();
@@ -4198,8 +4222,6 @@ export class AppController {
       template: this.state.settings.followup.template,
       recentSuggestions: this.recentFollowups,
     });
-    const baseCfg = toModelConfig(resolved.provider, resolved.model, 'off');
-
     const dropIfCurrent = (): void => {
       if (this.followupAborts.get(sid) !== ac) return;
       this.store.set((s) => {
@@ -4213,11 +4235,13 @@ export class AppController {
 
     try {
       const fuStart = Date.now();
-      const r = await chatFor(resolved.provider, resolved.model)(
-        { ...baseCfg, maxTokens: FOLLOWUP_MAX_TOKENS },
-        (req) => this.bridge!.relay(req),
+      const r = await this.runProviderChat(
+        resolved.provider,
+        resolved.model,
+        'off',
         [{ role: 'user', content: prompt }],
         { signal: ac.signal, timeoutMs: FOLLOWUP_TIMEOUT_MS },
+        { maxTokens: FOLLOWUP_MAX_TOKENS, notifySwitch: false },
       );
       if (r.usage && ((r.usage.promptTokens ?? 0) > 0 || (r.usage.completionTokens ?? 0) > 0)) {
         void this.recordBgTokenUsage(r.usage, resolved.model.id, Date.now() - fuStart);
@@ -4482,51 +4506,198 @@ export class AppController {
     this.reconnectTimer = window.setTimeout(tick, this.state.settings.timeouts.reconnectBaseMs);
   }
 
+  /** 取得供应商在当前 settings 中的最新快照（保证长循环切 Key 后下一步沿用新 activeKeyId）。 */
+  private latestProvider(fallback: Provider): Provider {
+    return this.state.settings.providers.find((x) => x.id === fallback.id) ?? fallback;
+  }
+
+  /** 将多 Key 自动切换后生效的新 activeKeyId（及镜像 apiKey）静默持久化到 settings。 */
+  private persistProviderActiveKey(providerId: string, keyId: string): void {
+    const cur = this.state.settings.providers.find((x) => x.id === providerId);
+    if (!cur) return;
+    const keys = getProviderKeys(cur);
+    const matched = keys.find((k) => k.id === keyId);
+    if (!matched) return;
+    if (cur.activeKeyId === keyId && cur.apiKey === matched.key) return;
+    this.updateSettings((s) => ({
+      ...s,
+      providers: s.providers.map((x) =>
+        x.id === providerId ? syncProviderKeyFields({ ...x, activeKeyId: keyId }) : x,
+      ),
+    }));
+  }
+
+  /** 清除某供应商单条或全部 Key 的冷却状态（供设置页手动重置或切回 Key 时调用）。 */
+  clearProviderKeyCooldown(providerId: string, keyId?: string): void {
+    if (keyId) providerKeyPool.clearKeyCooldown(providerId, keyId);
+    else providerKeyPool.clearProviderCooldowns(providerId);
+  }
+
+  /** 统一多 Key 执行包装器：用于 /models 拉取、画图等非 chat 调用。 */
+  private async runProviderOp<T>(
+    provider: Provider,
+    exec: (liveProvider: Provider, apiKey: string | undefined, keyLabel: string) => Promise<T>,
+    opts: { signal?: AbortSignal; pinKeyId?: string; useDraft?: boolean; notifySwitch?: boolean } = {},
+  ): Promise<T> {
+    const liveProvider = opts.useDraft ? provider : this.latestProvider(provider);
+    return runWithKeyFailover(
+      liveProvider,
+      (cand) => exec(liveProvider, cand.isKeyless ? undefined : cand.key, cand.label),
+      {
+        signal: opts.signal,
+        pinKeyId: opts.pinKeyId,
+        onSwitch: (info) => {
+          if (opts.notifySwitch !== false) {
+            this.toast(`Key「${info.fromLabel}」返回 ${info.status}，已自动切换至「${info.toLabel}」`, 'info');
+          }
+        },
+        onSuccess: (info) => {
+          if (!opts.useDraft && info.switched) {
+            this.persistProviderActiveKey(info.providerId, info.keyId);
+          }
+        },
+      },
+    );
+  }
+
+  /** 统一多 Key 对话执行器：首 Token 产出前命中配置响应码自动切 Key 重试，成功后持久化新激活 Key。 */
+  private async runProviderChat(
+    provider: Provider,
+    model: ModelConfig | undefined,
+    effort: ThinkingEffort | null | undefined,
+    messages: WireMessage[],
+    opts: ChatOptions = {},
+    meta: {
+      maxTokens?: number;
+      pinKeyId?: string;
+      useDraft?: boolean;
+      notifySwitch?: boolean;
+      onUsedKey?: (label: string) => void;
+    } = {},
+  ): Promise<ChatResult> {
+    if (!this.bridge) throw new Error('桥尚未就绪');
+    const liveProvider = meta.useDraft ? provider : this.latestProvider(provider);
+    let startedOutput = false;
+    const wrappedOpts: ChatOptions = {
+      ...opts,
+      onDelta: opts.onDelta
+        ? (d) => {
+            if (d) startedOutput = true;
+            opts.onDelta!(d);
+          }
+        : undefined,
+      onReasoning: opts.onReasoning
+        ? (r) => {
+            if (r) startedOutput = true;
+            opts.onReasoning!(r);
+          }
+        : undefined,
+      onToolArgsDelta: opts.onToolArgsDelta
+        ? (callId, name, partialArgs) => {
+            startedOutput = true;
+            opts.onToolArgsDelta!(callId, name, partialArgs);
+          }
+        : undefined,
+    };
+
+    return runWithKeyFailover(
+      liveProvider,
+      (cand) => {
+        startedOutput = false;
+        const base = toModelConfig(liveProvider, model, effort, cand.isKeyless ? '' : cand.key);
+        const finalCfg = meta.maxTokens !== undefined ? { ...base, maxTokens: meta.maxTokens } : base;
+        return chatFor(liveProvider, model)(
+          finalCfg,
+          (req) => this.bridge!.relay(req),
+          messages,
+          wrappedOpts,
+        );
+      },
+      {
+        signal: opts.signal,
+        pinKeyId: meta.pinKeyId,
+        hasStartedOutput: () => startedOutput,
+        onSwitch: (info) => {
+          if (meta.notifySwitch !== false) {
+            this.toast(`Key「${info.fromLabel}」返回 ${info.status}，已自动切换至「${info.toLabel}」`, 'info');
+          }
+        },
+        onSuccess: (info) => {
+          meta.onUsedKey?.(info.label);
+          if (!meta.useDraft && info.switched) {
+            this.persistProviderActiveKey(info.providerId, info.keyId);
+          }
+        },
+      },
+    );
+  }
+
   async fetchModels(providerId: string): Promise<string[]> {
     const p = this.state.settings.providers.find((x) => x.id === providerId);
     if (!p || !this.bridge) return [];
-    const models = await listModels(toModelConfig(p), (req) => this.bridge!.relay(req));
-    this.updateSettings({
-      providers: this.state.settings.providers.map((x) => (x.id === providerId ? { ...x, models } : x)),
-    });
+    const models = await this.runProviderOp(
+      p,
+      (live, apiKey) => listModels(toModelConfig(live, undefined, undefined, apiKey ?? ''), (req) => this.bridge!.relay(req)),
+      { notifySwitch: true },
+    );
+    this.updateSettings((s) => ({
+      ...s,
+      providers: s.providers.map((x) => (x.id === providerId ? { ...x, models } : x)),
+    }));
     return models;
   }
 
   async fetchModelsByUrl(p: Provider): Promise<string[]> {
     if (!this.bridge) throw new Error('桥尚未就绪');
-    return listModels(toModelConfig(p), (req) => this.bridge!.relay(req));
+    return this.runProviderOp(
+      p,
+      (live, apiKey) => listModels(toModelConfig(live, undefined, undefined, apiKey ?? ''), (req) => this.bridge!.relay(req)),
+      { useDraft: true, notifySwitch: true },
+    );
   }
 
-  async testProvider(p: Provider, model?: ModelConfig): Promise<string> {
+  async testProvider(p: Provider, model?: ModelConfig, pinKeyId?: string): Promise<string> {
     if (!this.bridge) throw new Error('桥尚未就绪');
     const problem = validateProvider(p);
     if (problem) throw new Error(problem);
     const t0 = Date.now();
-    const r = await chatFor(p, model)(
-      { ...toModelConfig(p, model), maxTokens: 16 },
-      (req) => this.bridge!.relay(req),
+    let usedKeyLabel = '';
+    const r = await this.runProviderChat(
+      p,
+      model,
+      undefined,
       [{ role: 'user', content: '只回复两个字母：OK' }],
+      {},
+      {
+        maxTokens: 16,
+        pinKeyId,
+        useDraft: true,
+        notifySwitch: !pinKeyId,
+        onUsedKey: (label) => {
+          usedKeyLabel = label;
+        },
+      },
     );
     const reply = (r.text || r.reasoning || '').trim().slice(0, 40);
-    return `连接正常（${Date.now() - t0} ms）${reply ? `，回复：${reply}` : ''}`;
+    const keyTag = usedKeyLabel && getProviderKeys(p).length > 1 ? ` · ${usedKeyLabel}` : '';
+    return `连接正常（${Date.now() - t0} ms${keyTag}）${reply ? `，回复：${reply}` : ''}`;
   }
 
   async probeModelCapabilities(p: Provider, model: ModelConfig): Promise<Partial<ModelCapabilities>> {
     if (!this.bridge) throw new Error('桥尚未就绪');
-    const runner = chatFor(p, model);
-    const baseCfg = { ...toModelConfig(p, model), maxTokens: 32 };
-    const relay = (req: RelayRequest) => this.bridge!.relay(req);
     const patch: Partial<ModelCapabilities> = { detected: 'probe' };
 
     try {
-      const r = await runner(
-        baseCfg,
-        relay,
+      const r = await this.runProviderChat(
+        p,
+        model,
+        undefined,
         [{ role: 'user', content: '请回复 OK' }],
         {
           tools: [{ type: 'function', function: { name: 'noop_probe', description: '探针工具', parameters: { type: 'object', properties: {} } } }],
           timeoutMs: 15_000,
         },
+        { maxTokens: 32, useDraft: true, notifySwitch: false },
       );
       patch.tools = true;
       if (r.reasoning && r.reasoning.trim().length > 0) patch.thinking = true;
@@ -4536,9 +4707,10 @@ export class AppController {
 
     const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP4z8DwHwyBNAMDAwMABksD/3yXd3EAAAAASUVORK5CYII=';
     try {
-      await runner(
-        baseCfg,
-        relay,
+      await this.runProviderChat(
+        p,
+        model,
+        undefined,
         [
           {
             role: 'user',
@@ -4549,6 +4721,7 @@ export class AppController {
           },
         ],
         { timeoutMs: 15_000 },
+        { maxTokens: 32, useDraft: true, notifySwitch: false },
       );
       patch.vision = true;
     } catch {
@@ -5119,16 +5292,20 @@ export class AppController {
         if (!this.bridge) throw new Error('桥尚未就绪');
         const resolved = this.resolveMemoryModel();
         if (!resolved) throw new Error('未配置可用模型');
-        const baseCfg = toModelConfig(resolved.provider, resolved.model, 'off');
         const t0 = Date.now();
-        const r = await chatFor(resolved.provider, resolved.model)(
-          { ...baseCfg, maxTokens: Math.max(maxTokens, resolved.model.capabilities.thinking ? 4096 : 2048) },
-          (req) => this.bridge!.relay(req),
+        const r = await this.runProviderChat(
+          resolved.provider,
+          resolved.model,
+          'off',
           [
             { role: 'system', content: system },
             { role: 'user', content: user },
           ],
           { timeoutMs: 90_000 },
+          {
+            maxTokens: Math.max(maxTokens, resolved.model.capabilities.thinking ? 4096 : 2048),
+            notifySwitch: false,
+          },
         );
         const dur = Math.max(1, Date.now() - t0);
         const usage: UsageRecord | undefined =
@@ -5734,6 +5911,7 @@ export class AppController {
     const providers = this.state.settings.providers.map((p) => ({
       ...p,
       apiKey: includeKeys ? p.apiKey : '',
+      apiKeys: getProviderKeys(p).map((k) => ({ ...k, key: includeKeys ? k.key : '' })),
       models: [...p.models],
       modelConfigs: getProviderModels(p),
     }));
@@ -7064,12 +7242,16 @@ export class AppController {
       wire.push({ role: 'user', content: req.prompt.trim() });
     }
     if (!wire.length) throw new Error('缺少 prompt 或 messages');
-    const cfg = toModelConfig(resolved.provider, resolved.model, 'off');
-    const r = await chatFor(resolved.provider, resolved.model)(
-      { ...cfg, ...(req.maxTokens ? { maxTokens: Math.min(8192, Math.max(64, req.maxTokens)) } : {}) },
-      (rq) => this.bridge!.relay(rq),
+    const r = await this.runProviderChat(
+      resolved.provider,
+      resolved.model,
+      'off',
       wire,
       { timeoutMs: 60_000 },
+      {
+        ...(req.maxTokens ? { maxTokens: Math.min(8192, Math.max(64, req.maxTokens)) } : {}),
+        notifySwitch: false,
+      },
     );
     return { text: r.text, model: resolved.model.id };
   }
@@ -9458,7 +9640,7 @@ export class AppController {
         llm = {
           protocol: proto === 'anthropic' ? 'anthropic' : 'openai',
           endpoint,
-          apiKey: resolved.provider.apiKey || '',
+          apiKey: resolvePrimaryKey(resolved.provider)?.key ?? resolved.provider.apiKey ?? '',
           model: resolved.model.id,
           headers: resolved.provider.headers ?? {},
         };
@@ -9756,7 +9938,6 @@ export class AppController {
     if (!this.bridge) throw new Error('尚未就绪');
     const resolved = resolveActiveModel(this.state.settings, call.modelRef ?? undefined);
     if (!resolved) throw new Error('请先在「设置 → 模型」配置一个可用对话模型');
-    const runner = chatFor(resolved.provider, resolved.model);
 
     // 显式思考强度优先（来自设置面板），否则深度模式默认 high、快聊默认 off；仍保留 400 low/high/max 自愈
     const effort: ThinkingEffort | null =
@@ -9785,11 +9966,13 @@ export class AppController {
       if (tools.length > 0) {
         const res = await runAgentLoop({
           model: (msgs, opts) =>
-            runner(
-              { ...baseCfg, maxTokens: effectiveMaxTokens },
-              (req) => this.bridge!.relay(req),
+            this.runProviderChat(
+              resolved.provider,
+              resolved.model,
+              effort,
               msgs,
               { ...opts, timeoutMs: reqTimeout },
+              { maxTokens: effectiveMaxTokens, notifySwitch: true },
             ),
           messages: [
             { role: 'system', content: call.system },
@@ -9879,9 +10062,10 @@ export class AppController {
       }
     }
 
-    const r = await runner(
-      { ...baseCfg, maxTokens: effectiveMaxTokens },
-      (req) => this.bridge!.relay(req),
+    const r = await this.runProviderChat(
+      resolved.provider,
+      resolved.model,
+      effort,
       [
         { role: 'system', content: call.system },
         { role: 'user', content: userMessageContent },
@@ -9892,6 +10076,7 @@ export class AppController {
         onDelta: (d) => call.onDelta?.(d),
         onReasoning: (rChunk) => call.onReasoning?.(rChunk),
       },
+      { maxTokens: effectiveMaxTokens, notifySwitch: true },
     );
     if (r.usage) {
       call.onUsage?.(r.usage, resolved.model.id);

@@ -10,7 +10,7 @@ import type { NativeBridge } from './bridge.ts';
 import type { ToolOutput } from './loop.ts';
 import type { ModelCapabilities } from './model-catalog.ts';
 import type { PluginManifest } from './plugins.ts';
-import { getProviderModels, normalizeSettings, resolveImageGenConfig, type Settings } from './settings.ts';
+import { getProviderFailover, getProviderKeys, getProviderModels, normalizeSettings, resolveImageGenConfig, type Settings } from './settings.ts';
 import { formatDistance, formatDuration, g2w, w2g } from './map-engine.ts';
 import { panelRuntime } from './panel-runtime.ts';
 import type { ArtifactDoc, GalleryItemDoc, InteractiveCardPayload, InteractiveField, ModelRef, ThinkingEffort } from './types.ts';
@@ -59,22 +59,35 @@ export function sanitizeSettingsForAi(s: Settings): Record<string, unknown> {
   return {
     activeProvider: s.activeProvider,
     activeModelRef: s.activeModelRef,
-    providers: s.providers.map((p) => ({
-      id: p.id,
-      name: p.name,
-      baseUrl: p.baseUrl,
-      hasApiKey: !!p.apiKey,
-      protocol: p.protocol,
-      chatPath: p.chatPath,
-      activeModel: p.activeModel,
-      enabled: p.enabled,
-      models: getProviderModels(p).map((m) => ({
-        id: m.id,
-        label: m.label,
-        protocol: m.protocol,
-        capabilities: m.capabilities,
-      })),
-    })),
+    providers: s.providers.map((p) => {
+      const keys = getProviderKeys(p);
+      return {
+        id: p.id,
+        name: p.name,
+        baseUrl: p.baseUrl,
+        hasApiKey: keys.some((k) => k.enabled && !!k.key.trim()) || !!p.apiKey,
+        keyCount: keys.length,
+        enabledKeyCount: keys.filter((k) => k.enabled && !!k.key.trim()).length,
+        activeKeyId: p.activeKeyId ?? null,
+        keyFailover: getProviderFailover(p),
+        apiKeys: keys.map((k) => ({
+          id: k.id,
+          ...(k.label ? { label: k.label } : {}),
+          enabled: k.enabled,
+          hasKey: !!k.key.trim(),
+        })),
+        protocol: p.protocol,
+        chatPath: p.chatPath,
+        activeModel: p.activeModel,
+        enabled: p.enabled,
+        models: getProviderModels(p).map((m) => ({
+          id: m.id,
+          label: m.label,
+          protocol: m.protocol,
+          capabilities: m.capabilities,
+        })),
+      };
+    }),
     systemPrompt: s.systemPrompt,
     promptMode: s.promptMode,
     promptTags: s.promptTags,

@@ -187,9 +187,9 @@ export function GalleryPanel(): React.JSX.Element {
         </div>
 
         {sourceTab === 'provider' ? (
-          settings.providers.length === 0 ? (
+          settings.providers.filter((p) => p.enabled !== false).length === 0 ? (
             <div className="pp-muted pp-small">
-              还没有配置供应商。你可以切到「独立生图接口」直接填写，或去「设置 → 模型服务」添加。
+              还没有已启用的供应商。你可以切到「独立生图接口」直接填写，或去「设置 → 模型服务」添加/开启。
             </div>
           ) : (
             <div className="pp-stack">
@@ -199,17 +199,19 @@ export function GalleryPanel(): React.JSX.Element {
                   value={gd.imageProviderId}
                   onChange={(e) => {
                     const pid = e.target.value;
-                    const p = settings.providers.find((x) => x.id === pid);
+                    const p = settings.providers.find((x) => x.id === pid && x.enabled !== false);
                     const imgM = p ? getProviderModels(p).find((m) => m.kind === 'image') ?? getProviderModels(p)[0] : null;
                     patchGd({ imageProviderId: pid, imageModelId: imgM?.id ?? '' });
                   }}
                 >
                   <option value="">自动选用标记为「画图」的模型</option>
-                  {settings.providers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name || p.baseUrl}
-                    </option>
-                  ))}
+                  {settings.providers
+                    .filter((p) => p.enabled !== false)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name || p.baseUrl}
+                      </option>
+                    ))}
                 </select>
               </Field>
               {selectedProvider && (

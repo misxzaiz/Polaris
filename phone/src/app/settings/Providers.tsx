@@ -1,16 +1,24 @@
-/** 设置：模型服务（一供应商多模型 + 区分对话/画图模型 + 单模型独立能力 + 全受控表单防丢输入）。 */
-import { useState } from 'react';
+/** 设置：模型服务（一供应商多模型 + 多 Key 池与响应码自动切换 + 三层手动开关 + 全受控表单防丢输入）。 */
+import { useEffect, useState } from 'react';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import {
+  DEFAULT_FAILOVER_STATUS_CODES,
+  getProviderFailover,
+  getProviderKeys,
   getProviderModels,
   newProvider,
+  normalizeFailoverStatusCodes,
   resolveActiveModel,
   resolveImageGenConfig,
+  syncProviderKeyFields,
   validateProvider,
   type Provider,
+  type ProviderKeyEntry,
   type ProviderProtocol,
 } from '../../core/settings.ts';
+import { newId } from '../../core/sessions.ts';
+import { providerKeyPool } from '../../core/provider-keys.ts';
 import { describeActiveVisionModel } from '../../core/vision.ts';
 import {
   formatTokenCount,
@@ -25,6 +33,25 @@ import { chatUrl } from '../../core/providers/openai.ts';
 import type { ThinkingEffort } from '../../core/types.ts';
 import { TokenLedgerPanel } from '../panels/TokenLedgerPanel.tsx';
 import { Button, Field, IconButton, Icon, Sheet, Toggle } from '../ui.tsx';
+
+const PRESET_FAILOVER_CODES: Array<{ code: number; label: string }> = [
+  { code: 401, label: '未授权' },
+  { code: 402, label: '欠费' },
+  { code: 403, label: '禁用' },
+  { code: 429, label: '限流' },
+  { code: 500, label: '服务错' },
+  { code: 502, label: '网关错' },
+  { code: 503, label: '不可用' },
+  { code: 504, label: '超时' },
+];
+const PRESET_CODE_SET = new Set(PRESET_FAILOVER_CODES.map((x) => x.code));
+
+function formatCooldownShort(ms: number): string {
+  if (ms <= 0) return '';
+  const sec = Math.ceil(ms / 1000);
+  if (sec < 60) return `${sec}秒`;
+  return `${Math.ceil(sec / 60)}分`;
+}
 
 const PRESETS: Array<{ name: string; url: string; protocol?: ProviderProtocol; chatPath?: string }> = [
   { name: '智谱 GLM', url: 'https://open.bigmodel.cn/api/paas/v4', protocol: 'openai' },
@@ -47,8 +74,43 @@ const hostOf = (url: string): string => {
 export function ProvidersPage(): React.JSX.Element {
   const settings = useStore(app.store, (s) => s.settings);
   const [editing, setEditing] = useState<{ provider: Provider; isNew: boolean } | null>(null);
+  const [, setKeyPoolTick] = useState(0);
+
+  useEffect(() => providerKeyPool.subscribe(() => setKeyPoolTick((n) => n + 1)), []);
+
+  const toggleProviderEnabled = (target: Provider, enabled: boolean): void => {
+    app.updateSettings((s) => {
+      const providers = s.providers.map((p) => (p.id === target.id ? { ...p, enabled } : p));
+      let nextActiveProvider = s.activeProvider;
+      let nextActiveRef = s.activeModelRef;
+      const isCur = s.activeModelRef?.providerId === target.id || s.activeProvider === target.id;
+      if (!enabled && isCur) {
+        const fallback = providers.find((p) => p.enabled !== false) ?? null;
+        nextActiveProvider = fallback?.id ?? null;
+        nextActiveRef = fallback
+          ? { providerId: fallback.id, modelId: fallback.activeModel || fallback.model || getProviderModels(fallback)[0]?.id || '' }
+          : null;
+      } else if (enabled && !nextActiveRef) {
+        const firstChat = getProviderModels(target).find((m) => m.kind !== 'image') ?? getProviderModels(target)[0];
+        nextActiveProvider = target.id;
+        nextActiveRef = firstChat ? { providerId: target.id, modelId: firstChat.id } : null;
+      }
+      return {
+        ...s,
+        providers,
+        activeProvider: nextActiveProvider,
+        activeModelRef: nextActiveRef,
+      };
+    });
+    app.toast(`${enabled ? '已启用' : '已停用'}模型服务「${target.name || target.model || '未命名'}」`, 'info');
+  };
 
   const selectModel = (providerId: string, model: ModelConfig): void => {
+    const prov = settings.providers.find((x) => x.id === providerId);
+    if (prov && prov.enabled === false) {
+      app.toast('该供应商已手动停用，请先开启右侧开关', 'info');
+      return;
+    }
     if (model.kind === 'image') {
       app.updateSettings((s) => ({
         ...s,
@@ -234,34 +296,57 @@ export function ProvidersPage(): React.JSX.Element {
       )}
 
       <p className="pp-muted">
-        每个供应商下可管理多个模型（支持「对话模型」与「画图模型」），分别设置看图、工具、深度思考与上下文窗口。Key 仅保存在本机。
+        每个供应商支持多模型与多 API Key 池，可自定义遇特定响应码自动切换，也支持手动关闭单个 Key、自动切换或整个供应商。Key 仅保存在本机。
       </p>
 
       <div className="pp-stack">
         {settings.providers.map((p) => {
           const models = getProviderModels(p);
-          const isCurProvider = (settings.activeModelRef?.providerId ?? settings.activeProvider) === p.id;
+          const keys = getProviderKeys(p);
+          const enabledKeys = keys.filter((k) => k.enabled && !!k.key.trim());
+          const failover = getProviderFailover(p);
+          const coolingCount = enabledKeys.filter((k) => providerKeyPool.isCooling(p.id, k.id)).length;
+          const isDisabled = p.enabled === false;
+          const isCurProvider = !isDisabled && (settings.activeModelRef?.providerId ?? settings.activeProvider) === p.id;
           const invalid = validateProvider(p);
+          const keySummary =
+            keys.length === 0
+              ? '无 Key'
+              : `${enabledKeys.length}/${keys.length} Key${keys.length > 1 ? (failover.enabled ? ' · 自动切' : ' · 手动模式') : ''}`;
           return (
-            <div key={p.id} className={`pp-card pp-provider-card${isCurProvider ? ' is-active' : ''}`}>
+            <div key={p.id} className={`pp-card pp-provider-card${isCurProvider ? ' is-active' : ''}${isDisabled ? ' is-disabled' : ''}`}>
               <div className="pp-row">
                 <button
                   type="button"
                   className="pp-provider-main"
                   onClick={() => {
+                    if (isDisabled) {
+                      app.toast('该供应商已停用，请先开启右侧开关', 'info');
+                      return;
+                    }
                     const firstChat = models.find((m) => m.kind !== 'image') ?? models[0];
                     if (firstChat) selectModel(p.id, firstChat);
                   }}
                 >
                   <span className="pp-radio" />
                   <span className="pp-provider-text">
-                    <span className="pp-card-title">{p.name || p.model || '未命名'}</span>
+                    <span className="pp-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span className="pp-card-title">{p.name || p.model || '未命名'}</span>
+                      {isDisabled && <span className="pp-cap-badge muted">已停用</span>}
+                      {!isDisabled && keys.length > 0 && enabledKeys.length === 0 && (
+                        <span className="pp-cap-badge danger">Key 全关</span>
+                      )}
+                      {!isDisabled && coolingCount > 0 && (
+                        <span className="pp-cap-badge warn">冷却 {coolingCount}</span>
+                      )}
+                    </span>
                     <span className="pp-muted">
-                      {hostOf(p.baseUrl) || '未填地址'} · {p.protocol === 'anthropic' ? 'Anthropic' : p.protocol === 'openai' ? 'OpenAI' : '自动协议'} · {models.length} 个模型
+                      {hostOf(p.baseUrl) || '未填地址'} · {p.protocol === 'anthropic' ? 'Anthropic' : p.protocol === 'openai' ? 'OpenAI' : '自动协议'} · {models.length} 模型 · {keySummary}
                     </span>
                     {invalid && <span className="pp-field-error">{invalid}</span>}
                   </span>
                 </button>
+                <Toggle on={!isDisabled} onChange={(on) => toggleProviderEnabled(p, on)} />
                 <IconButton label="编辑" onClick={() => setEditing({ provider: p, isNew: false })}>
                   <Icon name="edit" size={18} />
                 </IconButton>
@@ -338,8 +423,16 @@ export function ProvidersPage(): React.JSX.Element {
 function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew: boolean; onClose: () => void }): React.JSX.Element {
   const [draft, setDraft] = useState<Provider>(() => {
     const models = getProviderModels(provider);
+    const existingKeys = getProviderKeys(provider).map((k) => ({ ...k }));
+    const initialKeys: ProviderKeyEntry[] = existingKeys.length
+      ? existingKeys
+      : [{ id: newId('k'), label: '', key: '', enabled: true }];
+    const failover = getProviderFailover(provider);
     return {
       ...provider,
+      apiKeys: initialKeys,
+      activeKeyId: provider.activeKeyId ?? initialKeys[0]?.id,
+      keyFailover: { enabled: failover.enabled, statusCodes: [...failover.statusCodes] },
       models: models.map((m) => m.id),
       modelConfigs: models.map((m) => ({ ...m, capabilities: { ...m.capabilities } })),
       headers: { ...(provider.headers ?? {}) },
@@ -358,12 +451,143 @@ function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew
   const [expandedModel, setExpandedModel] = useState<string | null>(provider.activeModel || provider.model || null);
   const [extraBody, setExtraBody] = useState(() => (Object.keys(provider.extraBody).length ? JSON.stringify(provider.extraBody) : ''));
   const [headersJson, setHeadersJson] = useState(() => (Object.keys(provider.headers ?? {}).length ? JSON.stringify(provider.headers) : ''));
-  const [showKey, setShowKey] = useState(false);
+  const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkText, setBulkText] = useState('');
+  const [customCodeInput, setCustomCodeInput] = useState('');
   const [advanced, setAdvanced] = useState(() => provider.chatPath !== '/chat/completions' || !!extraBody || !!headersJson);
   const [busy, setBusy] = useState<'test' | 'models' | string | null>(null);
   const [message, setMessage] = useState<{ kind: 'ok' | 'bad'; text: string } | null>(null);
+  const [, setPoolTick] = useState(0);
+
+  useEffect(() => providerKeyPool.subscribe(() => setPoolTick((n) => n + 1)), []);
 
   const set = (patch: Partial<Provider>): void => setDraft((d) => ({ ...d, ...patch }));
+
+  const addKeyRow = (): void => {
+    const entry: ProviderKeyEntry = { id: newId('k'), label: '', key: '', enabled: true };
+    setDraft((d) => ({
+      ...d,
+      apiKeys: [...d.apiKeys, entry],
+      activeKeyId: d.activeKeyId ?? entry.id,
+    }));
+  };
+
+  const updateKeyRow = (keyId: string, patch: Partial<ProviderKeyEntry>): void => {
+    setDraft((d) => {
+      const nextKeys = d.apiKeys.map((k) => (k.id === keyId ? { ...k, ...patch } : k));
+      if (patch.enabled === true) {
+        app.clearProviderKeyCooldown(d.id, keyId);
+      }
+      return { ...d, apiKeys: nextKeys };
+    });
+  };
+
+  const removeKeyRow = (keyId: string): void => {
+    app.clearProviderKeyCooldown(draft.id, keyId);
+    setDraft((d) => {
+      const rest = d.apiKeys.filter((k) => k.id !== keyId);
+      const nextKeys = rest.length ? rest : [{ id: newId('k'), label: '', key: '', enabled: true }];
+      const nextActive = d.activeKeyId === keyId ? nextKeys.find((k) => k.enabled)?.id ?? nextKeys[0]?.id : d.activeKeyId;
+      return { ...d, apiKeys: nextKeys, activeKeyId: nextActive };
+    });
+  };
+
+  const moveKeyRow = (index: number, delta: -1 | 1): void => {
+    setDraft((d) => {
+      const target = index + delta;
+      if (target < 0 || target >= d.apiKeys.length) return d;
+      const next = [...d.apiKeys];
+      const [item] = next.splice(index, 1);
+      next.splice(target, 0, item);
+      return { ...d, apiKeys: next };
+    });
+  };
+
+  const setActiveKey = (keyId: string): void => {
+    app.clearProviderKeyCooldown(draft.id, keyId);
+    set({ activeKeyId: keyId });
+  };
+
+  const importBulkKeys = (): void => {
+    const lines = bulkText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (!lines.length) return;
+    const added: ProviderKeyEntry[] = [];
+    for (const line of lines) {
+      // 支持 “备注: sk-xxx” / “备注：sk-xxx” 或直接一行一个 Key（注意避免把带冒号的 key 误拆，只在前段不含 sk- 且长度 <= 20 时拆）
+      const m = /^([^:\s：]{1,20})\s*[:：]\s*(\S+)$/.exec(line);
+      if (m && !/^sk-/i.test(m[1])) {
+        added.push({ id: newId('k'), label: m[1].trim(), key: m[2].trim(), enabled: true });
+      } else {
+        added.push({ id: newId('k'), label: '', key: line, enabled: true });
+      }
+    }
+    setDraft((d) => {
+      const kept = d.apiKeys.filter((k) => !!k.key.trim());
+      const merged = [...kept, ...added];
+      const activeKeyId = d.activeKeyId && merged.some((k) => k.id === d.activeKeyId) ? d.activeKeyId : merged[0]?.id;
+      return { ...d, apiKeys: merged, activeKeyId };
+    });
+    setBulkText('');
+    setBulkOpen(false);
+    setMessage({ kind: 'ok', text: `已导入 ${added.length} 条 API Key` });
+  };
+
+  const toggleStatusCode = (code: number): void => {
+    setDraft((d) => {
+      const cur = new Set(d.keyFailover.statusCodes);
+      if (cur.has(code)) cur.delete(code);
+      else cur.add(code);
+      return {
+        ...d,
+        keyFailover: {
+          ...d.keyFailover,
+          statusCodes: [...cur].sort((a, b) => a - b),
+        },
+      };
+    });
+  };
+
+  const addCustomStatusCodes = (): void => {
+    const tokens = customCodeInput
+      .split(/[\s,，;；]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (!tokens.length) return;
+    const valid = normalizeFailoverStatusCodes(tokens);
+    if (!valid.length) {
+      setMessage({ kind: 'bad', text: '请输入合法的 HTTP 响应码（100–599 的 3 位数字，如 429 或 529）' });
+      return;
+    }
+    setDraft((d) => ({
+      ...d,
+      keyFailover: {
+        ...d.keyFailover,
+        statusCodes: normalizeFailoverStatusCodes([...d.keyFailover.statusCodes, ...valid]),
+      },
+    }));
+    setCustomCodeInput('');
+    setMessage(null);
+  };
+
+  /** 将草稿中的多 Key 同步为规范结构（供保存、测连、拉模型共用，确保行为一致）。 */
+  const snapshotDraftForExec = (base: Provider = draft): Provider =>
+    syncProviderKeyFields({
+      ...base,
+      baseUrl: base.baseUrl.trim(),
+      apiKeys: base.apiKeys
+        .map((k) => ({
+          id: k.id,
+          ...(k.label?.trim() ? { label: k.label.trim().slice(0, 40) } : {}),
+          key: k.key.trim(),
+          enabled: k.enabled,
+        }))
+        .filter((k) => !!k.key),
+      apiKey: '',
+    });
 
   const addModel = (idRaw?: string): void => {
     const id = (idRaw ?? newModelId).trim();
@@ -488,7 +712,7 @@ function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew
     }
     const active = (draft.activeModel || draft.model || list.find((m) => m.kind !== 'image')?.id || list[0]?.id || '').trim();
     const activeCfg = list.find((m) => m.id === active) ?? list[0];
-    const final: Provider = {
+    const final: Provider = snapshotDraftForExec({
       ...draft,
       baseUrl: draft.baseUrl.trim(),
       activeModel: active,
@@ -498,26 +722,47 @@ function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew
       vision: activeCfg?.capabilities.vision ?? draft.vision,
       headers: parsedHeaders,
       extraBody: parsedBody,
-    };
+    });
     const problem = validateProvider(final);
     if (problem) {
       setMessage({ kind: 'bad', text: problem });
       return;
     }
-    app.updateSettings((s) => ({
-      ...s,
-      providers: s.providers.some((p) => p.id === final.id) ? s.providers.map((p) => (p.id === final.id ? final : p)) : [...s.providers, final],
-      activeProvider: s.activeProvider ?? final.id,
-      activeModelRef: s.activeModelRef ?? (active ? { providerId: final.id, modelId: active } : null),
-    }));
+    app.updateSettings((s) => {
+      const providers = s.providers.some((p) => p.id === final.id)
+        ? s.providers.map((p) => (p.id === final.id ? final : p))
+        : [...s.providers, final];
+      let nextActiveProvider = s.activeProvider;
+      let nextActiveRef = s.activeModelRef;
+      if (final.enabled === false) {
+        const wasCur = s.activeModelRef?.providerId === final.id || s.activeProvider === final.id;
+        if (wasCur) {
+          const fallback = providers.find((p) => p.enabled !== false) ?? null;
+          nextActiveProvider = fallback?.id ?? null;
+          nextActiveRef = fallback
+            ? { providerId: fallback.id, modelId: fallback.activeModel || fallback.model || getProviderModels(fallback)[0]?.id || '' }
+            : null;
+        }
+      } else {
+        nextActiveProvider = s.activeProvider ?? final.id;
+        nextActiveRef = s.activeModelRef ?? (active ? { providerId: final.id, modelId: active } : null);
+      }
+      return {
+        ...s,
+        providers,
+        activeProvider: nextActiveProvider,
+        activeModelRef: nextActiveRef,
+      };
+    });
     if (!isNew) void app.refreshCaps();
     onClose();
   };
 
   const remove = (): void => {
+    app.clearProviderKeyCooldown(provider.id);
     app.updateSettings((s) => {
       const providers = s.providers.filter((p) => p.id !== provider.id);
-      const nextP = providers[0] ?? null;
+      const nextP = providers.find((p) => p.enabled !== false) ?? null;
       return {
         ...s,
         providers,
@@ -537,11 +782,32 @@ function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew
     setBusy('test');
     setMessage(null);
     try {
-      const activeCfg = draft.modelConfigs.find((m) => m.id === draft.activeModel) ?? draft.modelConfigs[0];
-      const text = await app.testProvider(draft, activeCfg);
+      const snap = snapshotDraftForExec();
+      const activeCfg = snap.modelConfigs.find((m) => m.id === snap.activeModel) ?? snap.modelConfigs[0];
+      const text = await app.testProvider(snap, activeCfg);
       setMessage({ kind: 'ok', text });
     } catch (e) {
       setMessage({ kind: 'bad', text: app.errorText(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const testSingleKey = async (k: ProviderKeyEntry, idx: number): Promise<void> => {
+    if (!k.key.trim()) {
+      setMessage({ kind: 'bad', text: '请先填写该条 API Key 再测试' });
+      return;
+    }
+    setBusy(`test-key:${k.id}`);
+    setMessage(null);
+    const label = k.label?.trim() || `Key #${idx + 1}`;
+    try {
+      const snap = snapshotDraftForExec();
+      const activeCfg = snap.modelConfigs.find((m) => m.id === snap.activeModel) ?? snap.modelConfigs[0];
+      const text = await app.testProvider(snap, activeCfg, k.id);
+      setMessage({ kind: 'ok', text: `[${label}] ${text}` });
+    } catch (e) {
+      setMessage({ kind: 'bad', text: `[${label}] ${app.errorText(e)}` });
     } finally {
       setBusy(null);
     }
@@ -551,8 +817,9 @@ function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew
     setBusy('models');
     setMessage(null);
     try {
-      if (!/^https?:\/\//i.test(draft.baseUrl.trim())) throw new Error('先填写接口地址');
-      const ids = await app.fetchModelsByUrl(draft);
+      const snap = snapshotDraftForExec();
+      if (!/^https?:\/\//i.test(snap.baseUrl)) throw new Error('先填写接口地址');
+      const ids = await app.fetchModelsByUrl(snap);
       setDraft((d) => {
         const existing = new Map(d.modelConfigs.map((m) => [m.id, m] as const));
         const newTokens: Record<string, { in: string; out: string }> = {};
@@ -580,7 +847,7 @@ function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew
     setBusy(`test:${m.id}`);
     setMessage(null);
     try {
-      const text = await app.testProvider(draft, m);
+      const text = await app.testProvider(snapshotDraftForExec(), m);
       setMessage({ kind: 'ok', text: `[${m.id}] ${text}` });
     } catch (e) {
       setMessage({ kind: 'bad', text: `[${m.id}] ${app.errorText(e)}` });
@@ -593,7 +860,7 @@ function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew
     setBusy(`probe:${m.id}`);
     setMessage(null);
     try {
-      const patch = await app.probeModelCapabilities(draft, m);
+      const patch = await app.probeModelCapabilities(snapshotDraftForExec(), m);
       updateModel(m.id, {}, patch);
       setMessage({
         kind: 'ok',
@@ -648,6 +915,14 @@ function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew
           ))}
         </div>
 
+        <div className="pp-row">
+          <div className="pp-grow">
+            <div className="pp-field-label">启用此供应商</div>
+            <div className="pp-muted pp-small">手动关闭后会隐藏并跳过该服务，保留配置不删除</div>
+          </div>
+          <Toggle on={draft.enabled !== false} onChange={(v) => set({ enabled: v })} />
+        </div>
+
         <Field label="名称">
           <input className="pp-input pp-input-block" name="pp-name" value={draft.name} onChange={(e) => set({ name: e.target.value })} placeholder="例如 我的中转站 / 智谱" />
         </Field>
@@ -681,14 +956,263 @@ function ProviderSheet({ provider, isNew, onClose }: { provider: Provider; isNew
           <input className="pp-input pp-input-block" name="pp-baseurl" value={draft.baseUrl} onChange={(e) => set({ baseUrl: e.target.value })} placeholder="https://…" inputMode="url" autoCapitalize="none" autoCorrect="off" />
         </Field>
 
-        <Field label="API Key">
-          <div className="pp-inline">
-            <input className="pp-input pp-input-block" name="pp-apikey" type={showKey ? 'text' : 'password'} value={draft.apiKey} onChange={(e) => set({ apiKey: e.target.value })} placeholder="sk-…" autoCapitalize="none" autoCorrect="off" autoComplete="off" />
-            <IconButton label={showKey ? '隐藏' : '显示'} onClick={() => setShowKey((v) => !v)}>
-              <Icon name={showKey ? 'eyeOff' : 'eye'} size={18} />
-            </IconButton>
-          </div>
-        </Field>
+        {/* 多 API Key 池管理 */}
+        {(() => {
+          const nonEmptyKeys = draft.apiKeys.filter((k) => !!k.key.trim());
+          const enabledNonEmptyCount = nonEmptyKeys.filter((k) => k.enabled).length;
+          const customCodes = draft.keyFailover.statusCodes.filter((c) => !PRESET_CODE_SET.has(c));
+          return (
+            <>
+              <div className="pp-ss-block">
+                <div className="pp-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                  <span className="pp-field-label pp-grow">
+                    API Key 池（已启用 {enabledNonEmptyCount} / {nonEmptyKeys.length}）
+                  </span>
+                  <Button small variant="soft" onClick={() => setBulkOpen((v) => !v)}>
+                    {bulkOpen ? '收起批量' : '批量粘贴'}
+                  </Button>
+                  <Button small variant="primary" onClick={addKeyRow}>
+                    + 添加 Key
+                  </Button>
+                </div>
+
+                {bulkOpen && (
+                  <div className="pp-stack" style={{ marginTop: 6 }}>
+                    <textarea
+                      className="pp-input pp-input-block pp-area"
+                      rows={3}
+                      value={bulkText}
+                      onChange={(e) => setBulkText(e.target.value)}
+                      placeholder={'每行一条 Key，可选前缀备注：\n主号: sk-xxxx\n备用1: sk-yyyy'}
+                    />
+                    <div className="pp-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                      <Button small variant="soft" onClick={() => { setBulkText(''); setBulkOpen(false); }}>
+                        取消
+                      </Button>
+                      <Button small variant="primary" disabled={!bulkText.trim()} onClick={importBulkKeys}>
+                        导入
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="pp-stack" style={{ marginTop: 6 }}>
+                  {draft.apiKeys.map((k, idx) => {
+                    const isActive = draft.activeKeyId === k.id && k.enabled;
+                    const shown = !!visibleKeys[k.id];
+                    const health = providerKeyPool.getHealth(draft.id, k.id);
+                    const coolMs = providerKeyPool.remainingCooldownMs(draft.id, k.id);
+                    return (
+                      <div
+                        key={k.id}
+                        className={`pp-key-card${isActive ? ' is-active' : ''}${!k.enabled ? ' is-disabled' : ''}`}
+                      >
+                        <div className="pp-row" style={{ gap: 6 }}>
+                          <button
+                            type="button"
+                            className={`pp-mini-btn${isActive ? ' on' : ''}`}
+                            disabled={!k.enabled}
+                            onClick={() => setActiveKey(k.id)}
+                          >
+                            {isActive ? '当前' : '设当前'}
+                          </button>
+                          <input
+                            className="pp-input pp-key-label-input"
+                            value={k.label ?? ''}
+                            onChange={(e) => updateKeyRow(k.id, { label: e.target.value })}
+                            placeholder={`Key #${idx + 1} 备注（选填）`}
+                          />
+                          <Toggle
+                            on={k.enabled}
+                            onChange={(on) => updateKeyRow(k.id, { enabled: on })}
+                          />
+                        </div>
+
+                        <div className="pp-inline">
+                          <input
+                            className="pp-input pp-input-block"
+                            name={idx === 0 ? 'pp-apikey' : `pp-apikey-${idx}`}
+                            type={shown ? 'text' : 'password'}
+                            value={k.key}
+                            onChange={(e) => updateKeyRow(k.id, { key: e.target.value })}
+                            placeholder="sk-…（本地模型如 Ollama 可留空）"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            autoComplete="off"
+                          />
+                          <IconButton
+                            label={shown ? '隐藏' : '显示'}
+                            onClick={() => setVisibleKeys((prev) => ({ ...prev, [k.id]: !prev[k.id] }))}
+                          >
+                            <Icon name={shown ? 'eyeOff' : 'eye'} size={18} />
+                          </IconButton>
+                        </div>
+
+                        <div className="pp-key-foot">
+                          <div className="pp-row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                            {!k.enabled ? (
+                              <span className="pp-cap-badge muted">已手动关闭</span>
+                            ) : coolMs > 0 ? (
+                              <>
+                                <span className="pp-cap-badge warn">
+                                  冷却中（{health?.lastStatus ?? '异常'} · 剩 {formatCooldownShort(coolMs)}）
+                                </span>
+                                <button
+                                  type="button"
+                                  className="pp-mini-btn"
+                                  onClick={() => app.clearProviderKeyCooldown(draft.id, k.id)}
+                                >
+                                  重置
+                                </button>
+                              </>
+                            ) : health?.lastStatus ? (
+                              <span className="pp-cap-badge muted">上次 {health.lastStatus}</span>
+                            ) : isActive && k.key.trim() ? (
+                              <span className="pp-cap-badge accent">优先使用</span>
+                            ) : null}
+                          </div>
+
+                          <div className="pp-key-actions">
+                            {draft.apiKeys.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="pp-mini-btn"
+                                  disabled={idx === 0}
+                                  onClick={() => moveKeyRow(idx, -1)}
+                                  aria-label="上移"
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  className="pp-mini-btn"
+                                  disabled={idx === draft.apiKeys.length - 1}
+                                  onClick={() => moveKeyRow(idx, 1)}
+                                  aria-label="下移"
+                                >
+                                  ↓
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              className="pp-mini-btn"
+                              disabled={busy !== null || !k.key.trim()}
+                              onClick={() => void testSingleKey(k, idx)}
+                            >
+                              {busy === `test-key:${k.id}` ? '测连…' : '测此 Key'}
+                            </button>
+                            <button
+                              type="button"
+                              className="pp-mini-btn danger"
+                              onClick={() => removeKeyRow(k.id)}
+                            >
+                              删
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {nonEmptyKeys.length > 0 && enabledNonEmptyCount === 0 && (
+                  <div className="pp-field-error" style={{ marginTop: 4 }}>
+                    所有 API Key 均已关闭，发起请求前请至少开启一条。
+                  </div>
+                )}
+              </div>
+
+              {/* 异常响应码自动切换策略 */}
+              <div className="pp-ss-block">
+                <div className="pp-row">
+                  <div className="pp-grow">
+                    <div className="pp-field-label">遇指定响应码自动切换 Key</div>
+                    <div className="pp-muted pp-small">
+                      {draft.keyFailover.enabled
+                        ? '尚未开始输出前命中下列 HTTP 状态码时，自动切换下一条已启用 Key 重试并保持激活'
+                        : '已手动关闭自动切换：仅使用当前选定的 Key，失败时不切其他 Key'}
+                    </div>
+                  </div>
+                  <Toggle
+                    on={draft.keyFailover.enabled}
+                    onChange={(on) => set({ keyFailover: { ...draft.keyFailover, enabled: on } })}
+                  />
+                </div>
+
+                {draft.keyFailover.enabled && (
+                  <div className="pp-stack" style={{ marginTop: 8 }}>
+                    <div className="pp-status-chips">
+                      {PRESET_FAILOVER_CODES.map((item) => {
+                        const on = draft.keyFailover.statusCodes.includes(item.code);
+                        return (
+                          <button
+                            key={item.code}
+                            type="button"
+                            className={`pp-status-chip${on ? ' is-on' : ''}`}
+                            onClick={() => toggleStatusCode(item.code)}
+                          >
+                            <span>{item.code}</span>
+                            <small>{item.label}</small>
+                          </button>
+                        );
+                      })}
+                      {customCodes.map((code) => (
+                        <button
+                          key={code}
+                          type="button"
+                          className="pp-status-chip is-on"
+                          onClick={() => toggleStatusCode(code)}
+                          title="点击移除此响应码"
+                        >
+                          <span>{code}</span>
+                          <small>×</small>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="pp-inline">
+                      <input
+                        className="pp-input pp-input-block"
+                        value={customCodeInput}
+                        onChange={(e) => setCustomCodeInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addCustomStatusCodes();
+                          }
+                        }}
+                        placeholder="添加自定义响应码，如 408, 529"
+                        inputMode="numeric"
+                      />
+                      <Button small variant="soft" disabled={!customCodeInput.trim()} onClick={addCustomStatusCodes}>
+                        添加
+                      </Button>
+                      <button
+                        type="button"
+                        className="pp-mini-btn"
+                        onClick={() =>
+                          set({
+                            keyFailover: {
+                              ...draft.keyFailover,
+                              statusCodes: [...DEFAULT_FAILOVER_STATUS_CODES],
+                            },
+                          })
+                        }
+                      >
+                        恢复默认
+                      </button>
+                    </div>
+
+                    {draft.keyFailover.statusCodes.length === 0 && (
+                      <div className="pp-muted pp-small">当前未勾选任何响应码，将不会触发自动切换。</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          );
+        })()}
 
         <div className="pp-ss-block">
           <div className="pp-row">

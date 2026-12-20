@@ -236,13 +236,17 @@ export function SessionSettingsSheet({
             </div>
           )}
 
-          {settings.providers.length === 0 ? (
+          {settings.providers.filter((p) => p.enabled !== false).length === 0 ? (
             <div className="pp-card pp-muted">
-              还没有模型服务，点上方「管理模型服务」添加（支持一供应商配多个模型）。
+              {settings.providers.length === 0
+                ? '还没有模型服务，点上方「管理模型服务」添加（支持一供应商配多个模型）。'
+                : '所有模型服务均已停用，点上方「管理模型服务」开启至少一个。'}
             </div>
           ) : (
             <div className="pp-stack">
-              {settings.providers.map((p) => {
+              {settings.providers
+                .filter((p) => p.enabled !== false)
+                .map((p) => {
                 const models = getProviderModels(p).filter((m) => m.kind !== 'image');
                 if (!models.length) return null;
                 return (

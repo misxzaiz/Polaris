@@ -10,8 +10,19 @@ import type { RelayRequest } from './bridge.ts';
 import type { ToolDef, ToolOutput } from './loop.ts';
 import { chat as chatOpenai } from './providers/openai.ts';
 import { chat as chatAnthropic } from './providers/anthropic.ts';
+import { runWithKeyFailover } from './provider-keys.ts';
 import { inferModelCapabilities } from './model-catalog.ts';
-import { DEFAULT_VISION_CONFIG, effectiveProtocol, getProviderModels, toModelConfig, type Provider, type Settings, type VisionConfig } from './settings.ts';
+import {
+  DEFAULT_FAILOVER_STATUS_CODES,
+  DEFAULT_VISION_CONFIG,
+  effectiveProtocol,
+  getProviderModels,
+  normalizeProviderKeys,
+  toModelConfig,
+  type Provider,
+  type Settings,
+  type VisionConfig,
+} from './settings.ts';
 import type { GalleryItemDoc, WireMessage } from './types.ts';
 import { readTempFile, type TempKv } from './temp-files.ts';
 
@@ -84,11 +95,15 @@ export function resolveVisionCandidates(settings: Settings): VisionCandidate[] {
 
   // 2. 独立自定义视觉接口
   if (vc.baseUrl.trim() && vc.model.trim()) {
+    const customKeys = normalizeProviderKeys(undefined, vc.apiKey.trim());
     const customProvider: Provider = {
       id: '__vision_custom__',
       name: '自定义识图服务',
       baseUrl: vc.baseUrl.trim(),
       apiKey: vc.apiKey.trim(),
+      apiKeys: customKeys,
+      activeKeyId: customKeys[0]?.id,
+      keyFailover: { enabled: false, statusCodes: [...DEFAULT_FAILOVER_STATUS_CODES] },
       model: vc.model.trim(),
       activeModel: vc.model.trim(),
       models: [vc.model.trim()],
@@ -243,17 +258,20 @@ export async function runVisionLook(
   for (const cand of candidates) {
     try {
       const mCfg = getProviderModels(cand.provider).find((x) => x.id === cand.modelId);
-      const cfg = toModelConfig(
-        cand.provider,
-        mCfg ?? { id: cand.modelId, protocol: 'inherit', capabilities: { ...inferModelCapabilities(cand.modelId), vision: true } },
-        'off',
-      );
+      const modelTarget = mCfg ?? { id: cand.modelId, protocol: 'inherit' as const, capabilities: { ...inferModelCapabilities(cand.modelId), vision: true } };
       const chatFn = cand.protocol === 'anthropic' ? chatAnthropic : chatOpenai;
-      const res = await chatFn(
-        { ...cfg, maxTokens: Math.min(2048, cfg.maxTokens || 2048) },
-        (req) => host.relay(req),
-        wire,
-        { signal: input.signal, timeoutMs: 90_000 },
+      const res = await runWithKeyFailover(
+        cand.provider,
+        (keyCand) => {
+          const cfg = toModelConfig(cand.provider, modelTarget, 'off', keyCand.isKeyless ? '' : keyCand.key);
+          return chatFn(
+            { ...cfg, maxTokens: Math.min(2048, cfg.maxTokens || 2048) },
+            (req) => host.relay(req),
+            wire,
+            { signal: input.signal, timeoutMs: 90_000 },
+          );
+        },
+        { signal: input.signal },
       );
       const text = (res.text || '').trim();
       if (!text) throw new Error('视觉模型返回空内容');

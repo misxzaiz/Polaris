@@ -30,11 +30,44 @@ export { DEFAULT_WEB_SEARCH, type WebSearchConfig, type WebSearchProvider, DEFAU
 export type ProviderProtocol = 'auto' | 'openai' | 'anthropic';
 export type AutonomyMode = 'strict' | 'balanced' | 'yolo';
 
+/** 供应商下的单条 API Key 配置 */
+export interface ProviderKeyEntry {
+  id: string;
+  /** 可选备注名（如 主号 / 备用 1 / 免费额度） */
+  label?: string;
+  /** API Key 明文（导出脱敏与 AI 视图均不暴露） */
+  key: string;
+  /** 单条 Key 手动开关：false 时跳过该 Key（停用不删） */
+  enabled: boolean;
+}
+
+/** 供应商级多 Key 响应码自动切换配置 */
+export interface ProviderKeyFailoverConfig {
+  /** 自动切换总开关：false 时仅用当前 Key，遇任何响应码均不自动切 */
+  enabled: boolean;
+  /** 触发自动切换的 HTTP 响应码列表（100–599 整数，升序去重） */
+  statusCodes: number[];
+}
+
+export const DEFAULT_FAILOVER_STATUS_CODES: readonly number[] = [401, 402, 403, 429, 500, 502, 503];
+
+export const DEFAULT_KEY_FAILOVER: ProviderKeyFailoverConfig = {
+  enabled: true,
+  statusCodes: [...DEFAULT_FAILOVER_STATUS_CODES],
+};
+
 export interface Provider {
   id: string;
   name: string;
   baseUrl: string;
+  /** 向后兼容镜像字段：始终同步为当前激活（或首条启用）Key 的值 */
   apiKey: string;
+  /** 多 API Key 池（有序列表，顺序即默认备选优先级） */
+  apiKeys: ProviderKeyEntry[];
+  /** 当前激活 Key ID（切换成功后自动更新并持久化） */
+  activeKeyId?: string;
+  /** 响应码自动切换策略 */
+  keyFailover: ProviderKeyFailoverConfig;
   /** 当前默认模型 ID（与 activeModel 同步，向后兼容旧版） */
   model: string;
   /** 供应商默认激活模型 ID */
@@ -673,6 +706,96 @@ export interface Kv {
   remove(key: string): void;
 }
 
+/** 清洗 HTTP 响应码列表：仅保留 100–599 整数，去重升序。 */
+export function normalizeFailoverStatusCodes(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_FAILOVER_STATUS_CODES];
+  const out = new Set<number>();
+  for (const item of raw) {
+    const n = typeof item === 'number' ? item : typeof item === 'string' && /^\d{3}$/.test(item.trim()) ? Number(item.trim()) : NaN;
+    if (Number.isInteger(n) && n >= 100 && n <= 599) out.add(n);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+/** 归一化多 Key 列表；若仅有旧版单 apiKey，则无损迁移为单条启用 Key。 */
+export function normalizeProviderKeys(rawKeys: unknown, legacyApiKey: string): ProviderKeyEntry[] {
+  const out: ProviderKeyEntry[] = [];
+  const seenIds = new Set<string>();
+  if (Array.isArray(rawKeys)) {
+    for (const item of rawKeys) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const o = item as Record<string, unknown>;
+      const key = typeof o.key === 'string' ? o.key.trim() : '';
+      if (!key) continue;
+      let id = typeof o.id === 'string' && o.id.trim() ? o.id.trim().slice(0, 60) : newId('k');
+      while (seenIds.has(id)) id = newId('k');
+      seenIds.add(id);
+      const label = typeof o.label === 'string' ? o.label.trim().slice(0, 40) : '';
+      out.push({
+        id,
+        ...(label ? { label } : {}),
+        key,
+        enabled: typeof o.enabled === 'boolean' ? o.enabled : true,
+      });
+    }
+    return out;
+  }
+  const legacy = legacyApiKey.trim();
+  if (legacy) {
+    return [{ id: 'k_default', label: '默认 Key', key: legacy, enabled: true }];
+  }
+  return [];
+}
+
+/** 获取供应商规范化后的多 Key 列表（容忍测试或旧数据中未带 apiKeys 的对象）。 */
+export function getProviderKeys(p: Pick<Provider, 'apiKey' | 'apiKeys'>): ProviderKeyEntry[] {
+  if (Array.isArray(p.apiKeys)) {
+    if (p.apiKeys.length > 0) return p.apiKeys;
+    return [];
+  }
+  const legacy = (p.apiKey ?? '').trim();
+  return legacy ? [{ id: 'k_default', label: '默认 Key', key: legacy, enabled: true }] : [];
+}
+
+/** 获取供应商规范化后的响应码切换策略。 */
+export function getProviderFailover(p: Pick<Provider, 'keyFailover'>): ProviderKeyFailoverConfig {
+  const kf = p.keyFailover;
+  if (!kf || typeof kf !== 'object') {
+    return { enabled: DEFAULT_KEY_FAILOVER.enabled, statusCodes: [...DEFAULT_FAILOVER_STATUS_CODES] };
+  }
+  return {
+    enabled: typeof kf.enabled === 'boolean' ? kf.enabled : true,
+    statusCodes: normalizeFailoverStatusCodes(kf.statusCodes),
+  };
+}
+
+/** 解析当前优先使用的已启用 Key；若无可用 Key（无 Key 或全禁用）返回 null。 */
+export function resolvePrimaryKey(p: Pick<Provider, 'apiKey' | 'apiKeys' | 'activeKeyId'>): ProviderKeyEntry | null {
+  const keys = getProviderKeys(p);
+  const enabled = keys.filter((k) => k.enabled && !!k.key.trim());
+  if (!enabled.length) return null;
+  if (p.activeKeyId) {
+    const matched = enabled.find((k) => k.id === p.activeKeyId);
+    if (matched) return matched;
+  }
+  return enabled[0];
+}
+
+/** 同步 Provider 的 apiKeys / activeKeyId / 镜像 apiKey / keyFailover，保证状态一致。 */
+export function syncProviderKeyFields(p: Provider): Provider {
+  const apiKeys = normalizeProviderKeys(p.apiKeys, p.apiKey);
+  const primary = resolvePrimaryKey({ apiKey: '', apiKeys, activeKeyId: p.activeKeyId });
+  const activeKeyId = primary?.id ?? (p.activeKeyId && apiKeys.some((k) => k.id === p.activeKeyId) ? p.activeKeyId : apiKeys[0]?.id);
+  const keyFailover = getProviderFailover(p);
+  return {
+    ...p,
+    apiKeys,
+    ...(activeKeyId ? { activeKeyId } : { activeKeyId: undefined }),
+    apiKey: primary?.key ?? '',
+    keyFailover,
+  };
+}
+
 export function newProvider(patch: Partial<Provider> = {}): Provider {
   const model = (patch.activeModel ?? patch.model ?? '').trim();
   const vision = patch.vision ?? false;
@@ -682,11 +805,13 @@ export function newProvider(patch: Partial<Provider> = {}): Provider {
       ? [{ id: model, protocol: 'inherit', capabilities: { ...inferModelCapabilities(model), vision } }]
       : [];
   const ids = [...new Set([...(patch.models ?? []), ...baseConfigs.map((m) => m.id), ...(model ? [model] : [])])];
-  return {
+  const raw: Provider = {
     id: newId('p'),
     name: '',
     baseUrl: '',
     apiKey: '',
+    apiKeys: [],
+    keyFailover: { enabled: DEFAULT_KEY_FAILOVER.enabled, statusCodes: [...DEFAULT_FAILOVER_STATUS_CODES] },
     model,
     activeModel: model,
     models: ids,
@@ -699,6 +824,13 @@ export function newProvider(patch: Partial<Provider> = {}): Provider {
     enabled: true,
     ...patch,
   };
+  // 若调用方只传了旧字段 apiKey 且未传 apiKeys，自动补齐 apiKeys 池
+  if (patch.apiKeys === undefined && typeof patch.apiKey === 'string' && patch.apiKey.trim()) {
+    const migrated = normalizeProviderKeys(undefined, patch.apiKey);
+    raw.apiKeys = migrated;
+    raw.activeKeyId = patch.activeKeyId ?? migrated[0]?.id;
+  }
+  return syncProviderKeyFields(raw);
 }
 
 const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : d);
@@ -774,11 +906,28 @@ function normalizeProvider(o: Record<string, unknown>): Provider {
   const models = Array.isArray(o.modelConfigs) ? modelConfigs.map((m) => m.id) : legacyModels;
   const protocol: ProviderProtocol = o.protocol === 'openai' || o.protocol === 'anthropic' ? o.protocol : 'auto';
 
+  const legacyApiKey = sstr(o.apiKey);
+  const apiKeys = normalizeProviderKeys(Array.isArray(o.apiKeys) ? o.apiKeys : undefined, legacyApiKey);
+  const rawKf = rec(o.keyFailover);
+  const keyFailover: ProviderKeyFailoverConfig = {
+    enabled: bool(rawKf.enabled, DEFAULT_KEY_FAILOVER.enabled),
+    statusCodes: Array.isArray(rawKf.statusCodes)
+      ? normalizeFailoverStatusCodes(rawKf.statusCodes)
+      : [...DEFAULT_FAILOVER_STATUS_CODES],
+  };
+  const rawActiveKeyId = str(o.activeKeyId).trim();
+  const primaryKey = resolvePrimaryKey({ apiKey: '', apiKeys, activeKeyId: rawActiveKeyId || undefined });
+  const activeKeyId = primaryKey?.id
+    ?? (rawActiveKeyId && apiKeys.some((k) => k.id === rawActiveKeyId) ? rawActiveKeyId : apiKeys[0]?.id);
+
   return {
     id: str(o.id) || newId('p'),
     name: str(o.name),
     baseUrl: str(o.baseUrl).trim(),
-    apiKey: sstr(o.apiKey),
+    apiKey: primaryKey?.key ?? '',
+    apiKeys,
+    ...(activeKeyId ? { activeKeyId } : {}),
+    keyFailover,
     model: activeModel,
     activeModel,
     models,
@@ -800,7 +949,7 @@ export function normalizeSettings(raw: unknown): Settings {
   const providers = providersRaw
     .filter((p): p is Record<string, unknown> => !!p && typeof p === 'object' && !Array.isArray(p))
     .map(normalizeProvider)
-    .filter((p) => p.baseUrl || p.model || p.apiKey || p.modelConfigs.length > 0);
+    .filter((p) => p.baseUrl || p.model || p.apiKey || p.apiKeys.length > 0 || p.modelConfigs.length > 0);
 
   const c = rec(r.computer);
   const workspaces = normalizeWorkspaces(c.workspaces);
@@ -1280,7 +1429,8 @@ export function saveSettings(kv: Kv, s: Settings): void {
 
 export function activeProvider(s: Settings): Provider | null {
   const id = s.activeModelRef?.providerId ?? s.activeProvider;
-  return s.providers.find((p) => p.id === id) ?? null;
+  const matched = s.providers.find((p) => p.id === id && p.enabled !== false);
+  return matched ?? null;
 }
 
 /** 获取某个供应商下的完整模型列表（保证至少包含默认 model） */
@@ -1291,14 +1441,14 @@ export function getProviderModels(p: Provider): ModelConfig[] {
   return [{ id, protocol: 'inherit', capabilities: { ...inferModelCapabilities(id), vision: p.vision } }];
 }
 
-/** 解析最终生效的（供应商 + 具体模型 + 思考强度） */
+/** 解析最终生效的（供应商 + 具体模型 + 思考强度）；自动跳过已手动停用的供应商。 */
 export function resolveActiveModel(
   s: Settings,
   sessionRef?: ModelRef | null,
   legacySessionProviderId?: string | null,
 ): { provider: Provider; model: ModelConfig; effort: ThinkingEffort | null } | null {
   const ref = sessionRef ?? (legacySessionProviderId ? { providerId: legacySessionProviderId, modelId: '' } : null) ?? s.activeModelRef;
-  const provider = (ref?.providerId ? s.providers.find((p) => p.id === ref.providerId) : null)
+  const provider = (ref?.providerId ? s.providers.find((p) => p.id === ref.providerId && p.enabled !== false) : null)
     ?? activeProvider(s)
     ?? s.providers.find((p) => p.enabled !== false)
     ?? null;
@@ -1340,7 +1490,12 @@ export function capEnabled(s: Settings, id: string): boolean {
   return s.caps[id] !== false;
 }
 
-export function toModelConfig(p: Provider, model?: ModelConfig, effortOverride?: ThinkingEffort | null): ProviderConfig {
+export function toModelConfig(
+  p: Provider,
+  model?: ModelConfig,
+  effortOverride?: ThinkingEffort | null,
+  apiKeyOverride?: string,
+): ProviderConfig {
   const active = model ?? getProviderModels(p).find((m) => m.id === (p.activeModel || p.model)) ?? getProviderModels(p)[0];
   const caps = active?.capabilities;
   const effort = effortOverride !== undefined ? effortOverride : (caps?.effort ?? null);
@@ -1367,9 +1522,11 @@ export function toModelConfig(p: Provider, model?: ModelConfig, effortOverride?:
     }
   }
 
+  const effectiveKey = apiKeyOverride !== undefined ? apiKeyOverride : (resolvePrimaryKey(p)?.key ?? p.apiKey);
+
   return {
     baseUrl: p.baseUrl,
-    apiKey: p.apiKey || undefined,
+    apiKey: effectiveKey || undefined,
     model: active?.id || p.activeModel || p.model,
     chatPath: p.chatPath,
     headers: Object.keys(p.headers ?? {}).length ? { ...p.headers } : undefined,
@@ -1382,24 +1539,26 @@ export function toModelConfig(p: Provider, model?: ModelConfig, effortOverride?:
 
 /**
  * 解析当前生效的画图模型配置（纯手机直连，零电脑服务依赖）：
- * 1) 画廊显式选定的供应商 + 画图模型；
+ * 1) 画廊显式选定的供应商 + 画图模型（需已启用）；
  * 2) 画廊独立填写的生图接口地址/Key/模型；
- * 3) 自动从已配置供应商中查找标记为 kind === 'image' 的模型。
+ * 3) 自动从已启用供应商中查找标记为 kind === 'image' 的模型。
  */
-export function resolveImageGenConfig(s: Settings): ImageGenConfig | null {
+export function resolveImageGenConfig(s: Settings): (ImageGenConfig & { providerId?: string }) | null {
   const gd = s.galleryDock;
   const timeoutMs = s.requestTimeoutSec > 0 ? s.requestTimeoutSec * 1000 : 0;
   if (gd.imageProviderId) {
-    const p = s.providers.find((x) => x.id === gd.imageProviderId);
+    const p = s.providers.find((x) => x.id === gd.imageProviderId && x.enabled !== false);
     if (p && p.baseUrl) {
       const models = getProviderModels(p);
       const chosen =
         models.find((m) => m.id === gd.imageModelId) ??
         models.find((m) => m.kind === 'image') ??
         models[0];
+      const key = resolvePrimaryKey(p)?.key ?? p.apiKey;
       return {
+        providerId: p.id,
         baseUrl: p.baseUrl,
-        apiKey: p.apiKey || undefined,
+        apiKey: key || undefined,
         model: gd.imageModelId || chosen?.id || gd.imageModel || 'dall-e-3',
         size: gd.imageSize || '1024x1024',
         refImageField: gd.refImageField,
@@ -1419,12 +1578,14 @@ export function resolveImageGenConfig(s: Settings): ImageGenConfig | null {
     };
   }
   for (const p of s.providers) {
-    if (!p.baseUrl) continue;
+    if (p.enabled === false || !p.baseUrl) continue;
     const imgModel = getProviderModels(p).find((m) => m.kind === 'image');
     if (imgModel) {
+      const key = resolvePrimaryKey(p)?.key ?? p.apiKey;
       return {
+        providerId: p.id,
         baseUrl: p.baseUrl,
-        apiKey: p.apiKey || undefined,
+        apiKey: key || undefined,
         model: imgModel.id,
         size: gd.imageSize || '1024x1024',
         refImageField: gd.refImageField,

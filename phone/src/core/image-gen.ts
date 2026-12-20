@@ -6,6 +6,7 @@
  */
 import type { RelayRequest } from './bridge.ts';
 import { bytesToBase64 } from './capabilities.ts';
+import { ModelError } from './providers/openai.ts';
 
 export type ImageRefFieldMode = 'reference_image' | 'image' | 'both';
 
@@ -100,7 +101,7 @@ export async function generateImages(
       /* ignore */
     }
     const meta = `${url} · model=${modelName}${req.referenceImage ? ` · ref=${refField}` : ''}`;
-    throw new Error(`画图模型返回 HTTP ${resp.status}：${detail} [${meta}]`);
+    throw new ModelError(`画图模型返回 HTTP ${resp.status}：${detail} [${meta}]`, resp.status, raw);
   }
 
   let parsed: { data?: Array<{ b64_json?: string; url?: string; revised_prompt?: string }> };
