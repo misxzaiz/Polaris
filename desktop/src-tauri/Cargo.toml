@@ -2,8 +2,8 @@
 name = "polaris"
 version = "11.3.0"
 description = "A Tauri App"
-authors = ["you"]
-license = "Apache-2.0"
+authors = ["misxzaiz"]
+license = "MIT"
 edition = "2021"
 default-run = "polaris"
 

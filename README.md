@@ -145,12 +145,10 @@ node computer/companion.mjs --pair
 - [DeepSeek](https://platform.deepseek.com/)
 - [Ruoli](https://ruoli.dev/)
 - [Agnes](https://agnes-ai.com/)
-- [agency-agents-zh](https://github.com/jnMetaCode/agency-agents-zh)
-- [OpenMinis](https://github.com/OpenMinis/OpenMinis)（设备端 AI Agent，Linux 沙箱 + Native Offload 架构参考）
-- zCode（AI 编程工作台 monorepo）——本项目的工程治理与组织方式参考了 zCode 的诸多实践，特此致谢
 
 如有遗漏或需要补充其他工具，欢迎联系我们加上。
 
 ## 许可证
 
-本项目（含 `desktop/`、`lite/`、`phone/`）统一采用 [**Apache License 2.0**](LICENSE) 开源协议。
+- 根仓库、`desktop/` 与 `lite/`：[**MIT License**](LICENSE)
+- `phone/`：[**Apache License 2.0**](phone/LICENSE)
