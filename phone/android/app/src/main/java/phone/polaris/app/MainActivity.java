@@ -5,8 +5,11 @@ import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.net.Uri;
@@ -572,6 +575,29 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
         }
         web.setWebViewClient(new Bridge());
         web.setWebChromeClient(new Chrome());
+        clearWebCacheIfAppUpdated();
+    }
+
+    /**
+     * 覆盖安装新版本 APK 时主动清空 WebView HTTP 磁盘缓存（不影响 IndexedDB / localStorage 数据），
+     * 防止旧版 index.html 或静态资源缓存导致升级后界面仍停留在旧版本。
+     */
+    @SuppressWarnings("deprecation")
+    private void clearWebCacheIfAppUpdated() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            long verCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? info.getLongVersionCode()
+                    : info.versionCode;
+            String stamp = verCode + ":" + info.lastUpdateTime;
+            SharedPreferences prefs = getSharedPreferences("webview-cache", Context.MODE_PRIVATE);
+            if (!stamp.equals(prefs.getString("stamp", null))) {
+                web.clearCache(true);
+                prefs.edit().putString("stamp", stamp).apply();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "检查应用版本清理 WebView 缓存失败", e);
+        }
     }
 
     private final class Bridge extends WebViewClient {

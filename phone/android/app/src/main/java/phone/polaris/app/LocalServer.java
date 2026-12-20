@@ -311,13 +311,16 @@ final class LocalServer {
             data = readAsset("www/" + rel);
             if (data == null) return reject(out, 404, "没有这个文件");
         }
+        boolean hashedAsset = rel.startsWith("assets/");
         Http.Response r = new Http.Response()
                 .header("Content-Type", mimeOf(rel))
-                // 文件名带内容哈希的文件内容不会变，可以长期缓存；入口页每次都重新取
-                .header("Cache-Control", rel.equals("index.html") ? "no-cache" : "public, max-age=31536000, immutable")
+                // 仅 Vite 内容哈希产物（assets/*）允许长缓存；入口页与非哈希资源（如 boot-theme.js、pet/*）
+                // 禁止 HTTP 缓存，避免覆盖安装新版本 APK 后 WebView 继续加载旧版页面
+                .header("Cache-Control", hashedAsset ? "public, max-age=31536000, immutable" : "no-store, no-cache, must-revalidate")
                 .header("X-Content-Type-Options", "nosniff")
                 .header("Referrer-Policy", "no-referrer")
                 .body(data);
+        if (!hashedAsset) r.header("Pragma", "no-cache");
         if (rel.endsWith(".html")) r.header("Content-Security-Policy", CSP);
         Http.write(out, r, req.is("HEAD"));
         return true;
