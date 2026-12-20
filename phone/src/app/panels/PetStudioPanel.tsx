@@ -173,6 +173,7 @@ export function PetStudioPanel(): React.JSX.Element {
   const [loopPreview, setLoopPreview] = useState<boolean>(true);
   const [poseFps, setPoseFps] = useState<number>(5);
   const [posePrompt, setPosePrompt] = useState<string>('');
+  const [genFrameCount, setGenFrameCount] = useState<number>(1);
   const [poseBusy, setPoseBusy] = useState<boolean>(false);
   const [packBusy, setPackBusy] = useState<boolean>(false);
 
@@ -434,7 +435,7 @@ export function PetStudioPanel(): React.JSX.Element {
     }
   };
 
-  // 不经对话 AI，直连画图模型按当前角色立绘生成 1 张本动作姿态帧
+  // 不经对话 AI，直连画图模型按当前角色立绘生成 1~N 张本动作姿态帧（与对话工具共用同一实现）
   const onDirectGenMotionFrame = async () => {
     if (!activeChar.atlas?.layers.length) {
       app.toast('请先切换到 2D 立绘角色', 'info');
@@ -445,24 +446,29 @@ export function PetStudioPanel(): React.JSX.Element {
     const desc = posePrompt.trim() || POSE_DESC_BY_MOTION[targetMotionId] || `${activeMotionClip?.name || targetMotionId} lively anime pose`;
     setPoseBusy(true);
     try {
-      const path = await app.generatePetMotionPoseFrame({
+      const gen = await app.generateMotionPoseFrames({
         character: activeChar,
         motionId: targetMotionId,
         poseDesc: desc,
+        frameCount: genFrameCount,
+        fps: curMotionFrames?.fps ?? poseFps,
+        ...(genFrameCount >= 3 && curMotionFrames?.pingPong === false ? { pingPong: false } : {}),
+        onProgress: (stage) => app.toast(stage, 'info'),
       });
       const existing = curMotionFrames?.frames ?? [];
-      const mergedFrames = [...existing, path].slice(0, 16);
+      const mergedFrames = [...existing, ...gen.framePaths].slice(0, 16);
       await updateCharacterById(targetCharId, (c) =>
         setCharacterMotionFrames(c, targetMotionId, {
           frames: mergedFrames,
-          fps: curMotionFrames?.fps ?? poseFps,
+          fps: gen.fps,
+          ...(gen.pingPong ? { pingPong: true } : {}),
           ...(curMotionFrames?.offsetY ? { offsetY: curMotionFrames.offsetY } : {}),
         }),
       );
       await glRendererRef.current?.preloadUrls(mergedFrames);
       setLoopPreview(true);
       playMotionEverywhere(targetMotionId, true);
-      app.toast(`已直出「${activeMotionClip?.name || targetMotionId}」姿态帧并加入播放序列`, 'info');
+      app.toast(`已按「${activeChar.name}」立绘直出 ${gen.framePaths.length} 帧「${activeMotionClip?.name || targetMotionId}」动作（去绿幕+比例对齐）`, 'info');
     } catch (err) {
       app.toast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -1099,7 +1105,7 @@ export function PetStudioPanel(): React.JSX.Element {
                 ) : null}
               </div>
               <div className="pp-muted pp-small">
-                上传 1~16 张本动作的透明或绿幕/纯色底姿态图，自动本地抠图并以 smoothstep 柔和过渡播放；也可以直接点「直出 1 帧」调用画图模型（不经对话 AI）。
+                上传 1~16 张本动作的透明或绿幕/纯色底姿态图，自动本地抠图并以 smoothstep 柔和过渡播放；也可用「按立绘直出」让画图模型以当前角色形象图生成姿态帧，自动去绿幕并对齐立绘比例（不经对话 AI）。
               </div>
 
               {curMotionFrames?.frames.length ? (
@@ -1189,18 +1195,30 @@ export function PetStudioPanel(): React.JSX.Element {
                   style={{ display: 'none' }}
                   onChange={(e) => void onImportMotionFrames(e)}
                 />
+                <span className="pp-small">帧数</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={16}
+                  step={1}
+                  value={genFrameCount}
+                  aria-label="按立绘直出帧数"
+                  data-testid="pet-gen-frame-count"
+                  style={{ width: 56 }}
+                  onChange={(e) => setGenFrameCount(Math.max(1, Math.min(16, Number(e.target.value) || 1)))}
+                />
                 <Button
                   small
                   disabled={poseBusy || !imageGenCfg}
                   onClick={() => void onDirectGenMotionFrame()}
                 >
-                  直出 1 帧（免对话AI）
+                  按立绘直出（免对话AI）
                 </Button>
               </div>
               <input
                 className="pp-input"
                 value={posePrompt}
-                placeholder={`可选：自定义本动作姿态描述（留空按「${activeMotionClip?.name || previewMotion}」默认生成）`}
+                placeholder={`可选：本动作姿态描述（英文，如 "waving hello with one hand"；留空按「${activeMotionClip?.name || previewMotion}」默认生成）`}
                 onChange={(e) => setPosePrompt(e.target.value)}
               />
             </div>

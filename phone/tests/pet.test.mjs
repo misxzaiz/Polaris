@@ -4,7 +4,7 @@ import { TOP_SAFE } from '../src/core/floating-orbs.ts';
 import { BUILTIN_PET_RIGS, RIG_NORMAL_ANIME, RIG_WHITE_MODEL, validatePetRig } from '../src/core/pet-rigs.ts';
 import { BUILTIN_PET_PARTS, buildColoredSvgDataUrl, sanitizePetSvg } from '../src/core/pet-parts.ts';
 import { createGridMesh, deformPetMesh, resolveMotionSpriteFrame } from '../src/core/pet-mesh.ts';
-import { cutoutRgbaBuffer } from '../src/core/pet-cutout.ts';
+import { cutoutRgbaBuffer, resolveCutoutFitScale } from '../src/core/pet-cutout.ts';
 import {
   clampPetPosition,
   computeBoneWorldTransforms,
@@ -358,5 +358,95 @@ describe('desktop pet engine v5.5 (slim 4-piece Chinese chibi seeds + .zip motio
     assert.ok(prompt.includes('诺娃漫级'));
     assert.ok(BUILTIN_PET_RULES.length >= 10);
     assert.ok(dispatched.length >= 1);
+  });
+
+  it('resolveCutoutFitScale keeps legacy golden scale without alignToBox and aligns frames to the base box when provided', () => {
+    const outW = 512;
+    const outH = 640;
+    const pad = 32;
+    const baseBox = { left: 60, top: 40, width: 392, height: 568 };
+    const tallBox = { left: 40, top: 10, width: 432, height: 620 }; // 举手：更高
+    const squatBox = { left: 120, top: 220, width: 272, height: 300 }; // 下蹲：更矮
+
+    // 历史公式（金标）：不传 alignToBox 时逐顶点不变
+    const legacy = (box) => Math.min((outW - pad) / Math.max(1, box.width), (outH - pad) / Math.max(1, box.height));
+    assert.equal(resolveCutoutFitScale(tallBox, outW, outH, pad), legacy(tallBox));
+    assert.equal(resolveCutoutFitScale(squatBox, outW, outH, pad), legacy(squatBox));
+    assert.equal(resolveCutoutFitScale(tallBox, outW, outH, pad, null), legacy(tallBox));
+    // 历史公式下举手/下蹲的缩放差异明显 → 正是旧版「忽大忽小」的根因
+    assert.ok(legacy(tallBox) < legacy(squatBox));
+
+    // 对齐后：所有帧渲染出的身高恒等于主立绘身高（fitScale 随本帧 box 变化是预期行为）
+    const renderedHeight = (box) => Math.round(box.height * resolveCutoutFitScale(box, outW, outH, pad, baseBox));
+    const targetH = Math.min(baseBox.height, outH - pad);
+    assert.equal(renderedHeight(baseBox), targetH);
+    assert.equal(renderedHeight(tallBox), targetH, '举手帧渲染身高应与主立绘一致，不再被缩小');
+    assert.equal(renderedHeight(squatBox), targetH, '下蹲帧渲染身高应与主立绘一致，不再被放大');
+    // 对齐后身高落在画布可用区内
+    assert.ok(targetH <= outH - pad);
+    // 无效 box 自动回退历史公式
+    assert.equal(resolveCutoutFitScale(tallBox, outW, outH, pad, { left: 0, top: 0, width: 0, height: 0 }), legacy(tallBox));
+    assert.equal(resolveCutoutFitScale(tallBox, outW, outH, pad, null), legacy(tallBox));
+  });
+
+  it('pet_character(generate_motion_frames) generates aligned pose frames from the active character and binds + plays them', async () => {
+    assert.ok(PET_AI_AUTHORING_SPEC.includes('generate_motion_frames'));
+
+    const kv = makePetKv();
+    let bundle = await loadPetBundle(kv);
+    const dispatched = [];
+    const genCalls = [];
+    const tools = buildPetTools({
+      getBundle: async () => bundle,
+      commitBundle: async (next) => { bundle = next; },
+      dispatchIntents: (intents) => dispatched.push(...intents),
+      generateMotionPoseFrames: async (opts) => {
+        genCalls.push(opts);
+        const paths = Array.from({ length: opts.frameCount ?? 1 }, (_, i) => `temp:gen_${opts.motionId}_${i + 1}.png`);
+        return { framePaths: paths, fps: opts.fps ?? 6, pingPong: opts.pingPong ?? true };
+      },
+    });
+    const charTool = tools.find((t) => t.name === 'pet_character');
+
+    const res = await charTool.run({
+      action: 'generate_motion_frames',
+      id: 'anime_star',
+      motionId: 'walk',
+      poseDesc: 'walking forward with a gentle smile',
+      frameCount: 4,
+      fps: 6,
+      pingPong: true,
+    });
+    assert.ok(res.text.includes('4 帧'));
+    assert.equal(genCalls.length, 1);
+    assert.equal(genCalls[0].motionId, 'walk');
+    assert.equal(genCalls[0].poseDesc, 'walking forward with a gentle smile');
+    assert.equal(genCalls[0].character.id, 'anime_star', '必须把当前角色主立绘交给生帧函数作参考');
+    const bound = bundle.characters.find((c) => c.id === 'anime_star');
+    const frames = bound.atlas.layers[0].motionFrames.walk;
+    assert.equal(frames.frames.length, 4);
+    assert.deepEqual(frames.frames, ['temp:gen_walk_1.png', 'temp:gen_walk_2.png', 'temp:gen_walk_3.png', 'temp:gen_walk_4.png']);
+    assert.equal(frames.fps, 6);
+    assert.equal(frames.pingPong, true);
+    assert.ok(dispatched.some((i) => i.type === 'play_motion' && i.motionId === 'walk'));
+
+    // 缺参校验
+    await assert.rejects(() => charTool.run({ action: 'generate_motion_frames', motionId: 'wave_hi' }), /poseDesc/);
+    await assert.rejects(() => charTool.run({ action: 'generate_motion_frames', poseDesc: 'wave' }), /motionId/);
+  });
+
+  it('pet_character(generate_motion_frames) reports a clear error when no image model callback is configured', async () => {
+    const kv = makePetKv();
+    let bundle = await loadPetBundle(kv);
+    const tools = buildPetTools({
+      getBundle: async () => bundle,
+      commitBundle: async (next) => { bundle = next; },
+      dispatchIntents: () => {},
+    });
+    const charTool = tools.find((t) => t.name === 'pet_character');
+    await assert.rejects(
+      () => charTool.run({ action: 'generate_motion_frames', motionId: 'walk', poseDesc: 'walking' }),
+      /未配置画图模型/,
+    );
   });
 });

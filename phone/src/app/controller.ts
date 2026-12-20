@@ -1755,6 +1755,7 @@ export class AppController {
           dispatchIntents: (intents, cid) => this.dispatchPetIntents(intents, cid),
           openPetStudio: () => this.openPanelHub('pet'),
           generateAnimeSprite: (opts) => this.generateAnimePetSprite(opts),
+          generateMotionPoseFrames: (opts) => this.generateMotionPoseFrames(opts),
         }),
         status: async () => {
           const b = this.state.petBundle;
@@ -9482,41 +9483,95 @@ export class AppController {
     }
   }
 
-  /** 不经对话 AI，直连画图模型按当前角色主立绘为指定动作生成 1 张透明姿态帧 */
+  /**
+   * 桌宠动作帧生成的【唯一实现】：对话 AI 工具 pet_character(generate_motion_frames) 与工坊「直出」共用。
+   * 修复三处旧缺陷：① 参考图矛盾（透明底立绘却要求绿幕）→ 明确「参考图只定身份/画风，输出必须纯绿幕」；
+   * ② 逐帧各自缩放忽大忽小 → 传 alignToBox 对齐主立绘目标宽高；③ 一次一帧 → 支持 frameCount 链式参考。
+   */
+  async generateMotionPoseFrames(opts: {
+    character: PetCharacterDoc;
+    motionId: string;
+    poseDesc: string;
+    frameCount?: number;
+    fps?: number;
+    pingPong?: boolean;
+    onProgress?: (stage: string) => void;
+  }): Promise<{ framePaths: string[]; fps: number; pingPong: boolean }> {
+    const target = opts.character;
+    const total = Math.max(1, Math.min(16, Math.round(opts.frameCount ?? 1)));
+    const fps = Math.max(1, Math.min(24, Math.round(opts.fps ?? 5)));
+    const pingPong = opts.pingPong ?? total >= 3;
+    const proportion = target.proportion === 'chibi' ? 'chibi' : 'normal';
+    const imgSize = proportion === 'normal' ? '768x1024' : '1024x1024';
+    const headRatio = target.headRatio;
+
+    const baseSrc = target.atlas?.layers?.[0]?.url || target.spriteBase?.idleUrl || '';
+    const baseDataUrl = baseSrc ? await this.resolvePetImageDataUrl(baseSrc) : null;
+    if (!baseDataUrl) {
+      throw new Error('找不到当前角色的主立绘，无法按形象图生成动作帧');
+    }
+
+    // 主立绘在输出画布坐标系下的内容 box，作为全部动作帧的统一对齐基准（防忽大忽小）
+    opts.onProgress?.('正在解析主立绘对齐基准…');
+    const baseCut = await autoCutoutSpriteDataUrl(baseDataUrl, null, { proportion, headRatio });
+    const alignToBox = baseCut.box;
+
+    const desc = opts.poseDesc.trim();
+    if (!desc) throw new Error('generate_motion_frames 需要提供 poseDesc（动作姿态描述）');
+
+    const framePaths: string[] = [];
+    let prevRawDataUrl: string | null = null;
+    for (let i = 0; i < total; i++) {
+      opts.onProgress?.(`正在生成第 ${i + 1}/${total} 帧…`);
+      // 第 1 帧参考主立绘；后续帧参考上一帧原始绿幕图，保证道具/姿势连续
+      const referenceImage = i === 0 ? baseDataUrl : prevRawDataUrl ?? baseDataUrl;
+      const prompt =
+        `Using the reference image ONLY as the identity / face / hair / outfit / art-style guide, ` +
+        `draw the SAME character in this action pose: ${desc}. ` +
+        `Output MUST be isolated on a solid flat pure chroma-key green background #00FF00 (RGB 0,255,0), ` +
+        `even if the reference image has a transparent background — the reference defines the character, NOT the background. ` +
+        `Full body from head to shoes completely inside frame with generous margin, consistent body size and framing, ` +
+        `NO text, NO watermark, NO floor shadow.` +
+        (total > 1 ? ` This is frame ${i + 1} of ${total} of one continuous motion; keep character, outfit and prop placement identical across frames.` : '');
+      const drawn = await this.drawImage({
+        prompt,
+        size: imgSize,
+        n: 1,
+        usePersona: false,
+        referenceImage,
+        addToGallery: false,
+        scene: `桌宠动作·${target.name}·${opts.motionId}`,
+      });
+      const rawUrl = drawn[0]?.dataUrl;
+      if (!rawUrl) throw new Error(`第 ${i + 1}/${total} 帧画图失败：画图模型未返回图片`);
+      prevRawDataUrl = rawUrl;
+
+      // 本地去绿 + 对齐主立绘目标宽高（本帧仍按自身 box 裁切，坐姿/睡姿不被裁）
+      const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion, headRatio, alignToBox });
+      if (cut.box.width < 8 || cut.box.height < 8) {
+        throw new Error(`第 ${i + 1}/${total} 帧抠图后人物区域过小（${cut.box.width}×${cut.box.height}），已中止以免坏帧进入播放序列`);
+      }
+      const m = /^data:([^;]+);base64,(.+)$/i.exec(cut.spriteDataUrl);
+      const saved = await this.writeTempFileItem({
+        name: `${target.id}_${opts.motionId}_gen_${Date.now().toString(36)}_${i + 1}.png`,
+        mime: m?.[1] || 'image/png',
+        data: m?.[2] || cut.spriteDataUrl,
+        source: 'draw',
+      });
+      framePaths.push(saved.path);
+    }
+    opts.onProgress?.(`已生成 ${framePaths.length} 帧透明姿态图`);
+    return { framePaths, fps, pingPong };
+  }
+
+  /** 单帧兼容封装：工坊旧调用点保留，内部统一走 generateMotionPoseFrames */
   async generatePetMotionPoseFrame(opts: {
     character: PetCharacterDoc;
     motionId: string;
     poseDesc: string;
   }): Promise<string> {
-    const baseSrc = opts.character.atlas?.layers?.[0]?.url || opts.character.spriteBase?.idleUrl || '';
-    const refDataUrl = baseSrc ? await this.resolvePetImageDataUrl(baseSrc) : null;
-    const proportion = opts.character.proportion === 'chibi' ? 'chibi' : 'normal';
-    const imgSize = proportion === 'normal' ? '768x1024' : '1024x1024';
-    const prompt =
-      `Keep the EXACT same anime character identity, face, hair, clothing, and art style as the reference image, ` +
-      `full body head to shoes completely inside frame with generous margin, ` +
-      `action pose: ${opts.poseDesc.trim()}, ` +
-      `NO text, NO watermark, NO floor shadow, isolated cleanly on solid flat pure chroma-key green background #00FF00.`;
-    const drawn = await this.drawImage({
-      prompt,
-      size: imgSize,
-      n: 1,
-      usePersona: false,
-      ...(refDataUrl ? { referenceImage: refDataUrl } : {}),
-      addToGallery: false,
-      scene: `桌宠动作·${opts.character.name}·${opts.motionId}`,
-    });
-    const rawUrl = drawn[0]?.dataUrl;
-    if (!rawUrl) throw new Error('画图模型未返回姿态图片');
-    const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion, headRatio: opts.character.headRatio });
-    const m = /^data:([^;]+);base64,(.+)$/i.exec(cut.spriteDataUrl);
-    const saved = await this.writeTempFileItem({
-      name: `${opts.character.id}_${opts.motionId}_gen_${Date.now().toString(36)}.png`,
-      mime: m?.[1] || 'image/png',
-      data: m?.[2] || cut.spriteDataUrl,
-      source: 'draw',
-    });
-    return saved.path;
+    const res = await this.generateMotionPoseFrames({ ...opts, frameCount: 1 });
+    return res.framePaths[0];
   }
 
   /** 手动删除桌宠角色（内置角色记入 deletedSeedIds，刷新不复活） */

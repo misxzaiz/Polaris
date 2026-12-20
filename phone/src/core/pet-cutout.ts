@@ -206,6 +206,28 @@ export function cutoutRgbaBuffer(
   return { rgba: out, box, mode, removedPixels };
 }
 
+/**
+ * 归一化缩放倍率（纯函数，零 DOM 依赖，便于 node:test 精准回归）。
+ * - alignToBox 缺省/无效：走历史公式，逐顶点行为与 v5 前完全一致（金标回归锁死）；
+ * - alignToBox 有效：以主立绘人物的【目标高度】为准（targetH / 本帧 box.height），
+ *   使所有动作帧渲染出的身高恒等于主立绘身高 —— 举手/下蹲不再忽大忽小；
+ *   本帧仍按自身 box 裁切（坐姿/睡姿不被裁），脚底 dy 仍贴下缘。
+ *   注意：fitScale 本身随本帧 box 高度变化是预期行为，正确不变量是「渲染高度 = targetH」。
+ */
+export function resolveCutoutFitScale(
+  box: CutoutBox,
+  outW: number,
+  outH: number,
+  padMargin: number,
+  alignToBox?: CutoutBox | null,
+): number {
+  if (alignToBox && alignToBox.height > 0) {
+    const targetH = Math.min(alignToBox.height, outH - padMargin);
+    return targetH / Math.max(1, box.height);
+  }
+  return Math.min((outW - padMargin) / Math.max(1, box.width), (outH - padMargin) / Math.max(1, box.height));
+}
+
 function loadImgElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -220,7 +242,17 @@ function loadImgElement(src: string): Promise<HTMLImageElement> {
 export async function autoCutoutSpriteDataUrl(
   srcDataUrl: string,
   fixedBox?: CutoutBox | null,
-  opts?: { proportion?: 'normal' | 'chibi'; headRatio?: number; skipCutout?: boolean },
+  opts?: {
+    proportion?: 'normal' | 'chibi';
+    headRatio?: number;
+    skipCutout?: boolean;
+    /**
+     * 多姿态动作帧对齐基准：主立绘在【输出画布坐标系】中的内容 box。
+     * 传入时本帧仍按自身内容 box 裁切（坐姿/睡姿不会被裁），但缩放倍率对齐到该基准，
+     * 使同一角色各动作帧人物大小一致、脚底仍贴下缘；不传时完全走原有 fitScale 公式。
+     */
+    alignToBox?: CutoutBox | null;
+  },
 ): Promise<{ spriteDataUrl: string; avatarDataUrl: string; box: CutoutBox; mode: CutoutRgbaResult['mode'] }> {
   const proportion = opts?.proportion === 'normal' ? 'normal' : 'chibi';
   const layout = resolvePetLayout({ proportion, headRatio: opts?.headRatio });
@@ -266,7 +298,7 @@ export async function autoCutoutSpriteDataUrl(
   outCv.height = outH;
   const oCtx = outCv.getContext('2d')!;
   const padMargin = layout.padMargin;
-  const fitScale = Math.min((outW - padMargin) / Math.max(1, box.width), (outH - padMargin) / Math.max(1, box.height));
+  const fitScale = resolveCutoutFitScale(box, outW, outH, padMargin, opts?.alignToBox);
   const dw = Math.round(box.width * fitScale);
   const dh = Math.round(box.height * fitScale);
   const dx = Math.round((outW - dw) / 2);

@@ -231,6 +231,11 @@ export const PET_AI_AUTHORING_SPEC = `# Polaris Phone 桌宠 AI 创作规范（2
 - 绑定后播放该动作时会自动按帧率播放透明姿态序列，带 smoothstep 跨帧融合、base↔动作帧 120ms 淡入淡出与可选 pingPong 往返循环；传空数组 \`frames: []\` 可恢复默认站立图。
 - 也可在桌宠工坊「动作 · 姿态帧」直接导入标准 \`.zip\` 动作包（规范 \`polaris.pet.motion_pack.v1\`，见 \`phone/docs/pet-authoring-guide.md\`）。
 
+## 2b. 【按形象图生成动作帧】无需现成帧，直接让画图模型按当前角色生成
+\`pet_character({ action: "generate_motion_frames", id?: "角色id", motionId: "wave_hi", poseDesc: "waving hello with one hand, gentle smile", frameCount?: 4, fps?: 8, pingPong?: true })\`
+- 以当前角色主立绘为参考图走 img2img，prompt 明确「参考图只定身份与画风、输出必须纯绿幕」，逐帧本地离线去绿并对齐立绘目标宽高（举手/下蹲不再忽大忽小），第 2 帧起参考上一帧保证道具与姿势连续；生成后自动绑定并试播。
+- \`poseDesc\` 用英文描述动作姿态；走路/挥手等往复动作建议 \`frameCount\` 4~6 并默认 pingPong；需要配置画图模型（画廊或设置 → 模型服务）。
+
 ## 3. 已有立绘（相册/画廊/temp:）转 2D 可动桌宠
 \`pet_character({ action: "create", name: "角色名", spriteUrl: "temp:... 或 https://...", proportion: "normal" | "chibi" })\`
 
@@ -654,7 +659,7 @@ export function buildPetSystemPrompt(bundle: PetStoreBundle, recentActions: stri
     `当前情绪内驱：心情 ${active.drives.mood}/100 · 精力 ${active.drives.energy}/100 · 亲密度 ${active.drives.affection}/100`,
     ...(equippedSummary ? [`当前装扮：${equippedSummary}`] : []),
     ...(recentActions.length ? [`用户最近桌宠互动：${recentActions.slice(-3).join(' → ')}`] : []),
-    `提示：如需给桌宠换装/造新装饰/注册动作或规则，使用 pet_character / pet_part / pet_motion / pet_behavior；如需一键生成全新漫级二次元角色，直接调用 pet_character(action="create_anime", name, appearancePrompt, gender?, persona?, generateExpressions?)（自动生图+手机离线去绿幕抠图+WebGL2网格绑定）；需查完整造宠规范可调 pet_character(action="spec")。`,
+    `提示：如需给桌宠换装/造新装饰/注册动作或规则，使用 pet_character / pet_part / pet_motion / pet_behavior；如需一键生成全新漫级二次元角色，直接调用 pet_character(action="create_anime", name, appearancePrompt, gender?, persona?, generateExpressions?)（自动生图+手机离线去绿幕抠图+WebGL2网格绑定）；若要按当前形象图生成动作帧（无需现成帧图），调用 pet_character(action="generate_motion_frames", motionId, poseDesc, frameCount?, fps?, pingPong?)（img2img 按立绘生成+本地去绿+比例对齐）；需查完整造宠规范可调 pet_character(action="spec")。`,
   ];
   return lines.join('\n');
 }
@@ -675,6 +680,15 @@ export interface PetToolsHost {
     referenceImage?: string;
     generateExpressions?: boolean;
   }) => Promise<{ basePath: string; blinkPath?: string; happyPath?: string; avatarPath?: string }>;
+  /** 按当前角色主立绘为参考，经画图模型 img2img + 本地去绿生成对齐的多姿态动作帧 */
+  generateMotionPoseFrames?: (opts: {
+    character: PetCharacterDoc;
+    motionId: string;
+    poseDesc: string;
+    frameCount?: number;
+    fps?: number;
+    pingPong?: boolean;
+  }) => Promise<{ framePaths: string[]; fps: number; pingPong: boolean }>;
 }
 
 const DEFAULT_PALETTE: PetPalette = {
@@ -697,6 +711,7 @@ export function buildPetTools(host: PetToolsHost): ToolDef[] {
       '管理桌宠角色与全部位自由换装拼装。action 支持：' +
       'spec（查看完整的手机端 AI 造宠与装饰/动作规范）、' +
       'create_anime（【最推荐】一站式生成漫级二次元角色：传 name + appearancePrompt + gender?(female/male/neutral) + persona? + generateExpressions?，自动调用画图模型生成绿幕立绘并本地离线抠透明、生成眨眼/笑眼表情、绑定 WebGL2 网格并召唤登场）、' +
+      'generate_motion_frames（【按形象图生成动作】传 motionId + poseDesc + frameCount?，以当前角色主立绘为参考图经画图模型 img2img 生成 1~16 帧动作姿态，自动去绿幕并对齐立绘比例，链式参考保证连续，绑定后试播）、' +
       'list（查看全部角色与当前装扮）、create（用已有 spriteUrl 或白模创建角色）、' +
       'update（改名/人设/配色/白模/立绘）、select（切换活跃桌宠并显示）、' +
       'equip（给指定槽位 slot 穿戴或叠戴 partId，支持 offsetX/offsetY/scale/rotation/colorOverride 微调）、' +
@@ -705,7 +720,7 @@ export function buildPetTools(host: PetToolsHost): ToolDef[] {
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['spec', 'create_anime', 'list', 'create', 'update', 'select', 'equip', 'unequip', 'save_outfit', 'switch_outfit', 'set_motion_frames', 'remove'] },
+        action: { type: 'string', enum: ['spec', 'create_anime', 'generate_motion_frames', 'list', 'create', 'update', 'select', 'equip', 'unequip', 'save_outfit', 'switch_outfit', 'set_motion_frames', 'remove'] },
         id: { type: 'string', description: '角色 id（create 可省略自动生成）' },
         name: { type: 'string', description: '角色名字' },
         appearancePrompt: { type: 'string', description: 'create_anime 必填：外貌/发型/瞳色/穿搭详细英文或中文描述（无需写绿幕，引擎会自动拼接规范模板）' },
@@ -727,15 +742,19 @@ export function buildPetTools(host: PetToolsHost): ToolDef[] {
         outfitName: { type: 'string', description: '穿搭方案名称' },
         spriteUrl: { type: 'string', description: '可选：2D 立绘 URL 或 temp:... 路径（传入即封装为 2D 漫级网格角色）' },
         proportion: { type: 'string', enum: ['normal', 'chibi'], description: '身材比例：normal（正常 6.5 头身）或 chibi（非幼态 Q 版 3.5 头身）' },
-        motionId: { type: 'string', description: 'set_motion_frames 必填：目标动作 ID（如 wave_hi / walk / sit_edge / drag_dangle / sleep_zzz）' },
+        motionId: { type: 'string', description: 'set_motion_frames / generate_motion_frames 必填：目标动作 ID（如 wave_hi / walk / sit_edge / drag_dangle / sleep_zzz）' },
         frames: { type: 'array', items: { type: 'string' }, description: 'set_motion_frames 必填：透明姿态帧图片 URL/temp: 列表（空数组表示清除）' },
-        fps: { type: 'number', description: 'set_motion_frames 可选：帧切换速率（默认 5 fps）' },
+        fps: { type: 'number', description: 'set_motion_frames / generate_motion_frames 可选：帧切换速率（默认 5 fps）' },
+        poseDesc: { type: 'string', description: 'generate_motion_frames 必填：动作姿态的英文描述（如 "waving hello with one hand, gentle smile"）' },
+        frameCount: { type: 'number', description: 'generate_motion_frames 可选：生成帧数 1~16（默认 1；走路等循环动作建议 4~6）' },
+        pingPong: { type: 'boolean', description: 'generate_motion_frames 可选：是否往返循环（默认帧数>=3 时开启）' },
       },
       required: ['action'],
     },
     summary: (a) => {
       const act = String(a.action ?? '');
       if (act === 'create_anime') return `漫级造宠 · ${a.name ?? ''}`;
+      if (act === 'generate_motion_frames') return `按形象生成动作帧 · ${a.motionId ?? ''}`;
       if (act === 'equip') return `换装 · ${a.slot ?? ''} ← ${a.partId ?? ''}`;
       if (act === 'create') return `创建桌宠 · ${a.name ?? a.rigId ?? ''}`;
       return `桌宠角色 · ${act}`;
@@ -893,6 +912,36 @@ export function buildPetTools(host: PetToolsHost): ToolDef[] {
           text: frames.length
             ? `已为「${updated.name}」的动作 ${motionId} 绑定 ${frames.length} 张 2D 姿态帧并试播。`
             : `已清除「${updated.name}」的动作 ${motionId} 独立姿态帧（恢复站立网格动画）。`,
+        };
+      }
+
+      if (act === 'generate_motion_frames') {
+        if (!host.generateMotionPoseFrames) {
+          throw new Error('当前环境未配置画图模型，无法按形象图生成动作帧；请先在「画廊 → 配置」或「设置 → 模型服务」添加画图模型，或在 /pet 工坊手动上传姿态帧。');
+        }
+        const motionId = String(args.motionId ?? '').trim();
+        if (!motionId) throw new Error('generate_motion_frames 需要提供 motionId');
+        const poseDesc = String(args.poseDesc ?? '').trim();
+        if (!poseDesc) throw new Error('generate_motion_frames 需要提供 poseDesc（动作姿态描述）');
+        const gen = await host.generateMotionPoseFrames({
+          character: cur,
+          motionId,
+          poseDesc,
+          ...(typeof args.frameCount === 'number' ? { frameCount: args.frameCount } : {}),
+          ...(typeof args.fps === 'number' ? { fps: args.fps } : {}),
+          ...(typeof args.pingPong === 'boolean' ? { pingPong: args.pingPong } : {}),
+        });
+        const updated = setCharacterMotionFrames(cur, motionId, {
+          frames: gen.framePaths,
+          fps: gen.fps,
+          ...(gen.pingPong ? { pingPong: true } : {}),
+        });
+        const chars = [...bundle.characters];
+        chars[idx] = updated;
+        await host.commitBundle({ ...bundle, characters: chars });
+        host.dispatchIntents([{ type: 'play_motion', motionId }], updated.id);
+        return {
+          text: `已按「${cur.name}」的主立绘为参考生成 ${gen.framePaths.length} 帧「${motionId}」动作（自动去绿幕并对齐立绘比例${gen.pingPong ? ' · 往返循环' : ''}），已绑定并试播。`,
         };
       }
 
