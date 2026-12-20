@@ -150,6 +150,8 @@ release/
 lite/gui-test-screenshots/
 **/.workbuddy/
 **/.zcode/plans/
+desktop/plans/
+lite/plans/
 **/android-signing/
 **/plite-keystore.properties
 **/local.properties
