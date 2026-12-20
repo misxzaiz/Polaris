@@ -1,33 +1,18 @@
-import { generateUUID } from '@/utils/uuid';
 /**
  * TTS 语音合成服务
  *
- * 使用 edge-tts-universal 实现文本转语音功能
- * 支持后台播放、中断控制、音量调节
+ * 基于浏览器/WebView 原生 speechSynthesis API 实现文本转语音功能，
+ * 支持后台播放、中断控制、语速与音量调节。
  *
- * 架构：合成（synthesize）与播放（playBlob）解耦——
- *   - synthesize: 纯合成，不触碰播放状态，可被并发调用（供流水线预取）
- *   - playBlob:   播放一个 Blob，Promise 在播放结束时 resolve
- *   - speak:      二者的组合，保持单次播放语义（打断上一次）
- *
- * 非安全上下文（非 HTTPS / 非 localhost）下 edge-tts 因 crypto.subtle 不可用而失败。
- * 模块加载时已尝试注入 crypto.subtle.digest polyfill（见 cryptoPolyfill.ts）——
- * 注入成功则继续用 edge-tts 高音质；仅 polyfill 也失败（极端老旧引擎）才降级到
- * 浏览器内置 speechSynthesis API（质量较低但所有现代浏览器均支持）。
+ * 架构：保留 synthesize / playBlob / speak 接口契约以兼容调用方；
+ * 原生 speechSynthesis 直接朗读不产出音频 Blob，由 speak() 统一调度。
  */
 
-import { Communicate } from 'edge-tts-universal';
 import type { TTSConfig, TTSStatus, TTSVoice, TTSEngine } from '@/types/speech';
 import { DEFAULT_TTS_CONFIG } from '@/types/speech';
 import { createLogger } from '@/utils/logger';
-import { ensureCryptoSubtleDigest, isSubtleDigestAvailable } from '@/services/cryptoPolyfill';
 
 const log = createLogger('TTSService');
-
-// 非安全上下文（http://<局域网IP> 等）下 crypto.subtle 缺失会导致 edge-tts 崩溃。
-// 此处尝试注入最小 digest(SHA-256) polyfill（仅 web 非安全上下文生效；
-// App/桌面/localhost 为安全上下文，原生 subtle 已存在，不注入、行为不变）。
-ensureCryptoSubtleDigest();
 
 /** TTS 事件回调 */
 interface TTSCallbacks {
@@ -54,7 +39,6 @@ export class TTSService {
   private status: TTSStatus = 'idle';
   private callbacks: TTSCallbacks = {};
   private isStopped = false;
-  private currentTaskId: string | null = null;
   private audioContext: AudioContext | null = null;
   /** 当前播放音频的 objectURL（结束/打断时 revoke 防泄漏） */
   private currentObjectUrl: string | null = null;
@@ -114,7 +98,7 @@ export class TTSService {
    */
   async synthesize(
     text: string,
-    options?: {
+    _options?: {
       voice?: TTSVoice;
       rate?: string;
       signal?: AbortSignal;
@@ -123,35 +107,10 @@ export class TTSService {
   ): Promise<Blob | null> {
     if (!text || !text.trim()) return null;
 
-    // 浏览器内置 TTS 不产生 Blob（只能直接朗读），无法走合成管线。
-    // 返回 null 让调用方立刻走 speak() 降级路径，避免在网络不可达/
-    // crypto.subtle 不可用的场景下空等超时（原先每句要等满 SYNTH_TIMEOUT_MS）。
-    if (TTSService.shouldUseBrowserTTS) {
-      log.debug('浏览器内置 TTS 模式，synthesize 返回 null 交由 speak 降级');
-      return null;
-    }
-
-    const communicate = new Communicate(text, {
-      voice: options?.voice || this.config.voice,
-      rate: options?.rate || this.config.rate,
-    });
-
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of communicate.stream()) {
-      if (options?.signal?.aborted) {
-        log.debug('语音合成被中止');
-        return null;
-      }
-      if (chunk.type === 'audio' && chunk.data) {
-        chunks.push(chunk.data);
-      } else if (chunk.type === 'WordBoundary' && chunk.text && chunk.offset !== undefined) {
-        options?.onProgress?.(chunk.text, chunk.offset, chunk.duration || 0);
-      }
-    }
-
-    if (options?.signal?.aborted) return null;
-    if (chunks.length === 0) return null;
-    return new Blob(chunks as BlobPart[], { type: 'audio/mp3' });
+    // 浏览器原生 speechSynthesis 不产生音频 Blob（直接朗读），
+    // 返回 null 让调用方走 speak() 路径播放。
+    log.debug('浏览器原生 TTS 模式，synthesize 返回 null 交由 speak 播放');
+    return null;
   }
 
   /**
@@ -259,83 +218,24 @@ export class TTSService {
     this.stop();
 
     this.isStopped = false;
-    this.currentTaskId = generateUUID();
-    const taskId = this.currentTaskId;
 
-    // 非安全上下文（如 HTTP WebView）下 crypto.subtle 不可用，edge-tts 无法完成
-    // 签名握手而失败；直接走浏览器内置 speechSynthesis，省掉一次注定失败的网络往返。
-    if (TTSService.shouldUseBrowserTTS) {
-      log.info('非安全上下文，使用浏览器内置 TTS');
-      this.setStatus('synthesizing');
-      try {
-        await this.speakWithBrowserTTS(text, options?.rate);
-        return;
-      } catch (err) {
-        log.error('浏览器内置 TTS 失败', err instanceof Error ? err : new Error(String(err)));
-        this.setStatus('error');
-        this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
-        return;
-      }
+    if (!TTSService.browserTTSSupported) {
+      log.warn('当前环境不支持 speechSynthesis，跳过播放');
+      this.setStatus('idle');
+      return;
     }
 
     this.setStatus('synthesizing');
-
-    log.info('开始合成语音', { textLength: text.length, voice: options?.voice || this.config.voice });
-
     try {
-      const blob = await this.synthesize(text, {
-        voice: options?.voice,
-        rate: options?.rate,
-        onProgress: (t, offset, duration) => this.callbacks.onProgress?.(t, offset, duration),
-      });
-
-      // 检查是否被停止
-      if (this.isStopped || this.currentTaskId !== taskId) {
-        log.debug('语音合成被中断');
-        return;
-      }
-
-      if (!blob) {
-        log.warn('未生成音频数据');
-        // 非安全上下文且浏览器 TTS 可用时，edge-tts 可能静默返回空音频（不进 catch），
-        // 此处也做一次降级，避免无声。
-        if (TTSService.shouldUseBrowserTTS) {
-          log.info('edge-tts 返回空音频，降级到浏览器内置 TTS');
-          try {
-            await this.speakWithBrowserTTS(text, options?.rate);
-            return;
-          } catch (err) {
-            log.error('浏览器内置 TTS 也失败', err instanceof Error ? err : new Error(String(err)));
-          }
-        }
-        this.setStatus('idle');
-        return;
-      }
-
-      // 播放（结束/被打断后 resolve）
-      await this.playBlob(blob);
-
-    } catch (error) {
+      await this.speakWithBrowserTTS(text, options?.rate);
+    } catch (err) {
       if (this.isStopped) {
-        log.debug('语音合成被中断');
+        log.debug('语音播放被中断');
         return;
       }
-
-      // edge-tts 失败 → 尝试浏览器内置 TTS 降级
-      if (TTSService.shouldUseBrowserTTS) {
-        log.info('edge-tts 失败（非安全上下文），降级到浏览器内置 TTS');
-        try {
-          await this.speakWithBrowserTTS(text, options?.rate);
-          return;
-        } catch (fallbackErr) {
-          log.error('浏览器内置 TTS 也失败', fallbackErr instanceof Error ? fallbackErr : new Error(String(fallbackErr)));
-        }
-      }
-
+      log.error('浏览器原生 TTS 失败', err instanceof Error ? err : new Error(String(err)));
       this.setStatus('error');
-      const err = error instanceof Error ? error : new Error(String(error));
-      this.callbacks.onError?.(err);
-      log.error('语音合成失败', err);
+      this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
     }
   }
 
@@ -345,6 +245,14 @@ export class TTSService {
       this.audio.pause();
       this.setStatus('paused');
       log.debug('音频已暂停');
+      return;
+    }
+    if (TTSService.browserTTSSupported && this.status === 'playing') {
+      try {
+        window.speechSynthesis.pause();
+        this.setStatus('paused');
+        log.debug('浏览器 TTS 已暂停');
+      } catch { /* ignore */ }
     }
   }
 
@@ -354,6 +262,14 @@ export class TTSService {
       this.audio.play();
       this.setStatus('playing');
       log.debug('音频已恢复');
+      return;
+    }
+    if (TTSService.browserTTSSupported && this.status === 'paused') {
+      try {
+        window.speechSynthesis.resume();
+        this.setStatus('playing');
+        log.debug('浏览器 TTS 已恢复');
+      } catch { /* ignore */ }
     }
   }
 
@@ -361,7 +277,6 @@ export class TTSService {
   stop(): void {
     log.debug('停止 TTS 播放');
     this.isStopped = true;
-    this.currentTaskId = null;
 
     // 停掉音频 + revoke objectURL + 结清 pending 的 playBlob Promise
     this.detachCurrentAudio();
@@ -453,12 +368,10 @@ export class TTSService {
 
   /**
    * 当前环境实际使用的合成引擎（供 UI 诊断）：
-   *   - 'browser' 浏览器内置 speechSynthesis（polyfill 失败的极端降级路径，音质一般）
-   *   - 'edge'    edge-tts 云端音色（含 polyfill 后的非安全上下文 Web 端）
-   *   - 'none'    两者都不可用，语音完全无法播放
+   *   - 'browser' 浏览器内置 speechSynthesis
+   *   - 'none'    当前环境不支持语音合成
    */
   static get engine(): TTSEngine {
-    if (isSubtleDigestAvailable()) return 'edge';
     if (TTSService.browserTTSSupported) return 'browser';
     return 'none';
   }
@@ -503,15 +416,10 @@ export class TTSService {
   }
 
   /**
-   * 是否应直接使用浏览器内置 TTS（跳过 edge-tts）。
-   *
-   * 非安全上下文（HTTP WebView / http://局域网IP）下 crypto.subtle 原本不可用，
-   * 导致 edge-tts 无法完成签名握手。模块加载时已尝试注入 digest polyfill——
-   * 若注入成功（isSubtleDigestAvailable()），edge-tts 可用，不降级；
-   * 仅当 polyfill 也失败（极端老旧引擎）才落到浏览器内置 TTS。
+   * 是否使用浏览器内置 speechSynthesis。
    */
   static get shouldUseBrowserTTS(): boolean {
-    return TTSService.browserTTSSupported && !isSubtleDigestAvailable();
+    return TTSService.browserTTSSupported;
   }
 
   /**

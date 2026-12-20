@@ -1,0 +1,15 @@
+Polaris
+Copyright 2026 misxzaiz
+
+This repository contains software under the following licenses:
+- Root repository, `desktop/`, and `lite/`: MIT License (see `LICENSE`)
+- `phone/`: Apache License, Version 2.0 (see `phone/LICENSE`)
+
+Third-Party Attributions
+------------------------
+
+1. cc-switch (MIT License)
+   Repository: https://github.com/farion1231/cc-switch
+   Portions of the Anthropic Messages <-> OpenAI Chat Completions transformation
+   logic in `desktop/src-tauri/src/services/proxy/transform.rs` were informed by
+   `cc-switch`, which is licensed under the MIT License.

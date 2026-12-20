@@ -147,6 +147,9 @@ release/
 **/.polaris-lite-pm2/
 **/.polaris-lite-settle-test/
 **/.polaris/
+lite/gui-test-screenshots/
+**/.workbuddy/
+**/.zcode/plans/
 **/android-signing/
 **/plite-keystore.properties
 **/local.properties

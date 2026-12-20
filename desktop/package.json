@@ -2,7 +2,7 @@
   "name": "polaris",
   "private": true,
   "version": "11.3.0",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "typecheck:watch": "tsc --noEmit --watch",
@@ -64,7 +64,6 @@
     "crypto-js": "^4.2.0",
     "diff": "^8.0.2",
     "dompurify": "^3.5.0",
-    "edge-tts-universal": "^1.4.0",
     "highlight.js": "^11.11.1",
     "html5-qrcode": "^2.3.8",
     "i18next": "^24.2.3",
