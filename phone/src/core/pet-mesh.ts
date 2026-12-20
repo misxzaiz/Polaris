@@ -12,8 +12,8 @@ import type { PetProportionLayout } from './pet-proportion.ts';
 import type { PetMeshLayerDef } from './pet-types.ts';
 
 /**
- * 解析当前动作在某图层上应该显示的 2D 姿态帧（Shimeji 多姿态帧 + 120ms 柔和跨帧融合）：
- * - 若该动作绑定了 motionFrames（1~6 帧透明图），返回当前帧 URL、上一帧 URL、融合权重 mix 与 offsetY；
+ * 解析当前动作在某图层上应该显示的 2D 姿态帧（Shimeji 多姿态帧 + smoothstep 柔和跨帧融合 + 可选往返 pingPong）：
+ * - 若该动作绑定了 motionFrames（1~16 帧透明图），返回当前帧 URL、上一帧 URL、融合权重 mix 与 offsetY；
  * - 否则返回 null，渲染器无缝回落到默认站立图 + 眨眼/笑眼表情变体混合。
  */
 export function resolveMotionSpriteFrame(
@@ -30,17 +30,25 @@ export function resolveMotionSpriteFrame(
   }
   const fps = Math.max(1, Math.min(24, Number(spec?.fps) || 5));
   const frameMs = 1000 / fps;
+  const usePingPong = Boolean(spec?.pingPong) && frames.length >= 3;
+  const cycleLen = usePingPong ? (frames.length - 1) * 2 : frames.length;
+  const mapStep = (step: number): number => (usePingPong && step >= frames.length ? cycleLen - step : step);
+
   const rawIdx = Math.floor(Math.max(0, motionTimeMs) / frameMs);
-  const idx = rawIdx % frames.length;
-  // 第 0 帧刚起播时不回绕混入最后一帧，避免动作开场瞬间闪烁尾帧
+  const step = rawIdx % cycleLen;
+  const curIdx = mapStep(step);
+  // 第 0 帧刚起播时不回绕混入尾帧（入场由渲染器负责从 base 平滑淡入）
   if (rawIdx === 0) {
-    return { url: frames[0], prevUrl: frames[0], mix: 1, offsetY };
+    return { url: frames[curIdx], prevUrl: frames[curIdx], mix: 1, offsetY };
   }
-  const prevIdx = (idx - 1 + frames.length) % frames.length;
+  const prevStep = (step - 1 + cycleLen) % cycleLen;
+  const prevIdx = mapStep(prevStep);
   const inFrameMs = Math.max(0, motionTimeMs) % frameMs;
-  const blendWindow = Math.min(120, frameMs * 0.45);
-  const mix = blendWindow > 0 ? Math.min(1, inFrameMs / blendWindow) : 1;
-  return { url: frames[idx], prevUrl: frames[prevIdx], mix, offsetY };
+  const targetBlend = Number.isFinite(Number(spec?.blendMs)) ? Math.max(0, Number(spec!.blendMs)) : 120;
+  const blendWindow = Math.min(targetBlend, frameMs * 0.48);
+  const linearMix = blendWindow > 0 ? Math.min(1, inFrameMs / blendWindow) : 1;
+  const mix = linearMix * linearMix * (3 - 2 * linearMix);
+  return { url: frames[curIdx], prevUrl: frames[prevIdx], mix, offsetY };
 }
 
 export interface PetMeshGeometry {
@@ -101,6 +109,8 @@ export interface DeformContext {
   reduceMotion?: boolean;
   /** 按头身数解析出的布局分区；缺省时回落历史高宽比二值启发式，保证旧调用方零回归 */
   layout?: PetProportionLayout;
+  /** 当前帧是否正在渲染独立 2D 动作姿态帧（为 true 时抑制与姿态冲突的站立肢体硬变形，避免拉扯重影） */
+  hasPoseFrame?: boolean;
 }
 
 /** 实时计算一帧 2D 网格顶点位置（写入 mesh.positions，零 GC 分配） */
@@ -161,56 +171,61 @@ export function deformPetMesh(mesh: PetMeshGeometry, layer: PetMeshLayerDef, d: 
       let y = cy;
 
       if (layer.deform === 'torso_breathe') {
-        // 1) 柔和呼吸：胸肩区自然微胀微抬
+        const poseActive = Boolean(d.hasPoseFrame);
+        // 1) 柔和呼吸：胸肩区自然微胀微抬（姿态帧期间减幅保线稿利落）
+        const breathMul = poseActive ? 0.72 : 1;
         const chestWeight = Math.exp(-Math.pow((v - chestCenter) / 0.18, 2));
-        x *= 1 + breath * 1.15 * chestWeight;
-        y -= breath * height * 0.5 * invV;
+        x *= 1 + breath * 1.15 * breathMul * chestWeight;
+        y -= breath * height * 0.5 * breathMul * invV;
 
-        // 2) 头部 2.5D 伪立体视差 + 头部歪斜
+        // 2) 头部 2.5D 伪立体视差 + 头部歪斜（姿态帧自带歪头，减弱骨骼歪头叠加）
         const headWeight = Math.max(0, Math.min(1, (headCut - v) / headSpan));
         if (headWeight > 0) {
           const smoothH = headWeight * headWeight * (3 - 2 * headWeight);
           const pivotY = -height * (1 - headCut + 0.02);
           const dx = x;
           const dy = y - pivotY;
-          const ang = headRot * smoothH;
+          const ang = headRot * (poseActive ? 0.25 : 1) * smoothH;
           const cos = Math.cos(ang);
           const sin = Math.sin(ang);
           x = dx * cos - dy * sin;
           y = pivotY + dx * sin + dy * cos;
 
           const centerBell = Math.exp(-Math.pow((u - 0.5) / 0.26, 2));
-          x += gazeX * 5.8 * smoothH * centerBell * amp;
-          y += gazeY * 3.8 * smoothH * centerBell * amp;
+          const gazeMul = poseActive ? 0.55 : 1;
+          x += gazeX * 5.8 * gazeMul * smoothH * centerBell * amp;
+          y += gazeY * 3.8 * gazeMul * smoothH * centerBell * amp;
         }
 
-        // 3) 两侧肩臂/袖口联动（挥手/欢呼/跳舞时左右臂区域明显抬起与摆动）
-        const armZoneV = Math.exp(-Math.pow((v - armCenter) / 0.14, 2));
-        if (armZoneV > 0.04) {
-          if (u < 0.38 && Math.abs(armLLift) > 0.04) {
-            const wL = Math.min(1, (0.38 - u) / 0.22) * armZoneV;
-            y -= Math.max(-0.4, armLLift) * 16 * wL * amp;
-            x -= armLLift * 7.5 * wL * amp;
-          } else if (u > 0.62 && Math.abs(armRLift) > 0.04) {
-            const wR = Math.min(1, (u - 0.62) / 0.22) * armZoneV;
-            y -= Math.max(-0.4, armRLift) * 16 * wR * amp;
-            x += armRLift * 7.5 * wR * amp;
+        // 3) 两侧肩臂/袖口联动（仅无独立姿态帧时驱动站立立绘；有姿态帧时跳过以免扭曲举起的手臂）
+        if (!poseActive) {
+          const armZoneV = Math.exp(-Math.pow((v - armCenter) / 0.14, 2));
+          if (armZoneV > 0.04) {
+            if (u < 0.38 && Math.abs(armLLift) > 0.04) {
+              const wL = Math.min(1, (0.38 - u) / 0.22) * armZoneV;
+              y -= Math.max(-0.4, armLLift) * 16 * wL * amp;
+              x -= armLLift * 7.5 * wL * amp;
+            } else if (u > 0.62 && Math.abs(armRLift) > 0.04) {
+              const wR = Math.min(1, (u - 0.62) / 0.22) * armZoneV;
+              y -= Math.max(-0.4, armRLift) * 16 * wR * amp;
+              x += armRLift * 7.5 * wR * amp;
+            }
           }
-        }
 
-        // 4) 下肢迈步与坐姿晃腿联动
-        if (v > legStart) {
-          const legW = Math.min(1, (v - legStart) / (1 - legStart));
-          const smoothLeg = legW * legW;
-          if (u < 0.5) {
-            x += legLSwing * 11 * smoothLeg * amp;
-            y -= Math.abs(legLSwing) * (isSitting ? 9 : 6) * smoothLeg * amp;
-          } else {
-            x += legRSwing * 11 * smoothLeg * amp;
-            y -= Math.abs(legRSwing) * (isSitting ? 9 : 6) * smoothLeg * amp;
-          }
-          if (isSitting) {
-            y -= sitLift * smoothLeg;
+          // 4) 下肢迈步与坐姿晃腿联动（有姿态帧时跳过，防止把坐姿/睡姿/迈步帧拉变形）
+          if (v > legStart) {
+            const legW = Math.min(1, (v - legStart) / (1 - legStart));
+            const smoothLeg = legW * legW;
+            if (u < 0.5) {
+              x += legLSwing * 11 * smoothLeg * amp;
+              y -= Math.abs(legLSwing) * (isSitting ? 9 : 6) * smoothLeg * amp;
+            } else {
+              x += legRSwing * 11 * smoothLeg * amp;
+              y -= Math.abs(legRSwing) * (isSitting ? 9 : 6) * smoothLeg * amp;
+            }
+            if (isSitting) {
+              y -= sitLift * smoothLeg;
+            }
           }
         }
 
@@ -219,19 +234,19 @@ export function deformPetMesh(mesh: PetMeshGeometry, layer: PetMeshLayerDef, d: 
         if (sideFactor > 0) {
           const hangWeight = Math.sin(Math.min(1, v * 1.25) * Math.PI);
           const breeze = Math.sin(t * 2.8 + v * 4.2 + (u > 0.5 ? 0.6 : 0)) * 3.8 * amp;
-          const sway = (hairSpring * 30 * springStrength + breeze) * sideFactor * sideFactor * hangWeight;
+          const sway = (hairSpring * 30 * springStrength + breeze) * (poseActive ? 0.65 : 1) * sideFactor * sideFactor * hangWeight;
           x += sway;
           y += Math.abs(sway) * 0.14;
         }
 
-        // 6) 动作摇摆 + 拎起弯曲 + 脚底锚定挤压拉伸
-        const bendAng = (bodyRot + dragTilt * 0.72) * Math.pow(invV, 1.12);
+        // 6) 动作摇摆 + 拎起弯曲 + 脚底锚定挤压拉伸（姿态帧已自带身体跳动/摆幅，骨骼偏移减幅叠加）
+        const bendAng = (bodyRot * (poseActive ? 0.25 : 1) + dragTilt * 0.72) * Math.pow(invV, 1.12);
         const cosB = Math.cos(bendAng);
         const sinB = Math.sin(bendAng);
         const rx = x * cosB - y * sinB;
         const ry = x * sinB + y * cosB;
         x = rx * actor.squashX;
-        y = ry * actor.squashY + bodyBobY * Math.pow(invV, 0.35);
+        y = ry * actor.squashY + bodyBobY * (poseActive ? 0.28 : 1) * Math.pow(invV, 0.35);
       } else if (layer.deform === 'bend_ribbon') {
         // 独立柔体飘带：顶部锚定，下段按 v^1.6 产生波浪甩动
         const wFactor = Math.pow(v, 1.6);

@@ -115,6 +115,10 @@ adb install -r release/polaris-phone-11.6.0.apk
 
 默认产物使用调试签名（仅调试包开启 WebView 调试端口）。如需正式分发或长期升级，请在 `android/app/build.gradle` 中配置你自己的签名密钥库（切勿将密钥库与签名密码提交到版本库）。
 
+### 桌宠形象与动作帧开发
+
+默认桌宠的形象审美规范、素材生产管线（绿幕生成→抠像→对齐打包）、动作包格式与待办见 [docs/pet-authoring-guide.md](docs/pet-authoring-guide.md)。
+
 ---
 
 ## 连接电脑（可选）

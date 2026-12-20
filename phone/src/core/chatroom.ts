@@ -352,7 +352,7 @@ export function createSeedPersonas(): RoomPersona[] {
     {
       id: 'persona_star',
       name: '星汐',
-      avatar: './pet/anime_star/avatar.png?v=4',
+      avatar: './pet/anime_star/avatar.png?v=5',
       emoji: '✨',
       petCharId: 'anime_star',
       persona:

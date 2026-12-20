@@ -115,7 +115,7 @@ describe('pet-proportion layout & v4 seed migration', () => {
     assert.equal(created.atlas.layers[0].rows, 15);
   });
 
-  it('handles all 5 v3→v4 migration states accurately', async () => {
+  it('handles v3→v5 and v4→v5 migration states accurately (prunes removed bundled frames, preserves user temp: frames)', async () => {
     const v3Star = {
       id: 'anime_star',
       name: '清夏',
@@ -150,7 +150,7 @@ describe('pet-proportion layout & v4 seed migration', () => {
     assert.equal(s1.atlas.width, 120);
     assert.equal(s1.atlas.height, 150);
     assert.ok(s1.atlas.layers[0].url.includes(`?v=${PET_SEED_ASSET_VERSION}`));
-    assert.equal(Object.keys(s1.atlas.layers[0].motionFrames ?? {}).length, 14);
+    assert.equal(s1.atlas.layers[0].motionFrames, undefined);
     assert.ok(s1.persona.includes('新中式'), '未自定义人设应同步升级为新中式设定');
     assert.equal(b1.characters.some((c) => c.id === 'anime_boy'), false, '用户删除过的内置角色升级后仍保持删除');
     assert.equal(b1.prefs.scale, 1.2);
@@ -177,7 +177,7 @@ describe('pet-proportion layout & v4 seed migration', () => {
     assert.deepEqual(s2.atlas.layers[0].motionFrames.wave_hi.frames, ['temp:my_wave.png']);
     assert.equal(s2.persona, '用户自定义人设');
 
-    // 状态 3：未换立绘但绑过 v3 正常比例姿态帧 → 比例从 normal→chibi 变化时丢弃旧不兼容帧并换用新种子内置帧
+    // 状态 3：v3 正常比例绑过旧姿态帧 → 升级到 chibi 后丢弃不兼容帧
     const kv3 = makePetKv();
     await kv3.set('prefs', { enabled: true, activeCharacterId: 'anime_star', scale: 1, seedAssetVersion: 3 });
     const v3WithFrames = structuredClone(v3Star);
@@ -186,24 +186,36 @@ describe('pet-proportion layout & v4 seed migration', () => {
     const b3 = await loadPetBundle(kv3);
     const s3 = b3.characters.find((c) => c.id === 'anime_star');
     assert.equal(s3.proportion, 'chibi');
-    assert.ok(s3.atlas.layers[0].motionFrames.wave_hi.frames[0].startsWith('./pet/anime_star/wave_hi_1.webp'));
+    assert.equal(s3.atlas.layers[0].motionFrames, undefined);
+
+    // 状态 5：v4(11.6.0) 升级到 v5 → 剔除已从主包移除的 ./pet/anime_star/*.webp，保留用户自导的 temp: 动作包帧
+    const kv4 = makePetKv();
+    await kv4.set('prefs', { enabled: true, activeCharacterId: 'anime_star', scale: 1, seedAssetVersion: 4 });
+    const v4Star = structuredClone(DEFAULT_SEED_CHARACTERS[0]);
+    v4Star.atlas.layers[0].url = './pet/anime_star/base.webp?v=4';
+    v4Star.atlas.layers[0].motionFrames = {
+      walk: { frames: ['./pet/anime_star/walk_1.webp?v=4', './pet/anime_star/walk_2.webp?v=4'], fps: 7 },
+      wave_hi: { frames: ['temp:user_pack_wave_1.webp', 'temp:user_pack_wave_2.webp'], fps: 8, pingPong: true },
+    };
+    await kv4.set('characters', [v4Star]);
+    const b4 = await loadPetBundle(kv4);
+    const s4 = b4.characters.find((c) => c.id === 'anime_star');
+    assert.equal(s4.atlas.layers[0].motionFrames?.walk, undefined, '已移除的内置动作帧路径必须被自动清理，避免 404');
+    assert.deepEqual(s4.atlas.layers[0].motionFrames?.wave_hi?.frames, ['temp:user_pack_wave_1.webp', 'temp:user_pack_wave_2.webp']);
+    assert.equal(s4.atlas.layers[0].motionFrames?.wave_hi?.pingPong, true);
   });
 
-  it('ships complete v4 static assets on disk for every seed URL and every builtin non-idle motion', () => {
-    const nonIdleMotions = BUILTIN_PET_MOTIONS.map((m) => m.id).filter((id) => id !== 'idle');
+  it('ships lean 4-piece v5 static assets on disk (base/blink/happy/avatar) without bundled motion frames', () => {
     for (const id of ['anime_star', 'anime_boy']) {
       const seed = DEFAULT_SEED_CHARACTERS.find((c) => c.id === id);
       assert.ok(seed, `missing seed ${id}`);
       const layer = seed.atlas.layers[0];
+      assert.equal(layer.motionFrames, undefined, `${id} 主包不应内置动作帧`);
       const urls = [
         seed.atlas.avatarUrl,
         layer.url,
         ...Object.values(layer.variants ?? {}),
-        ...Object.values(layer.motionFrames ?? {}).flatMap((mf) => mf.frames),
       ];
-      for (const motionId of nonIdleMotions) {
-        assert.ok(layer.motionFrames?.[motionId]?.frames?.length >= 1, `${id} 缺少动作帧：${motionId}`);
-      }
       for (const u of urls) {
         assert.ok(u.endsWith(`?v=${PET_SEED_ASSET_VERSION}`), `资源 URL 必须带 ?v=${PET_SEED_ASSET_VERSION}: ${u}`);
         const rel = u.split('?')[0].replace(/^\.\//, '');
@@ -211,6 +223,8 @@ describe('pet-proportion layout & v4 seed migration', () => {
         assert.ok(fs.existsSync(full), `缺失静态资源文件：${full}`);
         assert.ok(fs.statSync(full).size > 1024, `静态资源异常过小：${full}`);
       }
+      const onDisk = fs.readdirSync(path.join(PUBLIC_DIR, 'pet', id)).sort();
+      assert.deepEqual(onDisk, ['avatar.png', 'base.webp', 'blink.webp', 'happy.webp']);
     }
 
     const p = buildAnimeSpriteGenPrompt('new-Chinese jacket', 'female', 'chibi');

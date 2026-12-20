@@ -157,10 +157,14 @@ export interface PetDrives {
 
 /** 单个动作绑定的 2D 多姿态透明帧序列（Shimeji 风格 + WebGL2 网格混合） */
 export interface PetMotionSpriteFrames {
-  /** 该动作对应的透明帧序列（1 帧静态姿态或 2~6 帧循环动画，如走路/挥手/坐姿/拎起挣扎） */
+  /** 该动作对应的透明帧序列（1 帧静态姿态或 2~16 帧循环动画，如走路/挥手/坐姿/拎起挣扎） */
   frames: string[];
   /** 帧切换速率（默认 5 fps） */
   fps?: number;
+  /** 是否往返循环（0→1→…→n-1→n-2→…→1，适合挥手/摸头/坐底栏/拎起/思考/睡觉等往复动作） */
+  pingPong?: boolean;
+  /** 跨帧柔和融合窗口（毫秒，默认 120ms，上限为单帧时长的 48%） */
+  blendMs?: number;
   /** 姿态锚点垂直偏移（像素，如坐底栏时微调下沉） */
   offsetY?: number;
 }

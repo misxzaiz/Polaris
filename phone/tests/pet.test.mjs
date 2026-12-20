@@ -45,8 +45,8 @@ function makePetKv() {
   };
 }
 
-describe('desktop pet engine v5.4 (Chinese Q-version non-infantile seeds + full motionFrames + headRatio layout + delete/restore)', () => {
-  it('provides 3.5-head Chinese Q-version seeds (清夏/凌川) with full 14-motion frames + dual white rigs and migrates legacy seeds cleanly', async () => {
+describe('desktop pet engine v5.5 (slim 4-piece Chinese chibi seeds + .zip motion packs + smoothness upgrade)', () => {
+  it('provides 3.5-head Chinese Q-version seeds (清夏/凌川) with lean 4-piece assets + dual white rigs and migrates legacy seeds cleanly', async () => {
     assert.equal(BUILTIN_PET_RIGS.length, 2);
     assert.equal(BUILTIN_PET_RIGS[0].id, 'normal_anime');
     assert.equal(BUILTIN_PET_RIGS[1].id, 'white_model');
@@ -60,12 +60,12 @@ describe('desktop pet engine v5.4 (Chinese Q-version non-infantile seeds + full 
     assert.equal(DEFAULT_SEED_CHARACTERS[0].rigId, 'white_model');
     assert.equal(DEFAULT_SEED_CHARACTERS[0].atlas.width, 120);
     assert.equal(DEFAULT_SEED_CHARACTERS[0].atlas.height, 150);
-    assert.equal(Object.keys(DEFAULT_SEED_CHARACTERS[0].atlas.layers[0].motionFrames ?? {}).length, 14);
+    assert.equal(DEFAULT_SEED_CHARACTERS[0].atlas.layers[0].motionFrames, undefined, '主包默认仅带 4 件套，动作帧走外部 .zip 扩展包');
     assert.equal(DEFAULT_SEED_CHARACTERS[1].id, 'anime_boy');
     assert.equal(DEFAULT_SEED_CHARACTERS[1].name, '凌川');
     assert.equal(DEFAULT_SEED_CHARACTERS[1].proportion, 'chibi');
     assert.equal(DEFAULT_SEED_CHARACTERS[1].headRatio, 3.5);
-    assert.equal(Object.keys(DEFAULT_SEED_CHARACTERS[1].atlas.layers[0].motionFrames ?? {}).length, 14);
+    assert.equal(DEFAULT_SEED_CHARACTERS[1].atlas.layers[0].motionFrames, undefined);
 
     const kv = makePetKv();
     await kv.set('prefs', { enabled: true, activeCharacterId: 'vrm_girl', scale: 1 });

@@ -51,29 +51,7 @@ export interface PetKv {
   keys(): Promise<string[]>;
 }
 
-export const PET_SEED_ASSET_VERSION = 4;
-
-/** 构造内置种子角色的全套 14 个非待机动作 2D 姿态帧表（与 phone/public/pet/<id>/*.webp 一一对应） */
-function buildSeedMotionFrames(baseDir: string, v: number): Partial<Record<string, PetMotionSpriteFrames>> {
-  const f = (motion: string, count: number) =>
-    Array.from({ length: count }, (_, i) => `${baseDir}/${motion}_${i + 1}.webp?v=${v}`);
-  return {
-    walk: { frames: f('walk', 3), fps: 7 },
-    wave_hi: { frames: f('wave_hi', 2), fps: 3 },
-    poke_happy: { frames: f('poke_happy', 1), fps: 2 },
-    pat_head: { frames: f('pat_head', 1), fps: 2 },
-    think_chin: { frames: f('think_chin', 1), fps: 2 },
-    work_busy: { frames: f('work_busy', 2), fps: 3 },
-    celebrate: { frames: f('celebrate', 2), fps: 3 },
-    dizzy_error: { frames: f('dizzy_error', 1), fps: 2 },
-    sleep_zzz: { frames: f('sleep_zzz', 1), fps: 1 },
-    deliver_notice: { frames: f('deliver_notice', 1), fps: 2 },
-    dance_bounce: { frames: f('dance_bounce', 4), fps: 5 },
-    sit_edge: { frames: f('sit_edge', 2), fps: 2 },
-    drag_dangle: { frames: f('drag_dangle', 2), fps: 4 },
-    land_bounce: { frames: f('land_bounce', 1), fps: 2 },
-  };
-}
+export const PET_SEED_ASSET_VERSION = 5;
 
 export const DEFAULT_SEED_CHARACTERS: PetCharacterDoc[] = [
   {
@@ -109,7 +87,6 @@ export const DEFAULT_SEED_CHARACTERS: PetCharacterDoc[] = [
             shy: `./pet/anime_star/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
             wink: `./pet/anime_star/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
           },
-          motionFrames: buildSeedMotionFrames('./pet/anime_star', PET_SEED_ASSET_VERSION),
           deform: 'torso_breathe',
           cols: 12,
           rows: 15,
@@ -122,7 +99,7 @@ export const DEFAULT_SEED_CHARACTERS: PetCharacterDoc[] = [
     outfits: [{ id: 'pure', name: '原装立绘', equipped: {} }],
     activeOutfitId: 'pure',
     phrases: {
-      tap: ['清夏在线，今天想先拿下哪件事？', '节奏不错，偶尔也记得抬头歇一会。', '长按我可以快速切动作、换角色，或打开工坊自己定制。'],
+      tap: ['清夏在线，今天想先拿下哪件事？', '节奏不错，偶尔也记得抬头歇一会。', '长按我可以快速切动作、换角色，或打开工坊导入动作扩展包。'],
     },
     drives: { mood: 92, energy: 95, affection: 75, curiosity: 88 },
     memoryScope: 'pet.anime_star',
@@ -162,7 +139,6 @@ export const DEFAULT_SEED_CHARACTERS: PetCharacterDoc[] = [
             shy: `./pet/anime_boy/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
             wink: `./pet/anime_boy/happy.webp?v=${PET_SEED_ASSET_VERSION}`,
           },
-          motionFrames: buildSeedMotionFrames('./pet/anime_boy', PET_SEED_ASSET_VERSION),
           deform: 'torso_breathe',
           cols: 12,
           rows: 15,
@@ -250,9 +226,10 @@ export const PET_AI_AUTHORING_SPEC = `# Polaris Phone 桌宠 AI 创作规范（2
 - 自动调用手机已配画图模型生成纯绿幕立绘，本地离线 BFS 抠透明 + 去绿边 + 512×640 归一化 + 128px 跨应用头像裁切；
 - 自动以主图生成闭眼与开心笑眼表情（仅羽化融合面部区域，身体发梢零抖动），交由 **WebGL2 12×15/16 网格** 实时驱动呼吸、2.5D 视线视差、发尾弹簧飘动、挥手/迈步/坐底栏动作（chibi 默认 3.5 头身非幼态 Q 版）！
 
-## 2. 给任意 2D 角色绑定 Shimeji 多姿态动作帧（真挥手/真走路/真坐底栏）
-\`pet_character({ action: "set_motion_frames", id?: "角色id", motionId: "wave_hi" | "walk" | "sit_edge" | "drag_dangle" | "sleep_zzz", frames: ["temp:..."], fps?: 5, offsetY?: 0 })\`
-- 绑定后播放该动作时会自动按帧率播放透明姿态序列，并用 GPU 双纹理做 120ms 柔和跨帧融合，同时叠加呼吸/弹簧微动；传空数组 \`frames: []\` 可恢复默认站立图。
+## 2. 给任意 2D 角色绑定 Shimeji 多姿态动作帧或导入标准 .zip 动作包
+\`pet_character({ action: "set_motion_frames", id?: "角色id", motionId: "wave_hi" | "walk" | "sit_edge" | "drag_dangle" | "sleep_zzz", frames: ["temp:..."], fps?: 8, pingPong?: true, offsetY?: 0 })\`
+- 绑定后播放该动作时会自动按帧率播放透明姿态序列，带 smoothstep 跨帧融合、base↔动作帧 120ms 淡入淡出与可选 pingPong 往返循环；传空数组 \`frames: []\` 可恢复默认站立图。
+- 也可在桌宠工坊「动作 · 姿态帧」直接导入标准 \`.zip\` 动作包（规范 \`polaris.pet.motion_pack.v1\`，见 \`phone/docs/pet-authoring-guide.md\`）。
 
 ## 3. 已有立绘（相册/画廊/temp:）转 2D 可动桌宠
 \`pet_character({ action: "create", name: "角色名", spriteUrl: "temp:... 或 https://...", proportion: "normal" | "chibi" })\`
@@ -271,7 +248,7 @@ export function setCharacterMotionFrames(
   motionId: string,
   spec: PetMotionSpriteFrames | null,
 ): PetCharacterDoc {
-  const cleanFrames = (spec?.frames ?? []).map((u) => u.trim()).filter(Boolean).slice(0, 8);
+  const cleanFrames = (spec?.frames ?? []).map((u) => u.trim()).filter(Boolean).slice(0, 16);
   const layout = resolvePetLayout(char);
   const baseAtlas = char.atlas ?? (char.spriteBase?.idleUrl
     ? {
@@ -290,6 +267,8 @@ export function setCharacterMotionFrames(
       nextMap[motionId] = {
         frames: cleanFrames,
         ...(spec?.fps ? { fps: Math.max(1, Math.min(24, Number(spec.fps))) } : {}),
+        ...(spec?.pingPong === true ? { pingPong: true } : {}),
+        ...(typeof spec?.blendMs === 'number' && Number.isFinite(spec.blendMs) ? { blendMs: Math.max(0, Math.min(400, Number(spec.blendMs))) } : {}),
         ...(typeof spec?.offsetY === 'number' && Number.isFinite(spec.offsetY) ? { offsetY: spec.offsetY } : {}),
       };
     } else {
@@ -480,22 +459,34 @@ export async function loadPetBundle(kv: PetKv): Promise<PetStoreBundle> {
         mergedSeeds.push(structuredClone(seed));
         continue;
       }
-      // 保留用户对该角色绑定的自定义贴图与改名；资产版本升级且未自定义立绘时同步新立绘/比例/内置全动作帧；
-      // 比例变化（如 v3 6.5头身 → v4 3.5头身 Q版）时清空旧的不兼容 motionFrames 并采用新种子内置帧
+      // 保留用户对该角色绑定的自定义贴图与改名；资产版本升级且未自定义立绘时同步新立绘/比例；
+      // 比例变化（如 v3 6.5头身 → v5 3.5头身 Q版）时清空旧的不兼容 motionFrames；
+      // v4→v5 瘦身主包时，自动剔除指向已移除内置 ./pet/<id>/ 动作帧的失效路径，保留用户自导的 temp:/data:/https: 帧
       const hitLayer0 = hit.atlas?.layers?.[0];
       const seedLayer0 = seed.atlas?.layers?.[0];
       const stripQ = (u?: string) => (u || '').split('?')[0];
       const userCustomizedUrl = Boolean(hitLayer0?.url && seedLayer0?.url && stripQ(hitLayer0.url) !== stripQ(seedLayer0.url));
       const proportionChanged = (hit.proportion ?? 'normal') !== seed.proportion;
+      const bundledPrefix = `./pet/${seed.id}/`;
       let nextAtlas = hit.atlas ? structuredClone(hit.atlas) : seed.atlas ? structuredClone(seed.atlas) : undefined;
       if (needSeedAssetUpgrade && seed.atlas && nextAtlas && !userCustomizedUrl) {
         nextAtlas = {
           ...structuredClone(seed.atlas),
           layers: seed.atlas.layers.map((sl, i) => {
             const seedMf = sl.motionFrames ? structuredClone(sl.motionFrames) : undefined;
-            const hitMf = !proportionChanged && hit.atlas?.layers?.[i]?.motionFrames
-              ? structuredClone(hit.atlas.layers[i].motionFrames)
-              : undefined;
+            let hitMf: Partial<Record<string, PetMotionSpriteFrames>> | undefined;
+            const rawHitMf = !proportionChanged ? hit.atlas?.layers?.[i]?.motionFrames : undefined;
+            if (rawHitMf) {
+              const kept: Partial<Record<string, PetMotionSpriteFrames>> = {};
+              for (const [mid, spec] of Object.entries(rawHitMf)) {
+                if (!spec?.frames?.length) continue;
+                const liveFrames = spec.frames.filter((u) => !u.startsWith(bundledPrefix));
+                if (liveFrames.length > 0) {
+                  kept[mid] = { ...structuredClone(spec), frames: liveFrames };
+                }
+              }
+              if (Object.keys(kept).length > 0) hitMf = kept;
+            }
             const mergedMf = seedMf || hitMf ? { ...(seedMf ?? {}), ...(hitMf ?? {}) } : undefined;
             return {
               ...structuredClone(sl),

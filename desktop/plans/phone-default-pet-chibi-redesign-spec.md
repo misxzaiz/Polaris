@@ -1,7 +1,6 @@
 # Phone 默认桌宠 Q 版重塑 spec（非幼态 · 中式双主角）
 
-> 状态：**已实施**（2026-12-20，未提交）。范围：`phone/` 应用内默认桌宠男女双主角（女 `anime_star`「清夏」= 云扣新中式少女 `cf1`、男 `anime_boy`「凌川」= 霓虹赛博唐装 `cm5`），均配齐全部 14 个非待机动作共 24 张姿态帧 + 眨眼/笑眼 + 128px 头像；不动 desktop / lite 桌宠，不改渲染架构。
-> 验证：`phone/` 下 `npm run typecheck`、`npm test`（298/298）、`npm run build` 全通过。
+> 状态：**已实施并演进为「主包 4 件套 + 外置 `.zip` 动作包」架构**（2026-12-20）。v11.6.0 已发布双中式 Q 版角色（`anime_star`「清夏」、`anime_boy`「凌川」）；随后按用户要求瘦身主包为 `base/blink/happy/avatar` 4 件套（`PET_SEED_ASSET_VERSION=5`），升级引擎流畅度（`pingPong` / smoothstep / 120ms 淡入淡出 / 姿态帧抑制冲突变形 / 按需纹理加载），实现零依赖 `.zip` 动作包一键导入（`src/core/pet-pack.ts`），并将 53 帧/角色高流畅动作包发布至 GitHub Release `pet-packs-v1`。开发与制作指南见 `phone/docs/pet-authoring-guide.md`。
 
 ---
 

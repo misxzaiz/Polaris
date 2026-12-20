@@ -69,6 +69,11 @@ export class PetWebGLRenderer {
   private textures = new Map<string, TexEntry>();
   private meshes = new Map<string, PetMeshGeometry>();
   private exprMix = new Map<string, number>();
+  /** 姿态帧入场/退场 120ms 淡入淡出状态（避免 base ↔ motionFrames 瞬间硬切） */
+  private poseFade = new Map<
+    string,
+    { active: boolean; lastPoseUrl: string | null; enterStartSec: number; exitStartSec: number; exitFromUrl: string | null }
+  >();
   private resolveTempUrl?: TempUrlResolver;
   private lost = false;
 
@@ -242,72 +247,111 @@ export class PetWebGLRenderer {
 
     let drewAny = false;
     for (const layer of layers) {
-      // 预热表情变体与多姿态动作帧纹理，保证首次切换瞬间零闪烁
+      // 仅预热立绘与表情变体；动作姿态帧改为按当前激活的动作按需预热，避免导入 50+ 帧动作包时首帧打满手机显存
       if (layer.variants) {
         for (const vUrl of Object.values(layer.variants)) {
           if (vUrl) this.getTexture(vUrl);
         }
       }
-      if (layer.motionFrames) {
-        for (const mf of Object.values(layer.motionFrames)) {
-          for (const fUrl of mf?.frames ?? []) {
-            if (fUrl) this.getTexture(fUrl);
-          }
+      const activeMotionSpec = layer.motionFrames?.[actor.motionId];
+      if (activeMotionSpec?.frames?.length) {
+        for (const fUrl of activeMotionSpec.frames) {
+          if (fUrl) this.getTexture(fUrl);
         }
       }
 
       const fallbackBaseTex = this.getTexture(layer.url);
       const poseFrame = resolveMotionSpriteFrame(layer, actor.motionId, actor.motionTimeMs);
 
+      const fadeKey = `${actor.characterId}:${layer.id}`;
+      let fadeState = this.poseFade.get(fadeKey);
+      if (!fadeState) {
+        fadeState = { active: false, lastPoseUrl: null, enterStartSec: -1, exitStartSec: -1, exitFromUrl: null };
+        this.poseFade.set(fadeKey, fadeState);
+      }
+
       let tex0: WebGLTexture | null = fallbackBaseTex;
       let tex1: WebGLTexture | null = null;
       let finalMix = 0;
       let poseOffsetY = 0;
+      let usingPoseFrame = false;
+      const FADE_SEC = 0.12;
 
       if (poseFrame) {
         poseOffsetY = poseFrame.offsetY;
         const curPoseTex = this.getTexture(poseFrame.url);
         const prevPoseTex = this.getTexture(poseFrame.prevUrl);
         if (curPoseTex) {
-          tex0 = prevPoseTex ?? curPoseTex;
-          tex1 = curPoseTex;
-          finalMix = prevPoseTex && prevPoseTex !== curPoseTex ? poseFrame.mix : 1;
-        }
-      }
-
-      if (!poseFrame || !tex1) {
-        // 未绑定独立动作帧时：走站立图 + 眨眼/笑眼双纹理连续混合
-        if (!fallbackBaseTex) continue;
-        tex0 = fallbackBaseTex;
-        let targetOverlayUrl: string | null = null;
-        let targetMix = 0;
-        if (layer.variants) {
-          if (face === 'happy' || face === 'shy' || face === 'wink') {
-            targetOverlayUrl = layer.variants.happy || layer.variants.blink || null;
-            targetMix = 1;
-          } else if (face === 'sleepy') {
-            targetOverlayUrl = layer.variants.blink || null;
-            targetMix = 1;
-          } else if (layer.variants[face]) {
-            targetOverlayUrl = layer.variants[face]!;
-            targetMix = 1;
-          } else if (actor.blinkValue > 0.04 && layer.variants.blink) {
-            targetOverlayUrl = layer.variants.blink;
-            const bv = Math.max(0, Math.min(1, (actor.blinkValue - 0.1) / 0.72));
-            targetMix = bv * bv * (3 - 2 * bv);
+          usingPoseFrame = true;
+          if (!fadeState.active) {
+            fadeState.active = true;
+            fadeState.enterStartSec = actor.timeSec;
+          }
+          fadeState.lastPoseUrl = poseFrame.url;
+          const enterElapsed = actor.timeSec - fadeState.enterStartSec;
+          if (fallbackBaseTex && enterElapsed >= 0 && enterElapsed < FADE_SEC) {
+            // 从立绘淡入首帧姿态（smoothstep 120ms）
+            const s = enterElapsed / FADE_SEC;
+            tex0 = fallbackBaseTex;
+            tex1 = curPoseTex;
+            finalMix = s * s * (3 - 2 * s);
+          } else {
+            tex0 = prevPoseTex ?? curPoseTex;
+            tex1 = curPoseTex;
+            finalMix = prevPoseTex && prevPoseTex !== curPoseTex ? poseFrame.mix : 1;
           }
         }
+      } else if (fadeState.active) {
+        fadeState.active = false;
+        fadeState.exitStartSec = actor.timeSec;
+        fadeState.exitFromUrl = fadeState.lastPoseUrl;
+        fadeState.lastPoseUrl = null;
+      }
 
-        const mixKey = `${actor.characterId}:${layer.id}`;
-        const prevMix = this.exprMix.get(mixKey) ?? 0;
-        const curMix =
-          actor.blinkValue > 0.04 && face === 'normal'
-            ? targetMix
-            : prevMix + (targetMix - prevMix) * 0.22;
-        this.exprMix.set(mixKey, curMix);
+      if (!usingPoseFrame) {
+        // 未绑定独立动作帧（或刚退出动作帧回落站立图）
+        if (!fallbackBaseTex) continue;
+        const exitElapsed = actor.timeSec - fadeState.exitStartSec;
+        const exitTex =
+          fadeState.exitFromUrl && exitElapsed >= 0 && exitElapsed < FADE_SEC ? this.getTexture(fadeState.exitFromUrl) : null;
+        if (exitTex) {
+          const s = exitElapsed / FADE_SEC;
+          tex0 = exitTex;
+          tex1 = fallbackBaseTex;
+          finalMix = s * s * (3 - 2 * s);
+        } else {
+          fadeState.exitFromUrl = null;
+          tex0 = fallbackBaseTex;
+          let targetOverlayUrl: string | null = null;
+          let targetMix = 0;
+          if (layer.variants) {
+            if (face === 'happy' || face === 'shy' || face === 'wink') {
+              targetOverlayUrl = layer.variants.happy || layer.variants.blink || null;
+              targetMix = 1;
+            } else if (face === 'sleepy') {
+              targetOverlayUrl = layer.variants.blink || null;
+              targetMix = 1;
+            } else if (layer.variants[face]) {
+              targetOverlayUrl = layer.variants[face]!;
+              targetMix = 1;
+            } else if (actor.blinkValue > 0.04 && layer.variants.blink) {
+              targetOverlayUrl = layer.variants.blink;
+              const bv = Math.max(0, Math.min(1, (actor.blinkValue - 0.1) / 0.72));
+              targetMix = bv * bv * (3 - 2 * bv);
+            }
+          }
 
-        tex1 = targetOverlayUrl ? this.getTexture(targetOverlayUrl) : null;
-        finalMix = tex1 ? Math.max(0, Math.min(1, curMix)) : 0;
+          const mixKey = `${actor.characterId}:${layer.id}`;
+          const prevMix = this.exprMix.get(mixKey) ?? 0;
+          const curMix =
+            actor.blinkValue > 0.04 && face === 'normal'
+              ? targetMix
+              : prevMix + (targetMix - prevMix) * 0.22;
+          this.exprMix.set(mixKey, curMix);
+
+          tex1 = targetOverlayUrl ? this.getTexture(targetOverlayUrl) : null;
+          finalMix = tex1 ? Math.max(0, Math.min(1, curMix)) : 0;
+        }
       }
 
       if (!tex0) continue;
@@ -326,6 +370,7 @@ export class PetWebGLRenderer {
         transforms,
         reduceMotion: opts.reduceMotion,
         layout: opts.layout,
+        hasPoseFrame: usingPoseFrame,
       });
 
       gl.uniform2f(this.uOrigin, opts.originX, opts.originY + poseOffsetY * actor.scale);

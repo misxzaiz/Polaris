@@ -23,6 +23,13 @@ import {
 } from '../../core/pet-engine.ts';
 import { PetWebGLRenderer } from '../../core/pet-renderer-webgl.ts';
 import { autoCutoutSpriteDataUrl } from '../../core/pet-cutout.ts';
+import {
+  PET_MOTION_PACK_RELEASE_URL,
+  applyPetMotionPackToCharacter,
+  bytesToBase64,
+  clearAllCharacterMotionFrames,
+  parsePetMotionPackZip,
+} from '../../core/pet-pack.ts';
 import { DEFAULT_CHIBI_HEAD_RATIO, DEFAULT_NORMAL_HEAD_RATIO, resolvePetLayout } from '../../core/pet-proportion.ts';
 import {
   PET_AI_AUTHORING_SPEC,
@@ -167,6 +174,7 @@ export function PetStudioPanel(): React.JSX.Element {
   const [poseFps, setPoseFps] = useState<number>(5);
   const [posePrompt, setPosePrompt] = useState<string>('');
   const [poseBusy, setPoseBusy] = useState<boolean>(false);
+  const [packBusy, setPackBusy] = useState<boolean>(false);
 
   // 新建自定义动作表单（免经 AI）
   const [newMotionOpen, setNewMotionOpen] = useState(false);
@@ -206,6 +214,7 @@ export function PetStudioPanel(): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewActorRef = useRef<PetActorRuntime | null>(null);
   const poseInRef = useRef<HTMLInputElement | null>(null);
+  const packInRef = useRef<HTMLInputElement | null>(null);
   const refImgInRef = useRef<HTMLInputElement | null>(null);
   const manualBaseInRef = useRef<HTMLInputElement | null>(null);
   const manualBlinkInRef = useRef<HTMLInputElement | null>(null);
@@ -404,7 +413,7 @@ export function PetStudioPanel(): React.JSX.Element {
         uploadedPaths.push(saved.path);
       }
       const existing = curMotionFrames?.frames ?? [];
-      const mergedFrames = [...existing, ...uploadedPaths].slice(0, 8);
+      const mergedFrames = [...existing, ...uploadedPaths].slice(0, 16);
       const nextFps = curMotionFrames?.fps ?? poseFps;
       await updateCharacterById(targetCharId, (c) =>
         setCharacterMotionFrames(c, targetMotionId, {
@@ -442,7 +451,7 @@ export function PetStudioPanel(): React.JSX.Element {
         poseDesc: desc,
       });
       const existing = curMotionFrames?.frames ?? [];
-      const mergedFrames = [...existing, path].slice(0, 8);
+      const mergedFrames = [...existing, path].slice(0, 16);
       await updateCharacterById(targetCharId, (c) =>
         setCharacterMotionFrames(c, targetMotionId, {
           frames: mergedFrames,
@@ -468,6 +477,61 @@ export function PetStudioPanel(): React.JSX.Element {
       setCharacterMotionFrames(c, previewMotion, rest.length ? { ...curMotionFrames, frames: rest } : null),
     );
     playMotionEverywhere(previewMotion, true);
+  };
+
+  // 一键导入标准 .zip 动作扩展包（polaris.pet.motion_pack.v1，零依赖本地解压落 temp:）
+  const onImportMotionPackZip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!activeChar.atlas?.layers.length) {
+      app.toast('当前是素体白模，请切换到 2D 立绘角色后再导入动作包', 'info');
+      return;
+    }
+    const targetCharId = activeChar.id;
+    setPackBusy(true);
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const parsed = await parsePetMotionPackZip(buf);
+      const savedPathByFile = new Map<string, string>();
+      const stamp = Date.now().toString(36);
+      let idx = 0;
+      for (const [relPath, entry] of parsed.files.entries()) {
+        const safeName = relPath.replace(/[^A-Za-z0-9._-]+/g, '_');
+        const saved = await app.writeTempFileItem({
+          name: `${targetCharId}_pack_${stamp}_${idx++}_${safeName}`,
+          mime: entry.mime,
+          data: bytesToBase64(entry.data),
+          source: 'upload',
+        });
+        savedPathByFile.set(relPath, saved.path);
+      }
+      await updateCharacterById(targetCharId, (c) =>
+        applyPetMotionPackToCharacter(c, parsed.manifest, savedPathByFile),
+      );
+      const firstMotion = Object.keys(parsed.manifest.motions)[0] || previewMotion;
+      const firstUrls = (parsed.manifest.motions[firstMotion]?.frames ?? [])
+        .map((rel) => savedPathByFile.get(rel))
+        .filter((u): u is string => Boolean(u));
+      if (firstUrls.length) await glRendererRef.current?.preloadUrls(firstUrls);
+      setLoopPreview(true);
+      playMotionEverywhere(firstMotion, true);
+      app.toast(
+        `已导入动作包「${parsed.manifest.name}」：${parsed.motionCount} 个动作 / ${parsed.uniqueFrameCount} 张姿态帧`,
+        'info',
+      );
+    } catch (err) {
+      app.toast(`导入动作包失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setPackBusy(false);
+    }
+  };
+
+  const onClearAllMotionPacks = async () => {
+    if (!activeChar.atlas?.layers.length) return;
+    await updateCharacterById(activeChar.id, (c) => clearAllCharacterMotionFrames(c));
+    playMotionEverywhere('idle', true);
+    app.toast('已清空本角色全部动作扩展帧（恢复轻量眨眼/笑眼模式）', 'info');
   };
 
   // 手动新建自定义动作（免经 AI）
@@ -970,10 +1034,55 @@ export function PetStudioPanel(): React.JSX.Element {
           </div>
 
           {activeChar.atlas ? (
-            <div className="pp-card pp-stack" data-testid="pet-motion-frames-card">
+            <>
+              <div className="pp-card pp-stack" data-testid="pet-motion-pack-card">
+                {(() => {
+                  const mfMap = activeChar.atlas?.layers[0]?.motionFrames ?? {};
+                  const boundMotions = Object.values(mfMap).filter((m) => (m?.frames?.length ?? 0) > 0).length;
+                  const boundFrames = Object.values(mfMap).reduce((sum, m) => sum + (m?.frames?.length ?? 0), 0);
+                  return (
+                    <>
+                      <div className="pp-row">
+                        <strong className="pp-small pp-grow">
+                          动作扩展包（.zip）
+                          {boundFrames > 0 ? ` · 已装 ${boundMotions} 动作 / ${boundFrames} 帧` : ' · 轻量默认（仅眨眼/笑眼）'}
+                        </strong>
+                        {boundFrames > 0 && (
+                          <button
+                            type="button"
+                            className="pp-mini-btn danger"
+                            disabled={packBusy}
+                            onClick={() => void onClearAllMotionPacks()}
+                          >
+                            清空动作包
+                          </button>
+                        )}
+                      </div>
+                      <div className="pp-muted pp-small">
+                        默认安装包只含立绘与眨眼/笑眼以保持轻量；可按需下载官方全动作包（GitHub Releases <a href={PET_MOTION_PACK_RELEASE_URL} target="_blank" rel="noreferrer">pet-packs-v1</a>）或自制标准 .zip 动作包一键导入。
+                      </div>
+                      <div className="pp-row pp-wrap-row">
+                        <Button small variant="primary" disabled={packBusy || poseBusy} onClick={() => packInRef.current?.click()}>
+                          {packBusy ? '正在导入动作包…' : '导入动作包 (.zip)'}
+                        </Button>
+                        <input
+                          ref={packInRef}
+                          type="file"
+                          accept=".zip,application/zip,application/x-zip-compressed"
+                          data-testid="pet-motion-pack-input"
+                          style={{ display: 'none' }}
+                          onChange={(e) => void onImportMotionPackZip(e)}
+                        />
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+
+              <div className="pp-card pp-stack" data-testid="pet-motion-frames-card">
               <div className="pp-row">
                 <strong className="pp-small pp-grow">
-                  姿态帧图片：{activeMotionClip?.name || previewMotion}
+                  单动作姿态帧：{activeMotionClip?.name || previewMotion}
                   {curMotionFrames?.frames.length ? `（已绑定 ${curMotionFrames.frames.length} 帧）` : '（未绑定 · 当前走网格动画）'}
                 </strong>
                 {curMotionFrames?.frames.length ? (
@@ -985,12 +1094,12 @@ export function PetStudioPanel(): React.JSX.Element {
                       app.toast('已清除本动作全部姿态帧', 'info');
                     }}
                   >
-                    全部清除
+                    清除本动作
                   </button>
                 ) : null}
               </div>
               <div className="pp-muted pp-small">
-                上传 1~8 张本动作的透明或绿幕/纯色底姿态图，自动本地抠图并以 120ms 双纹理柔和过渡播放；也可以直接点「直出 1 帧」调用画图模型（不经对话 AI）。
+                上传 1~16 张本动作的透明或绿幕/纯色底姿态图，自动本地抠图并以 smoothstep 柔和过渡播放；也可以直接点「直出 1 帧」调用画图模型（不经对话 AI）。
               </div>
 
               {curMotionFrames?.frames.length ? (
@@ -1053,6 +1162,20 @@ export function PetStudioPanel(): React.JSX.Element {
                 <span>{curMotionFrames?.offsetY ?? 0}px</span>
               </div>
 
+              {curMotionFrames && curMotionFrames.frames.length >= 3 && (
+                <div className="pp-row">
+                  <span className="pp-grow pp-small">往返循环（ping-pong，首尾顺滑折返）</span>
+                  <Toggle
+                    on={Boolean(curMotionFrames.pingPong)}
+                    onChange={(v) => {
+                      void updateCharacterById(activeChar.id, (c) =>
+                        setCharacterMotionFrames(c, previewMotion, { ...curMotionFrames, pingPong: v }),
+                      ).then(() => playMotionEverywhere(previewMotion, true));
+                    }}
+                  />
+                </div>
+              )}
+
               <div className="pp-row pp-wrap-row">
                 <Button small variant="primary" disabled={poseBusy} onClick={() => poseInRef.current?.click()}>
                   {poseBusy ? '处理中…' : '上传动作图片（可多选）'}
@@ -1081,6 +1204,7 @@ export function PetStudioPanel(): React.JSX.Element {
                 onChange={(e) => setPosePrompt(e.target.value)}
               />
             </div>
+            </>
           ) : (
             <div className="pp-card pp-small pp-muted">
               当前角色为 2D 骨骼素体白模，动作由 16 根骨架实时驱动。切到任意立绘角色可上传或直出自定义动作姿态帧。

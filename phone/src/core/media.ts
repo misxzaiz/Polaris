@@ -325,7 +325,7 @@ async function deflateRaw(plain: Uint8Array): Promise<Uint8Array | null> {
   }
 }
 
-async function extractZipFileMap(bytes: Uint8Array, filter?: (name: string) => boolean): Promise<Map<string, Uint8Array>> {
+export async function extractZipFileMap(bytes: Uint8Array, filter?: (name: string) => boolean): Promise<Map<string, Uint8Array>> {
   const entries = parseZipCentralDir(bytes);
   const map = new Map<string, Uint8Array>();
   for (const e of entries) {
