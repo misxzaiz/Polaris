@@ -104,6 +104,7 @@ import {
   type TranslateDeps,
   type TranslateHistoryItem,
 } from '../core/translate.ts';
+import { runPolish, type PolishDirection } from '../core/promptPolish.ts';
 import { htmlToText } from '../core/htmltext.ts';
 import { SUGGESTIONS_NS, buildSuggestionsTool, loadSuggestionPool, saveSuggestionPool } from '../core/suggestions.ts';
 import {
@@ -7793,6 +7794,21 @@ export class AppController {
       },
     );
     return { text: r.text, model: resolved.model.id };
+  }
+
+  /**
+   * 提示词润色：借用宿主已配置模型把草稿重写得更清晰/具体。
+   * 走与翻译同构的一次性调用（thinking 关闭、60s 超时、notifySwitch:false），
+   * 跟随当前会话/全局模型，不额外配置专用模型。结果清洗见 runPolish。
+   */
+  async polishText(req: { text: string; direction?: PolishDirection }): Promise<string> {
+    return await runPolish(
+      {
+        aiComplete: async (prompt, system, maxTokens) =>
+          (await this.pluginAiComplete({ prompt, system, maxTokens, modelRef: null })).text,
+      },
+      { text: req.text, direction: req.direction },
+    );
   }
 
   /** 插件借用宿主独立视觉模型识图（支持 dataUrl / temp:... / gallery:<id> / https://...） */

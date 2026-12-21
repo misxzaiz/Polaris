@@ -884,7 +884,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
       </div>
 
       {!adapter && settingsOpen && (
-        <SessionSettingsSheet onClose={() => app.closeSessionSettings()} />
+        <SessionSettingsSheet onClose={() => app.closeSessionSettings()} draftText={text} />
       )}
 
       {phrasesOpen && (

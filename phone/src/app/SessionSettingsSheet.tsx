@@ -16,10 +16,11 @@ import {
 import { formatTokenCount } from '../core/model-catalog.ts';
 import { STUDY_STYLE_META, type StudyStyle } from '../core/study.ts';
 import { AUTO_FLOW_PRESETS, type AutoFlowPreset, type AutoFlowTriggerMode } from '../core/auto-flow.ts';
+import { POLISH_DIRECTIONS, type PolishDirection } from '../core/promptPolish.ts';
 import type { ThinkingEffort } from '../core/types.ts';
 import { Button, Field, Icon, Sheet, Toggle } from './ui.tsx';
 
-type ActiveTab = 'model' | 'session';
+type ActiveTab = 'model' | 'session' | 'prompt';
 
 const EFFORT_OPTIONS: Array<{ id: ThinkingEffort | ''; label: string }> = [
   { id: '', label: '默认' },
@@ -45,8 +46,10 @@ const PROMPT_MODES: Array<{ id: PromptMode; label: string; desc: string }> = [
 
 export function SessionSettingsSheet({
   onClose,
+  draftText,
 }: {
   onClose: () => void;
+  draftText: string;
 }): React.JSX.Element {
   const settings = useStore(app.store, (s) => s.settings);
   const sessionId = useStore(app.store, (s) => s.sessionId);
@@ -60,13 +63,37 @@ export function SessionSettingsSheet({
   const activeWs = useStore(app.store, (s) => s.activeComputerWorkspace);
 
   const rawTab = useStore(app.store, (s) => s.sessionSettingsTab);
-  const tab: ActiveTab = rawTab === 'model' ? 'model' : 'session';
+  const tab: ActiveTab = rawTab === 'model' || rawTab === 'prompt' ? rawTab : 'session';
   const setTab = (next: ActiveTab): void => app.openSessionSettings(next);
 
   const [lockMode, setLockMode] = useState<'session' | 'global'>(() => (sessionId ? 'session' : 'global'));
   useEffect(() => {
     if (!sessionId) setLockMode('global');
   }, [sessionId]);
+
+  // 提示词润色（prompt tab）：草稿快照来自 prop；结果在面板内预览可编辑，确认后才回填。
+  const [polishDirection, setPolishDirection] = useState<PolishDirection>('structured');
+  const [polishResult, setPolishResult] = useState('');
+  const [polishing, setPolishing] = useState(false);
+  const polishDisabled = !draftText.trim() || draftText.trim().startsWith('/') || polishing;
+
+  const runPolish = (): void => {
+    if (polishDisabled) return;
+    setPolishing(true);
+    void app
+      .polishText({ text: draftText, direction: polishDirection })
+      .then((text) => setPolishResult(text))
+      .catch((e) => app.toast(`润色失败：${app.errorText(e)}`, 'error'))
+      .finally(() => setPolishing(false));
+  };
+
+  const fillPolishResult = (): void => {
+    const clean = polishResult.trim();
+    if (!clean) return;
+    onClose();
+    app.fillComposer(clean);
+    app.toast('已回填输入框', 'info');
+  };
 
   const curMeta = sessions.find((s) => s.id === sessionId);
   const resolved = resolveActiveModel(settings, curMeta?.modelRef, curMeta?.providerId);
@@ -157,6 +184,7 @@ export function SessionSettingsSheet({
         {([
           ['model', '模型与思考'],
           ['session', `对话与模式${queued.length ? `(${queued.length})` : ''}`],
+          ['prompt', '提示词'],
         ] as const).map(([id, label]) => (
           <button
             key={id}
@@ -644,6 +672,70 @@ export function SessionSettingsSheet({
               }}
             >
               更多对话设置
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {tab === 'prompt' && (
+        <div className="pp-stack">
+          <div className="pp-ss-block">
+            <div className="pp-ss-label">润色方向</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {POLISH_DIRECTIONS.map((d) => (
+                <button
+                  key={d.id}
+                  type="button"
+                  className={`pp-ss-cardbtn${polishDirection === d.id ? ' on' : ''}`}
+                  style={{ flex: '1 1 44%', minWidth: 0 }}
+                  onClick={() => setPolishDirection(d.id)}
+                >
+                  <strong>{d.label}</strong>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pp-ss-block">
+            <div className="pp-ss-label">原文快照</div>
+            <div className="pp-card">
+              <div className="pp-small pp-muted" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                {draftText.trim() || '（输入框为空）'}
+              </div>
+            </div>
+            {draftText.trim().startsWith('/') && (
+              <div className="pp-small pp-muted" style={{ marginTop: 6 }}>
+                斜杠命令暂不支持润色。
+              </div>
+            )}
+          </div>
+
+          <div className="pp-ss-block">
+            <div className="pp-ss-label">润色结果（可编辑）</div>
+            <textarea
+              className="pp-input pp-input-block"
+              rows={6}
+              value={polishResult}
+              placeholder={polishing ? '正在润色…' : '点下方「开始润色」生成，结果可在此直接修改'}
+              onChange={(e) => setPolishResult(e.target.value)}
+              disabled={polishing}
+            />
+          </div>
+
+          <div className="pp-row pp-wrap-row">
+            <Button small variant="soft" disabled={polishDisabled} onClick={runPolish}>
+              {polishing ? '润色中…' : '开始润色'}
+            </Button>
+            <Button small variant="ghost" disabled={!polishResult || polishing} onClick={() => setPolishResult('')}>
+              清空结果
+            </Button>
+            <Button small variant="ghost" disabled={!polishResult || polishing} onClick={() => setPolishResult(draftText)}>
+              撤销回原文
+            </Button>
+          </div>
+          <div className="pp-row pp-wrap-row">
+            <Button small variant="primary" disabled={!polishResult.trim() || polishing} onClick={fillPolishResult}>
+              回填输入框
             </Button>
           </div>
         </div>
