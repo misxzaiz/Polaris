@@ -356,6 +356,8 @@ export interface UiChromeConfig {
   showContextRing: boolean;
   /** Android 原生粘性沉浸全屏：隐藏状态栏与底部导航栏，下拉临时呼出并自动收回（默认开） */
   fullscreen: boolean;
+  /** 工具调用之间直接展示中间文本，仅折叠工具与思考（默认开；关闭后合并折叠中间过程，仅直接展示最终答复） */
+  showIntermediateText: boolean;
 }
 
 /** 用户或 AI 热添加的自定义斜杠命令 */
@@ -586,6 +588,7 @@ export const DEFAULT_UI_CHROME: UiChromeConfig = {
   density: 'comfortable',
   showContextRing: true,
   fullscreen: true,
+  showIntermediateText: true,
 };
 
 /** 按繁简预设生成整套 chrome + orbs 组合（供设置页与 AI `app_act('ui.preset')` 共用） */
@@ -603,6 +606,7 @@ export function chromeForPreset(preset: UiChromePreset): { chrome: UiChromeConfi
         density: 'comfortable',
         showContextRing: true,
         fullscreen: true,
+        showIntermediateText: true,
       },
       orbsEnabled: true,
       visiblePanels: ['map', 'gallery', 'ledger', 'apps', 'translate', 'browser', 'phone', 'personal-hub', 'pet'],
@@ -621,6 +625,7 @@ export function chromeForPreset(preset: UiChromePreset): { chrome: UiChromeConfi
         density: 'comfortable',
         showContextRing: true,
         fullscreen: true,
+        showIntermediateText: true,
       },
       orbsEnabled: false,
       visiblePanels: ['map', 'gallery', 'ledger', 'apps', 'translate', 'browser'],
@@ -1262,6 +1267,7 @@ export function normalizeSettings(raw: unknown): Settings {
     density: validDensities.includes(ch.density as UiDensity) ? (ch.density as UiDensity) : DEFAULT_UI_CHROME.density,
     showContextRing: bool(ch.showContextRing, DEFAULT_UI_CHROME.showContextRing),
     fullscreen: bool(ch.fullscreen, DEFAULT_UI_CHROME.fullscreen),
+    showIntermediateText: bool(ch.showIntermediateText, DEFAULT_UI_CHROME.showIntermediateText),
   };
   const visiblePanels = Array.isArray(u.visiblePanels)
     ? [...new Set((u.visiblePanels as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim()))].slice(0, 20)

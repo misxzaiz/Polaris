@@ -41,7 +41,7 @@ function readJson(req) {
     let total = 0;
     req.on('data', (c) => {
       total += c.length;
-      if (total > 8 * 1024 * 1024) {
+      if (total > 64 * 1024 * 1024) {
         reject(new Error('请求体过大'));
         req.destroy();
         return;
@@ -73,6 +73,9 @@ export function devBridgePlugin() {
   const pluginFiles = new Map();
   /** 同源沙箱预览文档暂存表（64 条 LRU） */
   const stagedPreviews = new Map();
+  /** 开发桥内存模拟本机自动快照与桌宠资产镜像 */
+  const backups = [];
+  const backupAssets = new Map();
 
   const pushEvent = (type, data) => {
     queue.push({ id: ++seq, epoch, type, data });
@@ -100,6 +103,13 @@ export function devBridgePlugin() {
             'plugin.save',
             'plugin.remove',
             'plugin.list',
+            'backup.save',
+            'backup.list',
+            'backup.read',
+            'backup.delete',
+            'backup.asset_put',
+            'backup.asset_list',
+            'backup.asset_get',
           ],
           epoch,
         };
@@ -149,6 +159,55 @@ export function devBridgePlugin() {
       }
       case 'plugin.list':
         return { ids: [...pluginFiles.keys()] };
+      case 'backup.save': {
+        const jsonStr = String(args.json ?? '');
+        if (!jsonStr) throw new Error('缺少备份内容 json');
+        const at = Date.now();
+        const id = `core_${at}`;
+        const bytes = Buffer.byteLength(jsonStr, 'utf8');
+        const entry = {
+          id,
+          at,
+          bytes,
+          sessionsCount: Math.max(0, Number(args.sessionsCount) || 0),
+          petCustomCount: Math.max(0, Number(args.petCustomCount) || 0),
+          memoryCount: Math.max(0, Number(args.memoryCount) || 0),
+          reason: String(args.reason || 'auto').slice(0, 64),
+        };
+        backups.unshift({ entry, json: jsonStr });
+        if (backups.length > 5) backups.length = 5;
+        return { entry, count: backups.length };
+      }
+      case 'backup.list':
+        return { backups: backups.map((b) => b.entry) };
+      case 'backup.read': {
+        const wanted = String(args.id ?? '').trim();
+        const hit = wanted ? backups.find((b) => b.entry.id === wanted) : backups[0];
+        if (!hit) throw new Error('未找到可用的本机快照');
+        return { id: hit.entry.id, json: hit.json, bytes: hit.entry.bytes };
+      }
+      case 'backup.delete': {
+        const wanted = String(args.id ?? '').trim();
+        const idx = backups.findIndex((b) => b.entry.id === wanted);
+        if (idx >= 0) backups.splice(idx, 1);
+        return { id: wanted, removed: idx >= 0 };
+      }
+      case 'backup.asset_put': {
+        const rel = String(args.rel ?? '').trim();
+        const data = String(args.data ?? '');
+        const mime = String(args.mime || 'image/png');
+        if (!rel || !data) throw new Error('缺少 rel 或 data');
+        backupAssets.set(rel, { mime, data, bytes: Math.floor((data.length * 3) / 4) });
+        return { rel, bytes: Math.floor((data.length * 3) / 4) };
+      }
+      case 'backup.asset_list':
+        return { assets: [...backupAssets.keys()] };
+      case 'backup.asset_get': {
+        const rel = String(args.rel ?? '').trim();
+        const hit = backupAssets.get(rel);
+        if (!hit) throw new Error(`未找到镜像资产：${rel}`);
+        return { rel, mime: hit.mime, data: hit.data, bytes: hit.bytes };
+      }
       case 'vibrate':
       case 'speak':
       case 'open.url':

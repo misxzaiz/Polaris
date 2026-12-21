@@ -30,6 +30,7 @@ import {
   clearAllCharacterMotionFrames,
   parsePetMotionPackZip,
 } from '../../core/pet-pack.ts';
+import { isStoredAssetUrl } from '../../core/backup.ts';
 import { DEFAULT_CHIBI_HEAD_RATIO, DEFAULT_NORMAL_HEAD_RATIO, resolvePetLayout } from '../../core/pet-proportion.ts';
 import {
   PET_AI_AUTHORING_SPEC,
@@ -139,15 +140,15 @@ function buildManualMotionKeyframes(preset: MotionCurvePreset): PetMotionClip['k
   ];
 }
 
-/** 异步解析 temp: / 静态路径的图片缩略图组件 */
+/** 异步解析 pet-asset: / temp: / 静态路径的图片缩略图组件 */
 function PetImageThumb({ src, alt = '', className }: { src: string; alt?: string; className?: string }) {
-  const [url, setUrl] = useState(src.startsWith('temp:') ? '' : src);
+  const [url, setUrl] = useState(isStoredAssetUrl(src) ? '' : src);
   useEffect(() => {
     if (!src) {
       setUrl('');
       return;
     }
-    if (!src.startsWith('temp:')) {
+    if (!isStoredAssetUrl(src)) {
       setUrl(src);
       return;
     }
@@ -405,11 +406,10 @@ export function PetStudioPanel(): React.JSX.Element {
       for (let i = 0; i < files.length; i++) {
         const rawUrl = await fileToDataUrl(files[i]);
         const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion, headRatio: activeChar.headRatio });
-        const saved = await app.writeTempFileItem({
+        const saved = await app.writePetAssetItem({
           name: `${targetCharId}_${targetMotionId}_f${Date.now().toString(36)}_${i}.png`,
           mime: 'image/png',
           data: splitBase64(cut.spriteDataUrl),
-          source: 'upload',
         });
         uploadedPaths.push(saved.path);
       }
@@ -504,11 +504,10 @@ export function PetStudioPanel(): React.JSX.Element {
       let idx = 0;
       for (const [relPath, entry] of parsed.files.entries()) {
         const safeName = relPath.replace(/[^A-Za-z0-9._-]+/g, '_');
-        const saved = await app.writeTempFileItem({
+        const saved = await app.writePetAssetItem({
           name: `${targetCharId}_pack_${stamp}_${idx++}_${safeName}`,
           mime: entry.mime,
           data: bytesToBase64(entry.data),
-          source: 'upload',
         });
         savedPathByFile.set(relPath, saved.path);
       }
@@ -643,11 +642,10 @@ export function PetStudioPanel(): React.JSX.Element {
         skipCutout: !formAutoCutout,
       });
       const saveB64 = async (fileName: string, dataUrl: string) => {
-        const saved = await app.writeTempFileItem({
+        const saved = await app.writePetAssetItem({
           name: fileName,
           mime: 'image/png',
           data: splitBase64(dataUrl),
-          source: 'upload',
         });
         return saved.path;
       };
@@ -716,17 +714,15 @@ export function PetStudioPanel(): React.JSX.Element {
       const editHeadRatio = editProportion === 'chibi' ? DEFAULT_CHIBI_HEAD_RATIO : DEFAULT_NORMAL_HEAD_RATIO;
       const editLayout = resolvePetLayout({ proportion: editProportion, headRatio: editHeadRatio });
       const cut = await autoCutoutSpriteDataUrl(rawUrl, null, { proportion: editProportion, headRatio: editHeadRatio });
-      const savedBase = await app.writeTempFileItem({
+      const savedBase = await app.writePetAssetItem({
         name: `${editingCharId}_replace_${Date.now().toString(36)}.png`,
         mime: 'image/png',
         data: splitBase64(cut.spriteDataUrl),
-        source: 'upload',
       });
-      const savedAvatar = await app.writeTempFileItem({
+      const savedAvatar = await app.writePetAssetItem({
         name: `${editingCharId}_avatar_${Date.now().toString(36)}.png`,
         mime: 'image/png',
         data: splitBase64(cut.avatarDataUrl),
-        source: 'upload',
       });
       await updateCharacterById(editingCharId, (c) => {
         const prevMotionFrames = c.atlas?.layers?.[0]?.motionFrames;

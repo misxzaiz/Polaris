@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { STUDY_PANEL_ID, STUDY_STYLE_META, type StudyStyle, type StudyTemplate } from '../core/study.ts';
 import { BUILTIN_STUDY_TEMPLATES } from '../core/study-presets.ts';
+import { BUILTIN_PANEL_TEMPLATES } from '../core/panel-templates.ts';
 import { extractJsonStringField } from '../core/htmltext.ts';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
@@ -299,7 +300,7 @@ export function StudyStudio(): React.JSX.Element {
               </div>
             )}
 
-            <div className="pp-ss-label">内置 6 套极速模板</div>
+            <div className="pp-ss-label">内置 6 套可视化教学模板</div>
             <div className="pp-stack">
               {BUILTIN_STUDY_TEMPLATES.map((t) => (
                 <div key={t.id} className="pp-card pp-row">
@@ -324,7 +325,32 @@ export function StudyStudio(): React.JSX.Element {
               ))}
             </div>
 
-            <div className="pp-ss-label">已注册自定义模板（{customTemplates.length}）</div>
+            <div className="pp-ss-label">内置 5 套日常交互模板（与对话交互面板互通）</div>
+            <div className="pp-stack">
+              {BUILTIN_PANEL_TEMPLATES.map((t) => (
+                <div key={t.id} className="pp-card pp-row">
+                  <div className="pp-grow">
+                    <div className="pp-small">
+                      <strong>{t.name}</strong> <span className="pp-muted pp-mono">({t.id})</span>
+                    </div>
+                    <div className="pp-muted pp-small">{t.desc}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="pp-mini-btn on"
+                    data-testid={`study-tpl-try-${t.id}`}
+                    onClick={async () => {
+                      setTplOpen(false);
+                      await app.previewStudyTemplate(t.id, t.sampleTitle, undefined, t.sampleData);
+                    }}
+                  >
+                    秒试玩
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="pp-ss-label">已注册自定义模板（{customTemplates.length}，对话与演播台共享）</div>
             {customTemplates.length === 0 ? (
               <div className="pp-card pp-muted pp-small">
                 暂无自定义模板。可以让 AI 调 study_template 帮你注册新模板，或把满意的自定义画布一键存进来。

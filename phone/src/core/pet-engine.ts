@@ -583,7 +583,7 @@ function getCachedImage(src: string): HTMLImageElement | null {
   if (typeof Image === 'undefined' || !src) return null;
   const hit = imageCache.get(src);
   if (hit) return hit.complete && hit.naturalWidth > 0 ? hit : null;
-  if (src.startsWith('temp:')) {
+  if (src.startsWith('temp:') || src.startsWith('pet-asset:')) {
     if (!globalTempUrlResolver || tempImageLoading.has(src)) return null;
     tempImageLoading.add(src);
     void globalTempUrlResolver(src)

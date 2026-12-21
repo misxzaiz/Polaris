@@ -15,6 +15,13 @@ import { formatDistance, formatDuration, g2w, w2g } from './map-engine.ts';
 import { panelRuntime } from './panel-runtime.ts';
 import type { ArtifactDoc, GalleryItemDoc, InteractiveCardPayload, InteractiveField, ModelRef, ThinkingEffort } from './types.ts';
 import { buildMemoryTools, type MemoryToolsHost } from './memory/tools.ts';
+import {
+  ALL_BUILTIN_TEMPLATES,
+  BUILTIN_PANEL_TEMPLATES,
+  resolvePanelTemplate,
+  type PanelTemplateKv,
+} from './panel-templates.ts';
+import { loadStudyTemplates, removeStudyTemplate, upsertStudyTemplate } from './study.ts';
 
 export interface ConfigSnapshot {
   id: string;
@@ -35,8 +42,18 @@ export interface SelfOpsHost {
   listPlugins: () => PluginManifest[];
   deployPlugin: (manifest: unknown, files?: Record<string, string>) => Promise<{ ok: boolean; manifest?: PluginManifest; uiUrl?: string; error?: string }>;
   removePlugin: (id: string) => Promise<void>;
-  saveArtifact: (doc: { id?: string; title: string; html: string; pinned?: boolean; sessionId?: string }) => Promise<ArtifactDoc>;
+  saveArtifact: (doc: {
+    id?: string;
+    title: string;
+    html: string;
+    pinned?: boolean;
+    sessionId?: string;
+    templateId?: string;
+    templateData?: Record<string, unknown>;
+  }) => Promise<ArtifactDoc>;
   listArtifacts: () => Promise<ArtifactDoc[]>;
+  /** 可选：与演播台互通的共享模板库 KV（plugin_kv['study']） */
+  templateKv?: PanelTemplateKv;
   openPanel: (panelId: string, mode?: 'sheet' | 'dock', props?: Record<string, unknown>) => void;
   getCurrentSessionId: () => string | null;
   manageSession: (op: { action: 'rename' | 'pin' | 'lock_model'; title?: string; pinned?: boolean; modelRef?: ModelRef | null }) => Promise<string>;
@@ -800,46 +817,81 @@ export async function queryWeather(
 
 // ---------- 构建扩展内置能力 ----------
 
+export const SANDBOX_HOST_TOOLS_DOC =
+  '地图天气(map_search/map_regeo/map_route/map_show/map_weather)、联网热榜(web_search/web_fetch/web_fetch_batch/hot_radar)、文件表格与媒体(phone_files/temp_files/make_sheet/draw/look/push_media/send_voice/push_video)、设备生活与浏览器(ledger/time_now/device_info/location_get/clipboard_read/speak/translate/phone_hardware/phone_sensors/phone_schedule/browser_open/browser_act)、面板协同(panel_open/panel_state/panel_act)';
+
 export const POLARIS_SDK_DOC =
-  '页面已自动注入 v2.1 完整 window.polaris 宿主能力总线与亮/暗色 CSS 变量（--bg/--surface/--surface-2/--text/--muted/--border/--accent/--danger/--ok，html[data-pl-theme] 与 html[data-pl-layout]）：' +
+  '页面（无论是对话交互面板 render_html 还是热部署插件，均享有完全相同的能力）已自动注入 v2.1 完整 window.polaris 宿主能力总线与亮/暗色 CSS 变量（--bg/--surface/--surface-2/--text/--muted/--border/--accent/--danger/--ok，html[data-pl-theme] 与 html[data-pl-layout]）：' +
   '1) 手机文件 polaris.files：pick({accept?,binary?}) 弹系统选择器读任意本机文件（返回 {name,mime,size,text?,base64?}|null）；save(name,content,{mime?,base64?}) 导出保存文本或二进制；saf.{pick(),list(),read(name,{binary?}),write(name,{text?,base64?,mime?}),delete(name)} 读写已授权本机目录；temp.{list(filter?),read(path),write({name,path?,text?,base64?,mime?}),delete(path)} 读写 temp: 临时文件（与对话上传附件/Excel 直接互通）；' +
   '2) 免跨域网络代理 polaris.net：http({url,method?,headers?,body?,timeoutMs?,responseType?:"text"|"json"|"base64"}) 经宿主原生中继发请求彻底绕开 CORS，支持对象 body 自动 JSON 序列化、{secret.密钥名} 密钥注入与二进制 base64 拉取，返回 {ok,status,text,json?,base64?,contentType?,headers}；search(query) 联网搜索、fetchPage(url) 抽网页正文；' +
-  '3) 持久化存储 polaris.storage：kv.{get,set,del,keys,clear}、collection(name).{list,get,insert,update,remove,query} 与 onChange(fn)（注意避免在 onChange 里再次写入造成循环）；' +
+  '3) 持久化存储 polaris.storage：kv.{get,set,del,keys,clear}、collection(name).{list,get,insert,update,remove,query} 与 onChange(fn)（按 appId/pluginId 自动隔离持久化，注意避免在 onChange 里再次写入造成循环）；' +
   '4) AI 与翻译/识图 polaris.ai：complete({prompt?,messages?,system?,maxTokens?}) 返回 {text,model}；translate({text,from?,to?,engine?}) 返回 {dst,from,to,engine}；vision({prompt?,image?,tempPath?}) 返回 {text,model}；' +
   '5) 媒体/拍照/Excel polaris.media：draw({prompt,size?,n?,usePersona?}) 返回 [{id,url,prompt,model}]；gallery.list()；takePhoto() 拍照返回 {name,mime,dataUrl,base64,tempPath?}；parseSheet({base64?,text?,tempPath?,name?}) 解析 .xlsx/.csv 返回 {format,sheets:[{name,headers,rows}]}；buildSheet({sheets?,headers?,rows?,format?:"xlsx"|"csv",filename?,saveToTemp?}) 生成表格返回 {filename,mime,base64,tempPath?}；' +
   '6) 手机原生能力 polaris.device：info()、location() 返回 {latitude,longitude,accuracy,coord,text}、clipboard.{read(),write(text)}（read 返回 {text}）、notify(title,text)、vibrate(msOrPattern)、speak(text)、openUrl(url)、share({title?,text?,url?})、battery()、network()、hardware(action,args)、sensors(action,args)、schedule(action,args)、saveFile(name,mime,textOrOpts)；' +
-  '7) 宿主/弹窗/浏览器/双向操控：polaris.ui.{confirm(title),prompt(title,placeholder)}；polaris.getData()/onData(fn) 读 initialData；polaris.host.{getTheme,onThemeChange,getViewport,getLayoutMode,isFullscreen,setFullscreen,onLayoutChange,openPanel,dockPanel,ask(text,{send:true}),memory:{list,add},session:{current},toast,resize,close}；polaris.panel.{registerActions(specs,handler),setStateSnapshot(obj),emitEvent(name,data),onEvent(name,fn)}；polaris.browser.{open,playVideo,act,close}；polaris.callTool(name,args) 调本插件或白名单宿主工具。' +
+  '7) 宿主/弹窗/浏览器/双向操控：polaris.ui.{confirm(title),prompt(title,placeholder)}；polaris.getData()/onData(fn) 读 initialData；polaris.host.{getTheme,onThemeChange,getViewport,getLayoutMode,isFullscreen,setFullscreen,onLayoutChange,openPanel,dockPanel,ask(text,{send:true}),memory:{list,add},session:{current},toast,resize,close}；polaris.panel.{registerActions(specs,handler),setStateSnapshot(obj),emitEvent(name,data),onEvent(name,fn)}；polaris.browser.{open,playVideo,act,close}；' +
+  `8) 直调内置宿主工具 polaris.callTool(name,args)：可直接调用本插件工具及宿主白名单工具——${SANDBOX_HOST_TOOLS_DOC}。` +
   '【沙箱硬约束（必守）】① 严禁直调 fetch/XMLHttpRequest/WebSocket（CSP connect-src "none"），所有联网/跨域接口一律用 polaris.net.http(...)；② 严禁 localStorage/sessionStorage/indexedDB/cookie（opaque origin 抛 SecurityError），一律用 polaris.storage；③ 严禁原生 alert/confirm/prompt（无 allow-modals），一律用 polaris.ui.confirm/prompt 或 polaris.host.toast；④ 严禁 eval/new Function（CSP 禁 unsafe-eval）；⑤ 必须单文件自包含 index.html（CSS/JS 全部内联，禁 <script src="app.js"> 相对路径），移动端 390px 友好，严禁 min-height:100vh。';
+
+const BUILTIN_TEMPLATE_BRIEF = BUILTIN_PANEL_TEMPLATES.map((t) => `${t.id}(${t.name})`).join(' / ');
 
 export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
   const htmlPreview: Capability = {
     id: 'html_preview',
     title: 'HTML 预览与应用',
-    desc: '实时渲染可交互 HTML/CSS/JS 单页应用，并持久保存到应用架',
+    desc: '实时渲染可交互 HTML/CSS/JS 单页应用（支持零延迟模板与完整宿主内置能力），并持久保存到应用架',
     tools: [
       {
         name: 'render_html',
         label: '渲染交互页面',
         description:
-          `在消息流中实时渲染完整自包含 HTML/CSS/JS 交互页面（工具、图表、表单、仪表盘、小游戏）。${POLARIS_SDK_DOC} 可选 saveAsApp=true 置顶到应用架。`,
+          `在消息流中实时渲染可交互面板（与热部署插件共享全部宿主内置能力）。支持两种模式（templateId 与 html 二选一）：` +
+          `【极速模板模式】传 templateId + 纯 JSON data 即可毫秒级渲染（无需等待手写长 HTML）！内置日常模板：${BUILTIN_TEMPLATE_BRIEF}（均内置导出/持久化/查地图/调工具等能力）；同时兼容演播台 6 套可视化模板（curve/stepper/sandbox/match/tree/audio_lab）及所有通过 panel_template/study_template 注册的自定义模板。` +
+          `【自由 HTML 模式】当现有模板无法表达时，传完整自包含 html。${POLARIS_SDK_DOC} 可选 saveAsApp=true 置顶到应用架。`,
         parameters: {
           type: 'object',
           properties: {
             title: { type: 'string', description: '页面/应用标题' },
-            html: { type: 'string', description: '完整 HTML 源码（含内联 <style> 与 <script>）' },
+            templateId: {
+              type: 'string',
+              description:
+                '极速模板 ID（与 html 二选一，优先使用）：日常 table/checklist/dashboard/timeline/calc；可视化 curve/stepper/sandbox/match/tree/audio_lab；或自定义模板 ID',
+            },
+            data: {
+              type: 'object',
+              description: '搭配 templateId 使用的纯数据 JSON 对象（几百字节秒开，自定义模板内用 window.polaris.getData() 读入）',
+            },
+            challenge: { type: 'string', description: '可选：复用可视化模板时的探索提示或副标题' },
+            html: { type: 'string', description: '自由模式：完整 HTML 源码（含内联 <style> 与 <script>）；传了 templateId 时可省略' },
             height: { type: 'number', description: '内嵌预览初始高度（像素，默认 320）' },
-            appId: { type: 'string', description: '可选：更新已存在的 HTML 应用 ID' },
+            appId: { type: 'string', description: '可选：更新已存在的 HTML 应用 ID（保持相同 appId 可延续其 polaris.storage 数据）' },
             saveAsApp: { type: 'boolean', description: '是否置顶/收藏到应用架，默认 true' },
           },
-          required: ['title', 'html'],
+          required: ['title'],
         },
         capability: 'html_preview',
         risk: 'safe-write',
-        summary: (a) => str(a, 'title') || 'HTML 交互页面',
+        summary: (a) => {
+          const ttl = str(a, 'title') || '交互面板';
+          const tid = str(a, 'templateId');
+          return tid ? `${ttl} · 模板 ${tid}` : ttl;
+        },
         run: async (a): Promise<ToolOutput> => {
           const title = str(a, 'title') || '交互预览';
-          const html = typeof a.html === 'string' ? a.html : '';
-          if (!html.trim()) throw new Error('缺少参数：html');
+          const templateId = str(a, 'templateId');
+          const challenge = str(a, 'challenge') || undefined;
+          const dataObj = a.data && typeof a.data === 'object' && !Array.isArray(a.data) ? (a.data as Record<string, unknown>) : {};
+          let html = typeof a.html === 'string' ? a.html : '';
+          let resolvedTemplateId: string | undefined;
+          let initialData: Record<string, unknown> | undefined;
+
+          if (templateId) {
+            const resolved = await resolvePanelTemplate(host.templateKv, templateId, title, dataObj, challenge);
+            html = resolved.html;
+            resolvedTemplateId = resolved.templateId;
+            initialData = resolved.initialData;
+          }
+          if (!html.trim()) throw new Error('请传入 templateId（配 data）或 html 源码');
+
           const height = Math.min(720, Math.max(160, num(a, 'height') ?? host.getSettings().ui.defaultCardHeight));
           const saved = await host.saveArtifact({
             id: str(a, 'appId') || undefined,
@@ -847,35 +899,129 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
             html,
             pinned: a.saveAsApp !== false,
             sessionId: host.getCurrentSessionId() ?? undefined,
+            templateId: resolvedTemplateId,
+            templateData: resolvedTemplateId ? dataObj : undefined,
           });
           return {
-            text: `已渲染交互页面「${saved.title}」（应用 ID：${saved.id}，v${saved.version}，共 ${html.length} 字符）。已在消息流内嵌显示并保存到应用架。`,
+            text: resolvedTemplateId
+              ? `已用模板「${resolvedTemplateId}」秒开交互面板「${saved.title}」（应用 ID：${saved.id}，v${saved.version}）。后续只需传同一 appId + templateId + 新 data 即可极速更新且保留本地数据。`
+              : `已渲染交互页面「${saved.title}」（应用 ID：${saved.id}，v${saved.version}，共 ${html.length} 字符）。已在消息流内嵌显示并保存到应用架。`,
             card: {
               kind: 'html',
               title: saved.title,
-              data: { html, height, appId: saved.id, saved: true },
+              data: {
+                html,
+                height,
+                appId: saved.id,
+                saved: true,
+                ...(resolvedTemplateId ? { templateId: resolvedTemplateId } : {}),
+                ...(initialData ? { initialData } : {}),
+              },
             },
           };
         },
       },
       {
+        name: 'panel_template',
+        label: '管理交互面板模板',
+        description:
+          '查看、注册或删除可复用的数据驱动交互面板模板（与演播台模板库完全互通）。注册一次后，以后调用 render_html(templateId, data) 仅传少量 JSON 即可毫秒级渲染，且模板内部可直接调用全部 window.polaris 内置能力（文件/表格/网络/AI/存储/设备/callTool）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['list', 'register', 'remove'], description: 'list 列全部内置与自定义模板；register 注册/更新模板；remove 删除自定义模板' },
+            id: { type: 'string', description: '模板 ID（小写字母开头的 2~32 位字母/数字/下划线/连字符，不能与内置模板重名）' },
+            name: { type: 'string', description: '模板中文名（register 时填）' },
+            desc: { type: 'string', description: '模板用途一句话说明' },
+            dataHint: { type: 'string', description: 'data 纯 JSON 结构说明，便于以后复用，如 "{ city, items: [...] }"' },
+            html: { type: 'string', description: '可复用自包含 HTML 源码：通过 window.polaris.getData() / onData(fn) 读取每次 data，并可调用全部 window.polaris 内置能力' },
+            sampleData: { type: 'object', description: '可选：示例纯数据 JSON，供用户在应用架一键秒试玩' },
+          },
+          required: ['action'],
+        },
+        capability: 'html_preview',
+        risk: 'safe-write',
+        summary: (a) => {
+          const act = str(a, 'action');
+          const id = str(a, 'id');
+          return act === 'register' ? `注册模板 ${id || ''}`.trim() : act === 'remove' ? `删除模板 ${id || ''}`.trim() : '查看交互面板模板库';
+        },
+        run: async (a): Promise<ToolOutput> => {
+          const action = str(a, 'action') || 'list';
+          const kv = host.templateKv;
+          if (action === 'list') {
+            const customs = kv ? await loadStudyTemplates({ get: (k) => kv.get(k), set: (k, v) => kv.set(k, v), keys: () => (kv.keys ? kv.keys() : Promise.resolve([])) }) : [];
+            const panelBuiltins = ALL_BUILTIN_TEMPLATES.filter((t) => t.category === 'panel').map(
+              (t) => `- [内置·日常] ${t.id}（${t.name}）：${t.desc} | 能力：${t.capabilities.join(', ')} | data=${t.dataHint}`,
+            );
+            const studyBuiltins = ALL_BUILTIN_TEMPLATES.filter((t) => t.category === 'study').map(
+              (t) => `- [内置·可视化] ${t.id}（${t.name}）：${t.desc} | data=${t.dataHint}`,
+            );
+            const customLines = customs.map(
+              (t) => `- [自定义] ${t.id}（${t.name}）：${t.desc || '无描述'} | data=${t.dataHint}`,
+            );
+            return {
+              text: [
+                '【内置日常交互模板（5 套，纯数据秒开 + 原生内置能力）】',
+                ...panelBuiltins,
+                '',
+                '【内置可视化可玩模板（6 套，与演播台互通）】',
+                ...studyBuiltins,
+                '',
+                `【自定义模板（${customs.length} 个，对话与演播台共享）】`,
+                ...(customLines.length ? customLines : ['（暂无；可调用 panel_template(action="register", ...) 或在交互卡片菜单点「存为模板」沉淀）']),
+              ].join('\n'),
+            };
+          }
+          if (!kv) throw new Error('模板存储尚未就绪');
+          const studyKvAdapter = {
+            get: (k: string) => kv.get(k),
+            set: (k: string, v: unknown) => kv.set(k, v),
+            del: kv.del ? (k: string) => kv.del!(k) : undefined,
+            keys: () => (kv.keys ? kv.keys() : Promise.resolve([])),
+          };
+          if (action === 'register') {
+            const saved = await upsertStudyTemplate(studyKvAdapter, {
+              id: str(a, 'id'),
+              name: str(a, 'name') || str(a, 'id'),
+              desc: str(a, 'desc'),
+              dataHint: str(a, 'dataHint'),
+              html: typeof a.html === 'string' ? a.html : '',
+              sampleData: a.sampleData && typeof a.sampleData === 'object' && !Array.isArray(a.sampleData)
+                ? (a.sampleData as Record<string, unknown>)
+                : undefined,
+            });
+            return {
+              text: `已注册共享交互面板模板「${saved.name}」（id=${saved.id}），在常规对话 render_html 与演播台 study_stage 中均可直接传 templateId="${saved.id}" + data 秒级复用。`,
+            };
+          }
+          if (action === 'remove') {
+            const id = str(a, 'id');
+            if (!id) throw new Error('请指定要删除的模板 id');
+            const ok = await removeStudyTemplate(studyKvAdapter, id);
+            return { text: ok ? `已删除自定义模板「${id}」。` : `未找到自定义模板「${id}」。` };
+          }
+          throw new Error(`不支持的 panel_template action：${action}`);
+        },
+      },
+      {
         name: 'list_apps',
         label: '查看应用架',
-        description: '列出当前已保存的 HTML 交互小应用（应用架）。',
+        description: '列出当前已保存的 HTML 交互小应用（应用架，含模板标记与版本）。',
         parameters: { type: 'object', properties: {} },
         capability: 'html_preview',
         risk: 'read',
         run: async () => {
           const list = await host.listArtifacts();
-          if (!list.length) return '应用架目前为空。可以调用 render_html 创建新的交互应用。';
+          if (!list.length) return '应用架目前为空。可以调用 render_html 创建新的交互应用（支持 templateId 秒开或手写 html）。';
           return list
             .slice(0, 30)
-            .map((a) => `- [${a.id}] ${a.title}（v${a.version}${a.pinned ? ' · 已置顶' : ''}，${a.html.length} 字）`)
+            .map((a) => `- [${a.id}] ${a.title}（v${a.version}${a.templateId ? ` · 模板:${a.templateId}` : ''}${a.pinned ? ' · 已置顶' : ''}，${a.html.length} 字）`)
             .join('\n');
         },
       },
     ],
-    status: async () => ({ available: true, detail: '支持流式预览与应用架' }),
+    status: async () => ({ available: true, detail: '支持模板秒开、全量内置能力与应用架' }),
   };
 
   const mapCap: Capability = {
@@ -1843,7 +1989,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         label: '全量热控 App 操作',
         description:
           '让 AI 直接热调整几乎所有 App 界面与交互操作（修改前自动留快照可回滚）：\n' +
-          '- 界面与外观：ui.preset({preset:"minimal"|"standard"|"full"})、ui.set_chrome({showOrbs?,showEmptyCards?,showResumePill?,showTopbarModel?,showTopbarBadge?,compactMessages?,reduceMotion?,density?,showContextRing?})、ui.set_theme({theme?,scheme?,fontSize?,bubbleGlass?})、ui.set_css({css,append?})、ui.set_panels({panels:string[]|add?:string|remove?:string|reset?:true})、ui.toast({text,kind?})\n' +
+          '- 界面与外观：ui.preset({preset:"minimal"|"standard"|"full"})、ui.set_chrome({showOrbs?,showEmptyCards?,showResumePill?,showTopbarModel?,showTopbarBadge?,compactMessages?,reduceMotion?,density?,showContextRing?,showIntermediateText?})、ui.set_theme({theme?,scheme?,fontSize?,bubbleGlass?})、ui.set_css({css,append?})、ui.set_panels({panels:string[]|add?:string|remove?:string|reset?:true})、ui.toast({text,kind?})\n' +
           '- 页面与弹层导航：nav.page({page:"chat"|"settings",section?})、nav.settings({section})、nav.drawer({open})、nav.panel_open({panelId,mode?,props?})、nav.panel_close({})、nav.session_settings({open,tab?})、nav.context_meter({open})\n' +
           '- 会话与上下文：session.list({})、session.new({})、session.select({sessionId})、session.rename({title,sessionId?})、session.pin({pinned?,sessionId?})、session.fork({upToMsgId?,sessionId?})、session.delete({sessionId})、session.unlock_model({sessionId?})、session.compact({sessionId?})、session.compact_images({keepRecent?,sessionId?})、session.set_ctx_policy({autoCompact?,threshold?,keepRecent?,sessionId?})、session.export_markdown({sessionId?})、session.clear_queue({sessionId?})、session.stop({sessionId?})\n' +
           '- 插件/应用/斜杠/学习/小说/模型/能力：plugin.read_file / plugin.edit_file({pluginId,file?,oldText,newText,replaceAll?})（局部精准改码，优先使用）/ plugin.patch_file（整文件覆写）/ plugin.rollback({pluginId}) / plugin.set_enabled({pluginId,enabled}) / plugin.col_op({pluginId,collection,op,id?,doc?,patch?,filter?}) / plugin.kv_get / plugin.kv_set / plugin.kv_keys / plugin.kv_clear / plugin.export_bundle；artifact.pin / artifact.delete / artifact.upgrade_to_plugin；slash.list / slash.upsert / slash.remove；study.toggle_mode / study.start；novel.stop；gallery.remove_item / gallery.remove_persona；model.test / model.probe / model.remove；caps.refresh / caps.status；backup.export。',

@@ -60,18 +60,18 @@ function LiveTimer({ since }: { since: number }): React.JSX.Element {
   );
 }
 
-/** 统一过程组：将最终答复前的所有思考过程、工具前过渡语与普通工具调用合并为一个可折叠过程条 */
-function ProcessGroup({ steps, streaming, toolMap }: { steps: ProcessStep[]; streaming: boolean; toolMap: Map<string, ToolDef> }) {
+/** 过程组：将相邻的思考过程与普通工具调用（或关闭中间文本展示时的过渡语）收进一个可折叠过程条 */
+function ProcessGroup({ steps, active, toolMap }: { steps: ProcessStep[]; active: boolean; toolMap: Map<string, ToolDef> }) {
   const toolSteps = steps.filter((s): s is Extract<ProcessStep, { kind: 'tool' }> => s.kind === 'tool');
   const thinkingCount = steps.filter((s) => s.kind === 'thinking').length;
   const toolCount = toolSteps.length;
   // 多步（含「思考+工具」「过渡语+工具」「2+工具」「2+思考」）结束后统一折成一行汇总条；单工具无思考保持单条紧凑卡
   const collapsible = steps.length > 1;
-  const [expanded, setExpanded] = useState(streaming || !collapsible);
+  const [expanded, setExpanded] = useState(active || !collapsible);
   useEffect(() => {
-    if (!streaming && collapsible) setExpanded(false);
-    if (streaming) setExpanded(true);
-  }, [streaming, collapsible]);
+    if (!active && collapsible) setExpanded(false);
+    if (active) setExpanded(true);
+  }, [active, collapsible]);
 
   const anyFail = toolSteps.some((s) => s.trace.status === 'error' || s.trace.status === 'denied');
   const running = toolSteps.some((s) => s.trace.status === 'running');
@@ -81,16 +81,16 @@ function ProcessGroup({ steps, streaming, toolMap }: { steps: ProcessStep[]; str
       <div className="pp-tools pp-process-steps">
         {steps.map((s, i) =>
           s.kind === 'thinking' ? (
-            <ThinkingBlock key={`p-r-${i}`} reasoning={s.text} streaming={streaming && i === steps.length - 1} />
+            <ThinkingBlock key={`p-r-${i}`} reasoning={s.text} streaming={active && i === steps.length - 1} />
           ) : s.kind === 'text' ? (
             <div key={`p-t-${i}`} className="pp-process-note">
-              <MarkdownView text={s.text} cursor={streaming && i === steps.length - 1} />
+              <MarkdownView text={s.text} cursor={active && i === steps.length - 1} />
             </div>
           ) : (
             <ToolCard key={s.trace.id} trace={s.trace} tool={toolMap.get(s.trace.name)} />
           ),
         )}
-        {!streaming && collapsible && (
+        {!active && collapsible && (
           <button type="button" className="pp-group-collapse" onClick={() => setExpanded(false)}>
             收起过程
           </button>
@@ -435,6 +435,7 @@ function ThinkingBlock({ reasoning, streaming }: { reasoning: string; streaming:
 export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap, onRegenerate, onContinue, onScrollToTop }: AssistantProps) {
   const sessionId = useStore(app.store, (s) => s.sessionId);
   const compactMsgs = useStore(app.store, (s) => s.settings.ui.chrome.compactMessages);
+  const showIntermediateText = useStore(app.store, (s) => s.settings.ui.chrome.showIntermediateText);
   const throttleMs = useStore(app.store, (s) => s.settings.runtime.renderThrottleMs);
   const streaming = !!turn;
   const rawText = useThrottled(turn ? turn.text : typeof msg?.content === 'string' ? msg.content : '', throttleMs);
@@ -449,8 +450,8 @@ export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap,
     const cleaned = blocks
       .map((b) => (b.type === 'text' ? { ...b, text: extractInlineFollowup(b.text).cleanText } : b))
       .filter((b) => b.type !== 'text' || !!b.text);
-    return groupBlocksForDisplay(cleaned);
-  }, [blocks]);
+    return groupBlocksForDisplay(cleaned, { showIntermediateText });
+  }, [blocks, showIntermediateText]);
 
   const waiting = streaming && !turn!.firstTokenAt && tools.length === 0;
   const elapsed = useElapsed(waiting);
@@ -524,7 +525,9 @@ export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap,
                 </div>
               );
             }
-            return <ProcessGroup key={`p-${idx}`} steps={g.steps} streaming={streaming} toolMap={toolMap} />;
+            const isLast = idx === grouped.length - 1;
+            const groupActive = streaming && (isLast || g.steps.some((s) => s.kind === 'tool' && s.trace.status === 'running'));
+            return <ProcessGroup key={`p-${idx}`} steps={g.steps} active={groupActive} toolMap={toolMap} />;
           });
         })() : (
           <>
@@ -545,7 +548,7 @@ export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap,
                   {steps.length === 1 && steps[0].kind === 'thinking' ? (
                     <ThinkingBlock reasoning={steps[0].text} streaming={streaming} />
                   ) : steps.length > 0 ? (
-                    <ProcessGroup steps={steps} streaming={streaming} toolMap={toolMap} />
+                    <ProcessGroup steps={steps} active={streaming} toolMap={toolMap} />
                   ) : null}
                   {artifactTools.map((t) => (
                     <div key={t.id} className="pp-tools">

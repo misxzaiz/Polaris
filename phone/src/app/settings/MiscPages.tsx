@@ -1,5 +1,6 @@
-/** 设置：数据（备份导入、AI 热改配置快照回滚、清空会话）与关于。 */
-import { useRef, useState } from 'react';
+/** 设置：数据（存储健康、本机自动安全快照、手动备份导入、AI 热改配置快照回滚、清空会话）与关于。 */
+import { useEffect, useRef, useState } from 'react';
+import { formatBytes } from '../../core/temp-files.ts';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { Button, Icon, relativeTime, Sheet, Toggle } from '../ui.tsx';
@@ -8,11 +9,21 @@ export function DataPage(): React.JSX.Element {
   const sessions = useStore(app.store, (s) => s.sessions);
   const snapshots = useStore(app.store, (s) => s.snapshots);
   const artifacts = useStore(app.store, (s) => s.artifacts);
+  const storageHealth = useStore(app.store, (s) => s.storageHealth);
+  const autoBackups = useStore(app.store, (s) => s.autoBackups);
+  const autoBackupBusy = useStore(app.store, (s) => s.autoBackupBusy);
+  const bridgeKind = useStore(app.store, (s) => s.bridgeKind);
   const [includeKeys, setIncludeKeys] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    void app.refreshStorageHealth();
+    void app.refreshAutoBackups();
+  }, []);
 
   const exportAll = async (): Promise<void> => {
     setBusy(true);
@@ -59,12 +70,71 @@ export function DataPage(): React.JSX.Element {
 
   return (
     <div className="pp-page pp-stack" data-testid="settings-data-page">
-      <div className="pp-card">
-        <div className="pp-card-title">本地数据</div>
+      <div className="pp-card pp-stack">
+        <div className="pp-card-title">本地数据与存储健康</div>
         <div className="pp-muted">
           {sessions.length} 个会话 · {totalMessages} 条消息 · {artifacts.length} 个 HTML 应用。全部保存在本机。
         </div>
+        {storageHealth && (
+          <div className="pp-muted pp-small">
+            存储保护：{storageHealth.persisted === true ? '已启用持久存储' : storageHealth.persisted === false ? '非持久存储（系统存储紧张时可能被清理，建议依赖本机快照或定期导出）' : '未知'}
+            {storageHealth.usageBytes !== null && storageHealth.quotaBytes !== null
+              ? ` · 已用 ${formatBytes(storageHealth.usageBytes)} / ${formatBytes(storageHealth.quotaBytes)}（${Math.round((storageHealth.ratio ?? 0) * 100)}%）`
+              : ''}
+          </div>
+        )}
+        {storageHealth?.ratio !== null && storageHealth?.ratio !== undefined && storageHealth.ratio >= 0.75 && (
+          <div className="pp-note pp-small">
+            本地存储占用较高，建议在画廊或临时文件面板中清理不需要的大图，避免写入失败。
+          </div>
+        )}
       </div>
+
+      {/* 本机自动安全快照（落盘 Android 私有目录 filesDir/backups，独立于 WebView IndexedDB） */}
+      {bridgeKind === 'shell' && (
+        <div className="pp-card pp-stack" data-testid="native-auto-backups">
+          <div className="pp-row">
+            <div className="pp-grow">
+              <div className="pp-card-title">本机自动安全快照</div>
+              <div className="pp-muted pp-small">独立存放在 App 私有磁盘（滚动保留最近 5 份），WebView 数据库异常时可一键还原会话、桌宠与记忆。</div>
+            </div>
+            <Button
+              small
+              variant="soft"
+              disabled={autoBackupBusy}
+              onClick={() => {
+                void app.runAutoBackupNow('manual', { force: true }).then((r) => {
+                  if (r.ok) setMessage('已创建一份新的本机安全快照');
+                  else setMessage(r.error || r.skipped || '备份未执行');
+                });
+              }}
+            >
+              {autoBackupBusy ? '处理中…' : '立即备份'}
+            </Button>
+          </div>
+          {autoBackups.length === 0 ? (
+            <div className="pp-muted pp-small">暂无本机自动快照，对话或修改桌宠后将自动创建。</div>
+          ) : (
+            <div className="pp-stack">
+              {autoBackups.map((b, idx) => (
+                <div key={b.id} className="pp-row">
+                  <div className="pp-grow">
+                    <div className="pp-small">
+                      {idx === 0 ? '最新快照' : '历史快照'} · {relativeTime(b.at)}
+                    </div>
+                    <div className="pp-muted pp-small">
+                      {b.sessionsCount} 个会话 · {b.memoryCount} 条记忆 · {formatBytes(b.bytes)}
+                    </div>
+                  </div>
+                  <Button small variant="soft" disabled={autoBackupBusy} onClick={() => setConfirmRestoreId(b.id)}>
+                    恢复
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 配置与插件快照（AI 热改安全回滚） */}
       <div className="pp-card pp-stack">
@@ -120,6 +190,38 @@ export function DataPage(): React.JSX.Element {
           </Button>
         </div>
       </div>
+
+      {confirmRestoreId && (
+        <Sheet
+          title="从本机快照恢复数据？"
+          onClose={() => setConfirmRestoreId(null)}
+          footer={
+            <>
+              <Button variant="soft" onClick={() => setConfirmRestoreId(null)}>
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                disabled={autoBackupBusy}
+                onClick={() => {
+                  const targetId = confirmRestoreId;
+                  setConfirmRestoreId(null);
+                  void app.restoreFromNativeBackup(targetId).then((r) => {
+                    if (r.ok) setMessage(`已恢复 ${r.sessions ?? 0} 个会话`);
+                    else setMessage(`恢复失败：${r.error || '未知错误'}`);
+                  });
+                }}
+              >
+                确认恢复
+              </Button>
+            </>
+          }
+        >
+          <p className="pp-muted pp-small">
+            将把该快照中的会话、桌宠配置/资源与结构化记忆合并写回本地数据库；你当前已配置的模型供应商会保持不变。
+          </p>
+        </Sheet>
+      )}
 
       {confirmClear && (
         <Sheet

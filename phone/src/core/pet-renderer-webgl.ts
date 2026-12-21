@@ -182,7 +182,7 @@ export class PetWebGLRenderer {
       img.src = src;
     };
 
-    if (rawUrl.startsWith('temp:') && this.resolveTempUrl) {
+    if ((rawUrl.startsWith('temp:') || rawUrl.startsWith('pet-asset:')) && this.resolveTempUrl) {
       void this.resolveTempUrl(rawUrl)
         .then((resolved) => {
           if (resolved) uploadImg(resolved);

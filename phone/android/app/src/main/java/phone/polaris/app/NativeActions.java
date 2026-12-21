@@ -119,7 +119,9 @@ final class NativeActions {
                 "permission.request", "photo.take", "data.save", "file.pick", "keep_awake", "window.fullscreen",
                 "proactive.schedule", "proactive.cancel", "proactive.consume_pending",
                 "proactive.sync_snapshot", "proactive.drain_inbox",
-                "plugin.save", "plugin.remove", "plugin.list"));
+                "plugin.save", "plugin.remove", "plugin.list",
+                "backup.save", "backup.list", "backup.read", "backup.delete",
+                "backup.asset_put", "backup.asset_list", "backup.asset_get"));
         list.addAll(PhoneControlActions.ACTIONS);
         list.addAll(BrowserEngine.ACTIONS);
         return list;
@@ -127,6 +129,11 @@ final class NativeActions {
 
     private static final Pattern PLUGIN_ID_RE = Pattern.compile("^[a-z][a-z0-9_-]{1,31}$");
     private static final int MAX_PLUGIN_FILE_BYTES = 2 * 1024 * 1024;
+    private static final Pattern BACKUP_ID_RE = Pattern.compile("^[a-zA-Z0-9_-]{4,64}$");
+    private static final int MAX_BACKUP_BYTES = 48 * 1024 * 1024;
+    private static final int MAX_BACKUP_KEEP = 5;
+    private static final int MAX_BACKUP_ASSET_BYTES = 15 * 1024 * 1024;
+    private static final Object BACKUP_LOCK = new Object();
 
     private static final String CHANNEL = "polaris";
     private static final String CHANNEL_CHATROOM = "polaris_chatroom";
@@ -230,6 +237,13 @@ final class NativeActions {
             case "plugin.save": io.execute(() -> pluginSave(args, cb)); break;
             case "plugin.remove": io.execute(() -> pluginRemove(args, cb)); break;
             case "plugin.list": io.execute(() -> pluginList(cb)); break;
+            case "backup.save": io.execute(() -> backupSave(args, cb)); break;
+            case "backup.list": io.execute(() -> backupList(cb)); break;
+            case "backup.read": io.execute(() -> backupRead(args, cb)); break;
+            case "backup.delete": io.execute(() -> backupDelete(args, cb)); break;
+            case "backup.asset_put": io.execute(() -> backupAssetPut(args, cb)); break;
+            case "backup.asset_list": io.execute(() -> backupAssetList(cb)); break;
+            case "backup.asset_get": io.execute(() -> backupAssetGet(args, cb)); break;
             default:
                 if (!phoneCtrl.handle(action, args, cb) && (browserEngine == null || !browserEngine.handle(action, args, cb))) {
                     cb.fail(UNSUPPORTED, "这台设备不支持「" + action + "」");
@@ -1553,6 +1567,334 @@ final class NativeActions {
             }
         }
         return f.delete();
+    }
+
+    // ------------------------------------------------------------ 本机自动快照备份与桌宠资产镜像
+
+    private File backupsRootDir() throws IOException {
+        File dir = new File(context.getFilesDir(), "backups");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("无法创建备份目录");
+        }
+        return dir.getCanonicalFile();
+    }
+
+    private File backupAssetsRootDir() throws IOException {
+        File dir = new File(backupsRootDir(), "pet-assets");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("无法创建桌宠资产备份目录");
+        }
+        return dir.getCanonicalFile();
+    }
+
+    private static void atomicWriteBytes(File target, byte[] bytes) throws IOException {
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            throw new IOException("无法创建目标目录");
+        }
+        File tmp = new File(parent, target.getName() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            fos.write(bytes);
+            fos.flush();
+            try {
+                fos.getFD().sync();
+            } catch (Exception ignored) {
+            }
+        }
+        if (target.exists() && !target.delete()) {
+            // 某些文件系统不允许覆盖 rename，先删失败时仍尝试 renameTo
+        }
+        if (!tmp.renameTo(target)) {
+            // 回退直接覆盖并清理临时文件
+            try (FileOutputStream fos = new FileOutputStream(target)) {
+                fos.write(bytes);
+                fos.flush();
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        }
+    }
+
+    private static byte[] readFileBytes(File f, int maxBytes) throws IOException {
+        if (!f.exists() || !f.isFile()) return null;
+        if (f.length() > maxBytes) throw new IOException("文件超过大小上限");
+        ByteArrayOutputStream bos = new ByteArrayOutputStream((int) Math.max(256, Math.min(f.length(), 1024 * 1024)));
+        byte[] buf = new byte[16 * 1024];
+        try (FileInputStream fis = new FileInputStream(f)) {
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+                if (bos.size() > maxBytes) throw new IOException("文件超过大小上限");
+            }
+        }
+        return bos.toByteArray();
+    }
+
+    private JSONArray loadBackupIndexLocked(File root) {
+        File idxFile = new File(root, "index.json");
+        try {
+            byte[] raw = readFileBytes(idxFile, 2 * 1024 * 1024);
+            if (raw == null || raw.length == 0) return new JSONArray();
+            return new JSONArray(new String(raw, StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void saveBackupIndexLocked(File root, JSONArray arr) throws IOException {
+        File idxFile = new File(root, "index.json");
+        atomicWriteBytes(idxFile, arr.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 原子保存一份核心数据快照到 filesDir/backups/ 并自动滚动保留最近 5 份。 */
+    private void backupSave(JSONObject args, Callback cb) {
+        String text = args.optString("json", "");
+        if (text.isEmpty()) {
+            cb.fail(BAD_REQUEST, "缺少备份内容 json");
+            return;
+        }
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_BACKUP_BYTES) {
+            cb.fail(BAD_REQUEST, "单份备份超过上限（48MB）");
+            return;
+        }
+        long now = System.currentTimeMillis();
+        String id = "core_" + now;
+        int sessionsCount = Math.max(0, args.optInt("sessionsCount", 0));
+        int petCustomCount = Math.max(0, args.optInt("petCustomCount", 0));
+        int memoryCount = Math.max(0, args.optInt("memoryCount", 0));
+        String reason = args.optString("reason", "auto");
+        if (reason.length() > 64) reason = reason.substring(0, 64);
+
+        synchronized (BACKUP_LOCK) {
+            try {
+                File root = backupsRootDir();
+                File target = new File(root, id + ".json");
+                atomicWriteBytes(target, bytes);
+
+                JSONObject entry = obj(
+                        "id", id,
+                        "at", now,
+                        "bytes", bytes.length,
+                        "sessionsCount", sessionsCount,
+                        "petCustomCount", petCustomCount,
+                        "memoryCount", memoryCount,
+                        "reason", reason
+                );
+                JSONArray prev = loadBackupIndexLocked(root);
+                JSONArray next = new JSONArray();
+                next.put(entry);
+                int kept = 1;
+                for (int i = 0; i < prev.length(); i++) {
+                    JSONObject item = prev.optJSONObject(i);
+                    if (item == null) continue;
+                    String oldId = item.optString("id", "");
+                    if (!BACKUP_ID_RE.matcher(oldId).matches() || oldId.equals(id)) continue;
+                    File oldFile = new File(root, oldId + ".json");
+                    if (!oldFile.exists()) continue;
+                    if (kept < MAX_BACKUP_KEEP) {
+                        next.put(item);
+                        kept++;
+                    } else {
+                        //noinspection ResultOfMethodCallIgnored
+                        oldFile.delete();
+                    }
+                }
+                saveBackupIndexLocked(root, next);
+                ok(cb, () -> obj("entry", entry, "count", next.length()));
+            } catch (Exception e) {
+                cb.fail(FAILED, "保存本机备份失败：" + e.getMessage());
+            }
+        }
+    }
+
+    /** 列出 filesDir/backups/ 中仍有效的核心快照（按最新在前）。 */
+    private void backupList(Callback cb) {
+        synchronized (BACKUP_LOCK) {
+            try {
+                File root = backupsRootDir();
+                JSONArray prev = loadBackupIndexLocked(root);
+                JSONArray valid = new JSONArray();
+                for (int i = 0; i < prev.length(); i++) {
+                    JSONObject item = prev.optJSONObject(i);
+                    if (item == null) continue;
+                    String id = item.optString("id", "");
+                    if (!BACKUP_ID_RE.matcher(id).matches()) continue;
+                    File f = new File(root, id + ".json");
+                    if (!f.exists() || !f.isFile()) continue;
+                    valid.put(item);
+                }
+                ok(cb, () -> obj("backups", valid));
+            } catch (Exception e) {
+                cb.fail(FAILED, "读取本机备份列表失败：" + e.getMessage());
+            }
+        }
+    }
+
+    /** 读取指定（或最新）快照的 JSON 原文。 */
+    private void backupRead(JSONObject args, Callback cb) {
+        String wantedId = args.optString("id", "").trim();
+        synchronized (BACKUP_LOCK) {
+            try {
+                File root = backupsRootDir();
+                String targetId = wantedId;
+                if (targetId.isEmpty()) {
+                    JSONArray list = loadBackupIndexLocked(root);
+                    for (int i = 0; i < list.length(); i++) {
+                        JSONObject item = list.optJSONObject(i);
+                        if (item == null) continue;
+                        String cid = item.optString("id", "");
+                        if (BACKUP_ID_RE.matcher(cid).matches() && new File(root, cid + ".json").isFile()) {
+                            targetId = cid;
+                            break;
+                        }
+                    }
+                }
+                if (!BACKUP_ID_RE.matcher(targetId).matches()) {
+                    cb.fail(UNAVAILABLE, "未找到可用的本机快照");
+                    return;
+                }
+                File f = new File(root, targetId + ".json").getCanonicalFile();
+                if (!f.getPath().startsWith(root.getPath() + File.separator) || !f.isFile()) {
+                    cb.fail(UNAVAILABLE, "指定的本机快照不存在");
+                    return;
+                }
+                byte[] bytes = readFileBytes(f, MAX_BACKUP_BYTES);
+                if (bytes == null) {
+                    cb.fail(UNAVAILABLE, "指定的本机快照不存在");
+                    return;
+                }
+                final String finalId = targetId;
+                final String content = new String(bytes, StandardCharsets.UTF_8);
+                ok(cb, () -> obj("id", finalId, "json", content, "bytes", bytes.length));
+            } catch (Exception e) {
+                cb.fail(FAILED, "读取本机快照失败：" + e.getMessage());
+            }
+        }
+    }
+
+    /** 删除指定本机快照。 */
+    private void backupDelete(JSONObject args, Callback cb) {
+        String id = args.optString("id", "").trim();
+        if (!BACKUP_ID_RE.matcher(id).matches()) {
+            cb.fail(BAD_REQUEST, "无效快照 id");
+            return;
+        }
+        synchronized (BACKUP_LOCK) {
+            try {
+                File root = backupsRootDir();
+                File f = new File(root, id + ".json").getCanonicalFile();
+                boolean removed = f.getPath().startsWith(root.getPath() + File.separator) && f.exists() && f.delete();
+                JSONArray prev = loadBackupIndexLocked(root);
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < prev.length(); i++) {
+                    JSONObject item = prev.optJSONObject(i);
+                    if (item != null && !id.equals(item.optString("id", ""))) next.put(item);
+                }
+                saveBackupIndexLocked(root, next);
+                ok(cb, () -> obj("id", id, "removed", removed));
+            } catch (Exception e) {
+                cb.fail(FAILED, "删除本机快照失败：" + e.getMessage());
+            }
+        }
+    }
+
+    private File resolveBackupAssetFile(String rel) throws IOException {
+        if (rel == null || rel.isEmpty() || rel.contains("..") || rel.contains("\\") || rel.startsWith("/") || rel.contains("\0")) {
+            throw new IOException("非法资产相对路径");
+        }
+        File root = backupAssetsRootDir();
+        File target = new File(root, rel).getCanonicalFile();
+        if (!target.getPath().startsWith(root.getPath() + File.separator)) {
+            throw new IOException("非法资产越界路径");
+        }
+        return target;
+    }
+
+    /** 增量镜像单个桌宠二进制资产（base64）到 filesDir/backups/pet-assets/<rel>。 */
+    private void backupAssetPut(JSONObject args, Callback cb) {
+        String rel = args.optString("rel", "").trim();
+        String base64 = args.optString("data", "");
+        String mime = args.optString("mime", "image/png");
+        if (rel.isEmpty() || base64.isEmpty()) {
+            cb.fail(BAD_REQUEST, "缺少 rel 或 data");
+            return;
+        }
+        synchronized (BACKUP_LOCK) {
+            try {
+                byte[] decoded = Base64.decode(base64, Base64.DEFAULT);
+                if (decoded.length > MAX_BACKUP_ASSET_BYTES) {
+                    cb.fail(BAD_REQUEST, "单个资产超过 15MB 上限");
+                    return;
+                }
+                File target = resolveBackupAssetFile(rel);
+                atomicWriteBytes(target, decoded);
+                File metaFile = resolveBackupAssetFile(rel + ".meta.json");
+                atomicWriteBytes(metaFile, obj("mime", mime, "bytes", decoded.length, "at", System.currentTimeMillis()).toString().getBytes(StandardCharsets.UTF_8));
+                ok(cb, () -> obj("rel", rel, "bytes", decoded.length));
+            } catch (Exception e) {
+                cb.fail(FAILED, "镜像桌宠资产失败：" + e.getMessage());
+            }
+        }
+    }
+
+    /** 列出原生目录中已镜像的全部桌宠资产相对路径。 */
+    private void backupAssetList(Callback cb) {
+        synchronized (BACKUP_LOCK) {
+            try {
+                File root = backupAssetsRootDir();
+                JSONArray all = new JSONArray();
+                collectRelativeFiles(root, "", all);
+                JSONArray filtered = new JSONArray();
+                for (int i = 0; i < all.length(); i++) {
+                    String rel = all.optString(i, "");
+                    if (!rel.isEmpty() && !rel.endsWith(".meta.json") && !rel.endsWith(".tmp")) {
+                        filtered.put(rel);
+                    }
+                }
+                ok(cb, () -> obj("assets", filtered));
+            } catch (Exception e) {
+                cb.fail(FAILED, "列出桌宠资产镜像失败：" + e.getMessage());
+            }
+        }
+    }
+
+    /** 读取单个原生桌宠资产镜像（返回 base64 与 mime）。 */
+    private void backupAssetGet(JSONObject args, Callback cb) {
+        String rel = args.optString("rel", "").trim();
+        if (rel.isEmpty()) {
+            cb.fail(BAD_REQUEST, "缺少 rel");
+            return;
+        }
+        synchronized (BACKUP_LOCK) {
+            try {
+                File target = resolveBackupAssetFile(rel);
+                byte[] bytes = readFileBytes(target, MAX_BACKUP_ASSET_BYTES);
+                if (bytes == null) {
+                    cb.fail(UNAVAILABLE, "未找到镜像资产：" + rel);
+                    return;
+                }
+                String mime = rel.toLowerCase(Locale.ROOT).endsWith(".webp") ? "image/webp"
+                        : rel.toLowerCase(Locale.ROOT).endsWith(".jpg") || rel.toLowerCase(Locale.ROOT).endsWith(".jpeg") ? "image/jpeg"
+                        : "image/png";
+                try {
+                    File metaFile = resolveBackupAssetFile(rel + ".meta.json");
+                    byte[] metaRaw = readFileBytes(metaFile, 16 * 1024);
+                    if (metaRaw != null) {
+                        JSONObject meta = new JSONObject(new String(metaRaw, StandardCharsets.UTF_8));
+                        String m = meta.optString("mime", "");
+                        if (!m.isEmpty()) mime = m;
+                    }
+                } catch (Exception ignored) {
+                }
+                final String finalMime = mime;
+                final String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                ok(cb, () -> obj("rel", rel, "mime", finalMime, "data", b64, "bytes", bytes.length));
+            } catch (Exception e) {
+                cb.fail(FAILED, "读取桌宠资产镜像失败：" + e.getMessage());
+            }
+        }
     }
 
     // ------------------------------------------------------------ 小工具

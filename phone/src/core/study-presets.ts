@@ -244,7 +244,7 @@ export const BUILTIN_STUDY_TEMPLATES: BuiltinTemplateMeta[] = [
   },
 ];
 
-function safeJson(obj: unknown): string {
+export function safeJson(obj: unknown): string {
   return JSON.stringify(obj)
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
@@ -252,7 +252,7 @@ function safeJson(obj: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
-function escHtml(s: string): string {
+export function escHtml(s: string): string {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -261,7 +261,7 @@ function escHtml(s: string): string {
 }
 
 /** 注入沙箱内的零 eval / 零 new Function 数学表达式解析器（100% 兼容严格无 unsafe-eval 的 SANDBOX_CSP） */
-const SAFE_EXPR_RUNTIME = `
+export const SAFE_EXPR_RUNTIME = `
 function evalSafeExpr(expr, scope){
   var s=String(expr||'0').replace(/Math\\./g,'');
   var i=0, n=s.length;

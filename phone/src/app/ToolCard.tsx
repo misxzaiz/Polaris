@@ -112,6 +112,7 @@ export function CardRenderer({ card, onAsk }: { card: ToolCardData; onAsk?: (tex
           height={card.data.height}
           appId={card.data.appId}
           pluginId={card.data.pluginId}
+          templateId={card.data.templateId}
           initialData={card.data.initialData}
         />
       )}

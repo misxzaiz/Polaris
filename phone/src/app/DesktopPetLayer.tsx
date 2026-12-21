@@ -23,6 +23,7 @@ import {
 } from '../core/pet-engine.ts';
 import { PetWebGLRenderer } from '../core/pet-renderer-webgl.ts';
 import { resolvePetLayout } from '../core/pet-proportion.ts';
+import { isStoredAssetUrl } from '../core/backup.ts';
 import { equipPartOnCharacter, getAllMotions, getAllParts, getAllRigs, unequipPartOnCharacter } from '../core/pet.ts';
 import type { PetIntent, WorldEvent, WorldPercept } from '../core/pet-types.ts';
 import { app } from './controller.ts';
@@ -101,7 +102,7 @@ export function DesktopPetLayer(): React.JSX.Element | null {
       setResolvedAvatarUrl('');
       return;
     }
-    if (!rawAvatarSrc.startsWith('temp:')) {
+    if (!isStoredAssetUrl(rawAvatarSrc)) {
       setResolvedAvatarUrl(rawAvatarSrc);
       return;
     }
@@ -180,10 +181,10 @@ export function DesktopPetLayer(): React.JSX.Element | null {
         window.dispatchEvent(new CustomEvent('polaris:ask', { detail: intent.prompt }));
       } else if (intent.type === 'equip_part' && ch && rig) {
         const updated = equipPartOnCharacter(ch, rig, intent.slot, intent.part, 'add');
-        void app.savePetBundle({ ...b, characters: b.characters.map((x) => (x.id === ch.id ? updated : x)) });
+        void app.savePetBundle({ ...b, characters: b.characters.map((x) => (x.id === ch.id ? updated : x)) }).catch(() => {});
       } else if (intent.type === 'unequip_slot' && ch) {
         const updated = unequipPartOnCharacter(ch, intent.slot, intent.partId);
-        void app.savePetBundle({ ...b, characters: b.characters.map((x) => (x.id === ch.id ? updated : x)) });
+        void app.savePetBundle({ ...b, characters: b.characters.map((x) => (x.id === ch.id ? updated : x)) }).catch(() => {});
       } else if (intent.type === 'switch_outfit' && ch) {
         const hit = ch.outfits.find((o) => o.id === intent.outfitId || o.name === intent.outfitId);
         if (hit) {
@@ -194,7 +195,7 @@ export function DesktopPetLayer(): React.JSX.Element | null {
             activeOutfitId: hit.id,
             updatedAt: Date.now(),
           };
-          void app.savePetBundle({ ...b, characters: b.characters.map((x) => (x.id === ch.id ? updated : x)) });
+          void app.savePetBundle({ ...b, characters: b.characters.map((x) => (x.id === ch.id ? updated : x)) }).catch(() => {});
         }
       }
     }
@@ -225,7 +226,7 @@ export function DesktopPetLayer(): React.JSX.Element | null {
         if (matchedRule?.driveDelta) {
           const nextDrives = applyDriveDelta(ch.drives, matchedRule.driveDelta);
           const nextChars = b.characters.map((x) => (x.id === ch.id ? { ...x, drives: nextDrives } : x));
-          void app.savePetBundle({ ...b, characters: nextChars }, true);
+          app.savePetDrivesDebounced(nextChars);
         }
       }
       if (ev.kind === 'pet.tap' || ev.kind === 'pet.pat_head' || ev.kind === 'pet.drag_start') {

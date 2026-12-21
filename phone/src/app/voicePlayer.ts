@@ -53,6 +53,7 @@ export interface VoicePlayerSnapshot {
 export interface VoicePlayerHost {
   getBridge(): NativeBridge | null;
   getTtsConfig(): TtsConfig;
+  getShowIntermediateText?: () => boolean;
   getSessionMessages(sessionId: string): Msg[];
   getSessionTitle(sessionId: string): string;
   isSessionStreaming(sessionId: string): boolean;
@@ -229,6 +230,7 @@ export class PhoneVoicePlayer {
       skipTables: cfg.skipTables,
       skipSceneTags: cfg.skipSceneTags,
       customReplacements: cfg.customReplacements,
+      showIntermediateText: this.host.getShowIntermediateText?.() ?? true,
     });
   }
 

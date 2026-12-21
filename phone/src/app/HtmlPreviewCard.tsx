@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { extractJsonStringField } from '../core/htmltext.ts';
+import { isAnyBuiltinTemplateId } from '../core/panel-templates.ts';
 import { SandboxedAppFrame } from './SandboxedAppFrame.tsx';
 import { useFullscreenLayer } from './useFullscreenLayer.ts';
 import { Icon } from './ui.tsx';
@@ -24,15 +25,20 @@ export interface HtmlPreviewProps {
   height?: number;
   appId?: string;
   pluginId?: string;
+  templateId?: string;
   initialData?: unknown;
 }
 
-export function HtmlPreviewCard({ title, html, streaming = false, height, appId, pluginId, initialData }: HtmlPreviewProps): React.JSX.Element {
+export function HtmlPreviewCard({ title, html, streaming = false, height, appId, pluginId, templateId, initialData }: HtmlPreviewProps): React.JSX.Element {
   const bridgeKind = useStore(app.store, (s) => s.bridgeKind);
   const defaultHeight = useStore(app.store, (s) => s.settings.ui.defaultCardHeight);
   const [tab, setTab] = useState<'preview' | 'code'>('preview');
   const [collapsed, setCollapsed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [tplId, setTplId] = useState('');
+  const [tplName, setTplName] = useState('');
+  const [tplHint, setTplHint] = useState('');
   const [copied, setCopied] = useState(false);
   const [frameHeight, setFrameHeight] = useState<number>(height ?? defaultHeight);
   const [follow, setFollow] = useState(true);
@@ -98,10 +104,37 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
   const askIterate = (): void => {
     if (fullscreen) exitFs(false);
     app.closePanelHub();
+    const tplPart = templateId ? `，模板: ${templateId}` : '';
     const hint = appId
-      ? `请基于应用「${title}」（appId: ${appId}）继续优化修改：`
-      : `请优化修改上面这个「${title}」HTML 交互页面：`;
+      ? `请基于应用「${title}」（appId: ${appId}${tplPart}）继续优化修改：`
+      : `请优化修改上面这个「${title}」HTML 交互页面${tplPart ? `（${tplPart.slice(1)}）` : ''}：`;
     window.dispatchEvent(new CustomEvent('polaris:ask', { detail: hint }));
+  };
+
+  const canSaveAsTemplate = !streaming && !!html.trim() && (!templateId || !isAnyBuiltinTemplateId(templateId));
+
+  const saveAsTemplate = async (): Promise<void> => {
+    const id = tplId.trim().toLowerCase() || `tpl_${Date.now().toString(36).slice(-5)}`;
+    const name = tplName.trim() || title || id;
+    try {
+      await app.registerStudyTemplate({
+        id,
+        name,
+        desc: `从交互面板「${title || '未命名'}」沉淀的可复用模板`,
+        dataHint: tplHint.trim() || '任意 JSON 对象，模板内通过 window.polaris.getData() 读入',
+        html,
+        sampleData: initialData && typeof initialData === 'object' && !Array.isArray(initialData)
+          ? (initialData as Record<string, unknown>)
+          : undefined,
+      });
+      setSaveTplOpen(false);
+      setMoreOpen(false);
+      setTplId('');
+      setTplName('');
+      setTplHint('');
+    } catch (e) {
+      app.toast(e instanceof Error ? e.message : String(e), 'error');
+    }
   };
 
   return (
@@ -111,6 +144,7 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
           <Icon name="code" size={14} />
           <span className="pp-html-title-text">{title || 'HTML 预览'}</span>
           {streaming && <span className="pp-html-live">流式</span>}
+          {!streaming && templateId && <span className="pp-html-live">模板·{templateId}</span>}
         </span>
         <div className="pp-html-actions">
           <button
@@ -155,6 +189,18 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
                 <button type="button" className="pp-mini-btn" onClick={() => { copyCode(); setMoreOpen(false); }}>
                   {copied ? '已复制' : '复制源码'}
                 </button>
+                {canSaveAsTemplate && (
+                  <button
+                    type="button"
+                    className={`pp-mini-btn${saveTplOpen ? ' on' : ''}`}
+                    onClick={() => {
+                      if (!tplName) setTplName(title || '');
+                      setSaveTplOpen((v) => !v);
+                    }}
+                  >
+                    存为模板
+                  </button>
+                )}
                 {appId && (
                   <button
                     type="button"
@@ -173,6 +219,35 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
               {collapsed ? '展开' : '收起'}
             </button>
           </div>
+          {saveTplOpen && canSaveAsTemplate && (
+            <div className="pp-stack" style={{ marginTop: 8 }}>
+              <div className="pp-row">
+                <input
+                  className="pp-input pp-grow"
+                  value={tplId}
+                  onChange={(e) => setTplId(e.target.value)}
+                  placeholder="模板 ID（如 weather_card）"
+                />
+                <input
+                  className="pp-input pp-grow"
+                  value={tplName}
+                  onChange={(e) => setTplName(e.target.value)}
+                  placeholder="模板中文名"
+                />
+              </div>
+              <div className="pp-row">
+                <input
+                  className="pp-input pp-grow"
+                  value={tplHint}
+                  onChange={(e) => setTplHint(e.target.value)}
+                  placeholder="data 数据格式提示（给 AI 复用看，可选）"
+                />
+                <button type="button" className="pp-mini-btn on" onClick={() => void saveAsTemplate()}>
+                  保存模板
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

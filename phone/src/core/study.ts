@@ -11,6 +11,12 @@ import type { PromptMode } from './settings.ts';
 import { panelRuntime } from './panel-runtime.ts';
 import { newId } from './sessions.ts';
 import { BUILTIN_STUDY_TEMPLATES, buildPresetStageHtml, type StudyPresetKind, type StudyPresetSpec } from './study-presets.ts';
+import {
+  buildPanelTemplateHtml,
+  isAnyBuiltinTemplateId,
+  isBuiltinPanelTemplateId,
+  type PanelTemplateSpec,
+} from './panel-templates.ts';
 
 export const STUDY_NS = 'study';
 export const STUDY_PANEL_ID = 'study:stage';
@@ -183,7 +189,7 @@ export async function upsertStudyTemplate(
 ): Promise<StudyTemplate> {
   const id = input.id.trim().toLowerCase();
   if (!TEMPLATE_ID_RE.test(id)) throw new Error('模板 ID 需为小写字母开头的 2~32 位字母/数字/下划线/连字符');
-  if (BUILTIN_IDS.has(id)) throw new Error(`「${id}」是内置模板 ID，请换一个自定义 ID`);
+  if (isAnyBuiltinTemplateId(id)) throw new Error(`「${id}」是内置模板 ID，请换一个自定义 ID`);
   const html = (input.html || '').trim();
   if (!html) throw new Error('模板 HTML 不能为空');
   const now = Date.now();
@@ -212,7 +218,7 @@ export async function removeStudyTemplate(kv: StudyKv, id: string): Promise<bool
   return true;
 }
 
-/** 统一解析模板 ID + 纯数据，零延迟产出可直接渲染的 html 与 stageData */
+/** 统一解析模板 ID + 纯数据，零延迟产出可直接渲染的 html 与 stageData（互通演播台 6 套 + 交互面板 5 套 + 自定义模板库） */
 export async function resolveTemplateStage(
   kv: StudyKv,
   templateId: string,
@@ -226,10 +232,14 @@ export async function resolveTemplateStage(
     const spec = { ...data, kind, title, challenge } as StudyPresetSpec;
     return { html: buildPresetStageHtml(spec), presetKind: kind, stageData: data };
   }
+  if (isBuiltinPanelTemplateId(tid)) {
+    const spec = { ...data, kind: tid, title, ...(challenge && !data.subtitle ? { subtitle: challenge } : {}) } as PanelTemplateSpec;
+    return { html: buildPanelTemplateHtml(spec), stageData: data };
+  }
   const customs = await loadStudyTemplates(kv);
   const hit = customs.find((t) => t.id === tid);
   if (!hit) {
-    throw new Error(`找不到模板「${tid}」（可用内置模板：${[...BUILTIN_IDS].join('/')}，或先调 study_template 注册）`);
+    throw new Error(`找不到模板「${tid}」（可用内置模板：${[...BUILTIN_IDS].join('/')} 或 table/checklist/dashboard/timeline/calc，或先调 study_template 注册）`);
   }
   return { html: hit.html, stageData: { ...data, _title: title, ...(challenge ? { _challenge: challenge } : {}) } };
 }

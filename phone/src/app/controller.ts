@@ -17,6 +17,7 @@ import {
   type CapStatus,
 } from '../core/capabilities.ts';
 import { panelRuntime } from '../core/panel-runtime.ts';
+import { buildCustomTemplatesPromptHint, resolvePanelTemplate } from '../core/panel-templates.ts';
 import { buildExtendedCapabilities, type ConfigSnapshot } from '../core/self-ops.ts';
 import {
   isPrivateUrl,
@@ -151,6 +152,28 @@ import {
   sheetToCsv,
   type SheetTabData,
 } from '../core/media.ts';
+import {
+  MAX_AUTO_BACKUP_BYTES,
+  PET_ASSETS_NS,
+  PET_ASSET_PREFIX,
+  collectPetAssetUrls,
+  countCustomPetCharacters,
+  detectStorageAnomaly,
+  hasCustomizedPetBundle,
+  isStoredAssetUrl,
+  loadDataSentinel,
+  markSessionsExplicitlyCleared,
+  normalizePetAssetRel,
+  rewritePetAssetUrls,
+  serializeBackupWithSizeGuard,
+  shouldAllowAutoBackup,
+  toPetAssetPath,
+  updateDataSentinel,
+  type InitErrorDetail,
+  type NativeBackupEntry,
+  type StorageAnomalyInfo,
+  type StorageHealthInfo,
+} from '../core/backup.ts';
 import {
   PET_NS,
   buildAnimeSpriteGenPrompt,
@@ -578,6 +601,11 @@ export function formatOverlayPlainText(raw: string, maxChars = 900): string {
 export interface AppState {
   ready: boolean;
   initError: string | null;
+  initErrorDetail: InitErrorDetail | null;
+  storageAnomaly: StorageAnomalyInfo | null;
+  storageHealth: StorageHealthInfo | null;
+  autoBackups: NativeBackupEntry[];
+  autoBackupBusy: boolean;
   settings: Settings;
   sessions: SessionMeta[];
   sessionId: string | null;
@@ -728,6 +756,11 @@ export class AppController {
   readonly store: Store<AppState> = createStore<AppState>({
     ready: false,
     initError: null,
+    initErrorDetail: null,
+    storageAnomaly: null,
+    storageHealth: null,
+    autoBackups: [],
+    autoBackupBusy: false,
     // 读已存设置而不是纯默认值：启动画面到 init 完成之间就是用这份初始值上色的。
     // 若用默认值，默认主题一旦与用户保存的不同，每次冷启动都会先闪一下默认主题再跳回去。
     // 读不到存储时（如测试环境没有 localStorage）loadSettings 自会回落到默认值。
@@ -875,6 +908,7 @@ export class AppController {
       const vp = new PhoneVoicePlayer({
         getBridge: () => this.bridge,
         getTtsConfig: () => this.state.settings.tts,
+        getShowIntermediateText: () => this.state.settings.ui.chrome.showIntermediateText,
         getSessionMessages: (sid) => (sid === this.state.sessionId ? this.state.messages : []),
         getSessionTitle: (sid) => this.state.sessions.find((s) => s.id === sid)?.title || 'Polaris 对话',
         isSessionStreaming: (sid) => !!this.state.turns[sid],
@@ -919,6 +953,30 @@ export class AppController {
   private memoryDreamer: MemoryDreamer | null = null;
   private memoryUnsub: (() => void) | null = null;
   private reflectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 按 sessionId 串行化 SessionDoc 的读-改-写，防止流式草稿、自动压缩与终态回复互相覆盖 */
+  private sessionWriteChains = new Map<string, Promise<unknown>>();
+  private autoBackupTimer: ReturnType<typeof setTimeout> | undefined;
+  private autoBackupDirty = false;
+  private autoBackupLastAt = 0;
+  private autoBackupInFlight = false;
+  private explicitSessionsCleared = false;
+  private petDrivesTimer: ReturnType<typeof setTimeout> | undefined;
+  private pendingPetDrivesChars: PetCharacterDoc[] | null = null;
+
+  private withSessionLock<T>(sid: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.sessionWriteChains.get(sid) ?? Promise.resolve();
+    const job = prev.catch(() => undefined).then(fn);
+    const tail = job.then(
+      () => {
+        if (this.sessionWriteChains.get(sid) === tail) this.sessionWriteChains.delete(sid);
+      },
+      () => {
+        if (this.sessionWriteChains.get(sid) === tail) this.sessionWriteChains.delete(sid);
+      },
+    );
+    this.sessionWriteChains.set(sid, tail);
+    return job;
+  }
 
   get state(): AppState {
     return this.store.get();
@@ -929,17 +987,40 @@ export class AppController {
   async init(repo: SessionRepo, kv: Kv = LOCAL_KV): Promise<void> {
     this.repo = repo;
     this.kv = kv;
+    this.store.set({ initError: null, initErrorDetail: null, storageAnomaly: null });
     const settings = loadSettings(kv);
     const legacyMemory = this.loadMemory();
     const snapshots = this.loadSnapshots();
     this.bridge = await detectBridge();
     this.setupMemoryEngine(repo);
-    await this.memoryStore.init().catch(() => undefined);
-    if (legacyMemory.length > 0) {
-      await this.memoryStore.migrateLegacyStrings(legacyMemory).catch(() => 0);
+
+    // 先静默加载 IndexedDB 记忆，避免空库阶段 emit() 提前把 localStorage['polaris-phone.memory'] 覆写成 []
+    let memoryLoadFailed = false;
+    try {
+      await this.memoryStore.init({ silent: true });
+    } catch (e) {
+      memoryLoadFailed = true;
+      console.error('[polaris-phone] 长期记忆加载失败', e);
     }
-    const syncedMemory = this.memoryStore.getLegacyStrings();
+    let memoryMigrateFailed = false;
+    if (!memoryLoadFailed && legacyMemory.length > 0) {
+      try {
+        await this.memoryStore.migrateLegacyStrings(legacyMemory);
+      } catch (e) {
+        memoryMigrateFailed = true;
+        console.error('[polaris-phone] 旧记忆镜像迁移失败（保留 localStorage 原镜像）', e);
+      }
+    }
     const memorySnapshot = this.memoryStore.getSnapshot();
+    // 只有加载与迁移均未失败，或内存中确实已有活跃记忆时，才同步回写 MEMORY_KEY 镜像
+    const syncedMemory =
+      !memoryLoadFailed && !memoryMigrateFailed
+        ? this.memoryStore.getLegacyStrings()
+        : legacyMemory;
+    if (!memoryLoadFailed && !memoryMigrateFailed && (syncedMemory.length > 0 || legacyMemory.length === 0)) {
+      this.memoryStore.flushEmit();
+    }
+
     this.computer = createComputerClient(
       () => {
         const c = this.state.settings.computer;
@@ -959,25 +1040,99 @@ export class AppController {
     } catch {
       /* ignore */
     }
-    const [sessions, artifacts, galleryItems, galleryPersonas] = await Promise.all([
-      repo.list(),
-      repo.listArtifacts ? repo.listArtifacts().catch(() => [] as ArtifactDoc[]) : Promise.resolve([] as ArtifactDoc[]),
-      repo.listGalleryItems ? repo.listGalleryItems().catch(() => [] as GalleryItemDoc[]) : Promise.resolve([] as GalleryItemDoc[]),
-      repo.listGalleryPersonas ? repo.listGalleryPersonas().catch(() => [] as GalleryPersonaDoc[]) : Promise.resolve([] as GalleryPersonaDoc[]),
+
+    // 核心会话列表读取必须成功（抛错交由启动门控展示错误页，绝不假装空库）
+    const sessions = await repo.list();
+    const partialErrors: string[] = [];
+    const safeLoadList = async <T>(label: string, fn?: () => Promise<T[]>): Promise<T[]> => {
+      if (!fn) return [];
+      try {
+        return await fn();
+      } catch (e) {
+        partialErrors.push(`${label}读取失败(${this.errorText(e)})`);
+        console.error(`[polaris-phone] ${label}读取失败`, e);
+        return [];
+      }
+    };
+    const [artifacts, galleryItems, galleryPersonas] = await Promise.all([
+      safeLoadList('应用架', repo.listArtifacts ? () => repo.listArtifacts!() : undefined),
+      safeLoadList('画廊', repo.listGalleryItems ? () => repo.listGalleryItems!() : undefined),
+      safeLoadList('形象图库', repo.listGalleryPersonas ? () => repo.listGalleryPersonas!() : undefined),
     ]);
-    this.store.set({ sessions, artifacts, galleryItems, galleryPersonas, inbox: this.pendingInbox(), ready: true });
-    this.store.set({ recorderPrefs: loadRecorderPrefs(kv) });
-    void this.loadPhoneControlState();
-    void this.loadPetState();
-    void this.loadChatroomState(true);
-    void this.refreshScreenRecorder();
+
+    let loadedPet: PetStoreBundle | null = null;
     try {
-      void navigator.storage?.persist?.().catch(() => {});
+      loadedPet = await this.loadPetState();
+    } catch (e) {
+      partialErrors.push(`桌宠读取失败(${this.errorText(e)})`);
+      console.error('[polaris-phone] 桌宠状态加载失败', e);
+    }
+
+    // 启动空库哨兵检测：区分“首次使用”与“IndexedDB 被静默重建为空库”
+    const sentinel = loadDataSentinel(kv);
+    const observed = {
+      sessionsCount: sessions.length,
+      hasCustomPet: hasCustomizedPetBundle(loadedPet),
+      petEnabled: Boolean(loadedPet?.prefs.enabled),
+      memoriesCount: memorySnapshot.items.length,
+    };
+    const anomaly = detectStorageAnomaly(sentinel, observed);
+
+    const nextWarning = partialErrors.length
+      ? `部分本地数据读取异常：${partialErrors.join('；')}。请勿卸载应用，建议先在设置 → 数据中查看本机快照。`
+      : memoryLoadFailed || memoryMigrateFailed
+        ? '长期记忆存储读写异常，已保留原 localStorage 镜像，建议尽快重启或检查存储空间。'
+        : null;
+
+    this.store.set({
+      sessions,
+      artifacts,
+      galleryItems,
+      galleryPersonas,
+      inbox: this.pendingInbox(),
+      storageAnomaly: anomaly,
+      ...(nextWarning && !this.state.warning ? { warning: nextWarning } : {}),
+      ready: true,
+    });
+    this.store.set({ recorderPrefs: loadRecorderPrefs(kv) });
+    void this.loadPhoneControlState().catch((e) => console.error('[polaris-phone] 手机中枢状态加载失败', e));
+    void this.loadChatroomState(true).catch((e) => console.error('[polaris-phone] 聊天室状态加载失败', e));
+    void this.refreshScreenRecorder().catch(() => {});
+
+    if (anomaly) {
+      console.error('[polaris-phone] 检测到本地数据空库异常', anomaly);
+      void this.refreshAutoBackups();
+    } else {
+      // 仅在正常读出非空数据时刷新哨兵，避免空库覆盖真实历史标记
+      if (observed.sessionsCount > 0 || observed.hasCustomPet || observed.petEnabled || observed.memoriesCount > 0) {
+        updateDataSentinel(kv, observed);
+      }
+      if (loadedPet) {
+        void this.migrateLegacyPetTempAssets(loadedPet).catch((e) => {
+          console.warn('[polaris-phone] 迁移桌宠旧 temp: 资产失败', e);
+        });
+      }
+      void this.refreshAutoBackups();
+    }
+
+    try {
+      void navigator.storage?.persist?.().catch(() => false).finally(() => {
+        void this.refreshStorageHealth();
+      });
     } catch {
       /* ignore */
     }
-    const last = kv.get(LAST_KEY);
-    if (last && sessions.some((s) => s.id === last)) await this.selectSession(last);
+    if (!anomaly) {
+      const last = kv.get(LAST_KEY);
+      if (last && sessions.some((s) => s.id === last)) {
+        try {
+          await this.selectSession(last);
+        } catch (e) {
+          console.error('[polaris-phone] 恢复上次会话失败', e);
+          this.toast(`恢复上次会话失败：${this.errorText(e)}`, 'error');
+        }
+      }
+    }
     void this.refreshCapsOnStart();
     this.startEventPolling();
     this.syncGalleryTimer();
@@ -1483,6 +1638,7 @@ export class AppController {
       removePlugin: (id) => this.removePlugin(id),
       saveArtifact: (doc) => this.saveArtifact(doc),
       listArtifacts: () => this.listArtifacts(),
+      templateKv: this.studyKv(),
       openPanel: (panelId, mode, props) => {
         if (mode === 'dock') {
           this.updateSettings({
@@ -2524,17 +2680,20 @@ export class AppController {
   /** 删除单条消息（不打断其他消息） */
   async deleteMessage(sessionId: string, msgId: string): Promise<void> {
     if (!this.repo || this.state.turns[sessionId]) return;
-    const doc = await this.repo.get(sessionId);
-    if (!doc) return;
-    const nextMsgs = doc.messages.filter((m) => m.id !== msgId);
-    if (nextMsgs.length === doc.messages.length) return;
-    doc.messages = nextMsgs;
-    doc.updatedAt = Date.now();
-    await this.repo.put(doc);
-    this.clearFollowup(sessionId);
-    if (this.state.sessionId === sessionId) this.store.set({ messages: [...doc.messages] });
-    this.refreshSessionInsight(doc);
+    await this.withSessionLock(sessionId, async () => {
+      const doc = await this.repo!.get(sessionId);
+      if (!doc) return;
+      const nextMsgs = doc.messages.filter((m) => m.id !== msgId);
+      if (nextMsgs.length === doc.messages.length) return;
+      doc.messages = nextMsgs;
+      doc.updatedAt = Date.now();
+      await this.repo!.put(doc);
+      this.clearFollowup(sessionId);
+      if (this.state.sessionId === sessionId) this.store.set({ messages: [...doc.messages] });
+      this.refreshSessionInsight(doc);
+    });
     await this.syncList();
+    this.scheduleAutoBackup('chat-edit');
   }
 
   /** 编辑某条用户消息并截断其后消息重新生成 */
@@ -2542,20 +2701,24 @@ export class AppController {
     if (!this.repo || this.state.turns[sessionId]) return;
     const clean = newText.trim();
     if (!clean) return;
-    const doc = await this.repo.get(sessionId);
-    if (!doc) return;
-    const idx = doc.messages.findIndex((m) => m.id === msgId && m.role === 'user');
-    if (idx < 0) return;
-    const orig = doc.messages[idx];
-    const updatedContent: UserContent =
-      typeof orig.content === 'string'
-        ? clean
-        : [{ type: 'text', text: clean }, ...orig.content.filter((p) => p.type !== 'text')];
-    doc.messages = [...doc.messages.slice(0, idx), { ...orig, content: updatedContent, at: Date.now() }];
-    if (idx === 0) doc.title = titleFrom(updatedContent);
-    doc.updatedAt = Date.now();
-    await this.repo.put(doc);
-    if (this.state.sessionId === sessionId) this.store.set({ messages: [...doc.messages] });
+    let updatedContent: UserContent | null = null;
+    await this.withSessionLock(sessionId, async () => {
+      const doc = await this.repo!.get(sessionId);
+      if (!doc) return;
+      const idx = doc.messages.findIndex((m) => m.id === msgId && m.role === 'user');
+      if (idx < 0) return;
+      const orig = doc.messages[idx];
+      updatedContent =
+        typeof orig.content === 'string'
+          ? clean
+          : [{ type: 'text', text: clean }, ...orig.content.filter((p) => p.type !== 'text')];
+      doc.messages = [...doc.messages.slice(0, idx), { ...orig, content: updatedContent, at: Date.now() }];
+      if (idx === 0) doc.title = titleFrom(updatedContent);
+      doc.updatedAt = Date.now();
+      await this.repo!.put(doc);
+      if (this.state.sessionId === sessionId) this.store.set({ messages: [...doc.messages] });
+    });
+    if (updatedContent === null) return;
     await this.syncList();
     await this.send(updatedContent, { resend: true, sessionId });
   }
@@ -2752,11 +2915,14 @@ export class AppController {
 
   async renameSession(id: string, title: string): Promise<void> {
     if (!this.repo) return;
-    const doc = await this.repo.get(id);
-    if (!doc) return;
-    doc.title = title.trim() || doc.title;
-    await this.repo.put(doc);
+    await this.withSessionLock(id, async () => {
+      const doc = await this.repo!.get(id);
+      if (!doc) return;
+      doc.title = title.trim() || doc.title;
+      await this.repo!.put(doc);
+    });
     await this.syncList();
+    this.scheduleAutoBackup('chat-rename');
   }
 
   async lockSessionProvider(id: string, providerId: string | null): Promise<void> {
@@ -2842,27 +3008,65 @@ export class AppController {
     });
     if (this.state.sessionId === id) await this.selectSession(null);
     await this.syncList();
+    if (this.state.sessions.length === 0) {
+      this.explicitSessionsCleared = true;
+      markSessionsExplicitlyCleared(this.kv);
+    } else {
+      this.scheduleAutoBackup('chat-delete');
+    }
   }
 
   private async syncList(): Promise<void> {
     if (!this.repo) return;
-    this.store.set({ sessions: await this.repo.list() });
+    const sessions = await this.repo.list();
+    this.store.set({ sessions });
+    if (sessions.length > 0 && !this.state.storageAnomaly) {
+      this.explicitSessionsCleared = false;
+      updateDataSentinel(this.kv, { sessionsCount: sessions.length });
+    }
+  }
+
+  private formatStorageError(e: unknown, fallbackPrefix = '本地存储写入失败'): string {
+    const name = e instanceof Error ? e.name : '';
+    const msg = this.errorText(e);
+    if (name === 'QuotaExceededError' || /quota/i.test(msg)) {
+      return `${fallbackPrefix}：手机可用存储空间不足（QuotaExceededError），请先清理画廊或临时文件后重试`;
+    }
+    if (name === 'InvalidStateError' || /closing|closed/i.test(msg)) {
+      return `${fallbackPrefix}：本地数据库连接已中断（${name || 'InvalidStateError'}），请重试或重启应用`;
+    }
+    return `${fallbackPrefix}：${msg}`;
   }
 
   // ------------------------------------------------------------ 对话（多会话并发流式）
 
-  async send(content: UserContent, opts: { resend?: boolean; sessionId?: string; maxStepsOverride?: number } = {}): Promise<void> {
-    if (!this.repo || !this.bridge) return;
+  async send(content: UserContent, opts: { resend?: boolean; sessionId?: string; maxStepsOverride?: number } = {}): Promise<boolean> {
+    if (!this.repo || !this.bridge) {
+      this.toast('应用尚未初始化完成，请稍后重试', 'error');
+      return false;
+    }
+    if (this.state.storageAnomaly) {
+      this.toast('本地数据处于异常恢复态，请先完成快照恢复或确认继续后再发送', 'error');
+      return false;
+    }
     const targetSessionId = opts.sessionId !== undefined ? opts.sessionId : this.state.sessionId;
-    if (targetSessionId && this.state.turns[targetSessionId]) return;
+    if (targetSessionId && this.state.turns[targetSessionId]) return false;
 
-    let doc: SessionDoc | null = targetSessionId ? await this.repo.get(targetSessionId) : null;
+    let doc: SessionDoc | null = null;
+    try {
+      doc = targetSessionId ? await this.repo.get(targetSessionId) : null;
+    } catch (e) {
+      console.error('[polaris-phone] 读取会话失败', e);
+      this.toast(this.formatStorageError(e, '读取当前对话失败'), 'error');
+      return false;
+    }
+
     const resolved = resolveActiveModel(this.state.settings, doc?.modelRef, doc?.providerId);
     const problem = resolved ? validateProvider(resolved.provider) : '还没有配置模型服务，先去「模型服务」添加一个';
     if (!resolved || problem) {
       this.toast(problem ?? '模型服务配置不完整', 'error');
       this.openSettings('models');
-      return;
+      return false;
     }
 
     const now = Date.now();
@@ -2890,19 +3094,36 @@ export class AppController {
     if (doc.messages.filter((m) => m.role === 'user').length === 1) doc.title = titleFrom(doc.messages[0].content);
     doc.updatedAt = now;
     this.clearFollowup(doc.id);
-    await this.repo.put(doc);
-    if (isCurrentView && doc.studyMode && (!this.state.studyState || this.state.studyState.sessionId !== doc.id)) {
-      const existingStudy = await loadStudyState(this.studyKv(), doc.id).catch(() => null);
-      const st = existingStudy ?? createStudyState(doc.id, doc.title, this.state.settings.study.style);
+
+    const preparedDoc = doc;
+    try {
+      await this.withSessionLock(preparedDoc.id, async () => {
+        await this.repo!.put(preparedDoc);
+      });
+    } catch (e) {
+      console.error('[polaris-phone] 保存用户消息失败', e);
+      this.toast(this.formatStorageError(e, '消息未能保存到本地存储'), 'error');
+      return false;
+    }
+
+    if (isCurrentView && preparedDoc.studyMode && (!this.state.studyState || this.state.studyState.sessionId !== preparedDoc.id)) {
+      const existingStudy = await loadStudyState(this.studyKv(), preparedDoc.id).catch(() => null);
+      const st = existingStudy ?? createStudyState(preparedDoc.id, preparedDoc.title, this.state.settings.study.style);
       if (!existingStudy) await saveStudyState(this.studyKv(), st).catch(() => undefined);
       this.store.set({ studyState: st, studyActive: true });
     }
     if (isCurrentView) {
-      this.kv.set(LAST_KEY, doc.id);
-      this.store.set({ sessionId: doc.id, messages: [...doc.messages], page: 'chat', drawerOpen: false });
+      this.kv.set(LAST_KEY, preparedDoc.id);
+      this.store.set({ sessionId: preparedDoc.id, messages: [...preparedDoc.messages], page: 'chat', drawerOpen: false });
     }
-    await this.syncList();
-    await this.runTurn(doc, resolved.provider, resolved.model, resolved.effort, opts.maxStepsOverride);
+    try {
+      await this.syncList();
+    } catch (e) {
+      console.warn('[polaris-phone] 刷新会话列表失败', e);
+    }
+    this.scheduleAutoBackup('chat-user');
+    await this.runTurn(preparedDoc, resolved.provider, resolved.model, resolved.effort, opts.maxStepsOverride);
+    return true;
   }
 
   async relay(req: RelayRequest): Promise<Response> {
@@ -3198,84 +3419,122 @@ export class AppController {
     const ac = new AbortController();
     this.aborts.set(sid, ac);
     this.pendingBuffers.set(sid, { text: '', reasoning: '' });
+    let turnActive = true;
+    let draftPersistInFlight = false;
+    let lastPersistedDigest = '';
 
-    // 发送前检查是否触发自动摘要压缩
-    const policy = clampCtxPolicy(doc.ctxPolicy ?? this.state.settings.ctxPolicy);
-    const windowTokens = model.capabilities.maxInputTokens || 64_000;
-    const preInsight = this.computeSessionInsight(doc);
-    if (policy.autoCompact && !doc.compact?.exhausted && preInsight.usedTokens >= Math.floor(windowTokens * policy.threshold)) {
-      const cr = await this.compactSession(sid);
-      if (cr.ok) {
-        const refreshed = await this.repo.get(sid);
-        if (refreshed) doc = refreshed;
-      }
-    }
-
-    const initTurn: TurnState = {
-      sessionId: sid,
-      assistantId: newId('m'),
-      text: '',
-      reasoning: '',
-      tools: [],
-      blocks: [],
-      approval: null,
-      startedAt: Date.now(),
-      firstTokenAt: 0,
-    };
-    this.setSessionTurn(sid, () => initTurn);
-    this.keepAwake(true);
-
-    const flushMs = this.state.settings.runtime.streamFlushMs;
-    const draftPersistMs = this.state.settings.runtime.streamDraftPersistMs;
-
-    const flush = (): void => {
+    const releasePreTurnResources = (reason?: unknown): void => {
+      turnActive = false;
       const timer = this.flushTimers.get(sid);
       if (timer !== undefined) {
         window.clearTimeout(timer);
         this.flushTimers.delete(sid);
       }
-      const buf = this.pendingBuffers.get(sid);
-      if (!buf || (!buf.text && !buf.reasoning)) return;
-      const t = buf.text;
-      const r = buf.reasoning;
-      buf.text = '';
-      buf.reasoning = '';
-      this.setSessionTurn(sid, (x) =>
-        x ? { ...x, text: x.text + t, reasoning: x.reasoning + r, firstTokenAt: x.firstTokenAt || Date.now() } : null,
-      );
-    };
-
-    const scheduleFlush = (): void => {
-      if (this.flushTimers.has(sid)) return;
-      this.flushTimers.set(sid, window.setTimeout(flush, flushMs));
-    };
-
-    let lastPersistAt = Date.now();
-    const persistStreamDraft = async (): Promise<void> => {
-      if (!this.repo) return;
-      const curTurn = this.state.turns[sid];
-      if (!curTurn || (!curTurn.text && !curTurn.tools.length)) return;
-      try {
-        const latest = (await this.repo.get(sid)) ?? doc;
-        const draftMsg: Msg = {
-          id: curTurn.assistantId,
-          role: 'assistant',
-          at: curTurn.startedAt,
-          content: curTurn.text,
-          reasoning: curTurn.reasoning || undefined,
-          tools: curTurn.tools.length ? curTurn.tools : undefined,
-          blocks: curTurn.blocks.length ? curTurn.blocks : undefined,
-          ...(curTurn.usage ? { usage: curTurn.usage } : {}),
-        };
-        const idx = latest.messages.findIndex((m) => m.id === draftMsg.id);
-        if (idx >= 0) latest.messages[idx] = draftMsg;
-        else latest.messages.push(draftMsg);
-        latest.updatedAt = Date.now();
-        await this.repo.put(latest);
-      } catch {
-        /* ignore */
+      this.pendingBuffers.delete(sid);
+      if (this.aborts.get(sid) === ac) this.aborts.delete(sid);
+      this.setSessionTurn(sid, () => null);
+      const staleQ = this.approvalQueues.get(sid);
+      if (staleQ) {
+        for (const item of staleQ) item.resolve(false);
+        this.approvalQueues.delete(sid);
+      }
+      if (this.aborts.size === 0) this.keepAwake(false);
+      if (reason !== undefined) {
+        console.error('[polaris-phone] 对话启动前置步骤异常', reason);
+        this.toast(`本轮对话未能启动：${this.errorText(reason)}`, 'error');
       }
     };
+
+    try {
+      // 发送前检查是否触发自动摘要压缩
+      const policy = clampCtxPolicy(doc.ctxPolicy ?? this.state.settings.ctxPolicy);
+      const windowTokens = model.capabilities.maxInputTokens || 64_000;
+      const preInsight = this.computeSessionInsight(doc);
+      if (policy.autoCompact && !doc.compact?.exhausted && preInsight.usedTokens >= Math.floor(windowTokens * policy.threshold)) {
+        const cr = await this.compactSession(sid).catch((e) => ({ ok: false as const, error: this.errorText(e) }));
+        if (cr.ok) {
+          const refreshed = await this.repo.get(sid).catch(() => null);
+          if (refreshed) doc = refreshed;
+        }
+      }
+
+      const initTurn: TurnState = {
+        sessionId: sid,
+        assistantId: newId('m'),
+        text: '',
+        reasoning: '',
+        tools: [],
+        blocks: [],
+        approval: null,
+        startedAt: Date.now(),
+        firstTokenAt: 0,
+      };
+      this.setSessionTurn(sid, () => initTurn);
+      this.keepAwake(true);
+
+      const flushMs = this.state.settings.runtime.streamFlushMs;
+      const draftPersistMs = this.state.settings.runtime.streamDraftPersistMs;
+
+      const flush = (): void => {
+        const timer = this.flushTimers.get(sid);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          this.flushTimers.delete(sid);
+        }
+        const buf = this.pendingBuffers.get(sid);
+        if (!buf || (!buf.text && !buf.reasoning)) return;
+        const t = buf.text;
+        const r = buf.reasoning;
+        buf.text = '';
+        buf.reasoning = '';
+        this.setSessionTurn(sid, (x) =>
+          x ? { ...x, text: x.text + t, reasoning: x.reasoning + r, firstTokenAt: x.firstTokenAt || Date.now() } : null,
+        );
+      };
+
+      const scheduleFlush = (): void => {
+        if (this.flushTimers.has(sid)) return;
+        this.flushTimers.set(sid, window.setTimeout(flush, flushMs));
+      };
+
+      let lastPersistAt = Date.now();
+      const persistStreamDraft = async (): Promise<void> => {
+        if (!this.repo || !turnActive || draftPersistInFlight) return;
+        const curTurn = this.state.turns[sid];
+        if (!curTurn || curTurn.assistantId !== initTurn.assistantId || (!curTurn.text && !curTurn.tools.length)) return;
+        const digest = `${curTurn.text.length}:${curTurn.reasoning.length}:${curTurn.tools.length}`;
+        if (digest === lastPersistedDigest) return;
+        draftPersistInFlight = true;
+        try {
+          await this.withSessionLock(sid, async () => {
+            // 若进入锁时回合已结束，绝对不要用旧草稿覆盖已落盘的终态回复
+            if (!turnActive || !this.repo) return;
+            const snapTurn = this.state.turns[sid];
+            if (!snapTurn || snapTurn.assistantId !== initTurn.assistantId) return;
+            const latest = (await this.repo.get(sid)) ?? doc;
+            const draftMsg: Msg = {
+              id: snapTurn.assistantId,
+              role: 'assistant',
+              at: snapTurn.startedAt,
+              content: snapTurn.text,
+              reasoning: snapTurn.reasoning || undefined,
+              tools: snapTurn.tools.length ? snapTurn.tools : undefined,
+              blocks: snapTurn.blocks.length ? snapTurn.blocks : undefined,
+              ...(snapTurn.usage ? { usage: snapTurn.usage } : {}),
+            };
+            const idx = latest.messages.findIndex((m) => m.id === draftMsg.id);
+            if (idx >= 0) latest.messages[idx] = draftMsg;
+            else latest.messages.push(draftMsg);
+            latest.updatedAt = Date.now();
+            await this.repo.put(latest);
+            lastPersistedDigest = `${snapTurn.text.length}:${snapTurn.reasoning.length}:${snapTurn.tools.length}`;
+          });
+        } catch (e) {
+          console.warn('[polaris-phone] 流式草稿暂存失败', e);
+        } finally {
+          draftPersistInFlight = false;
+        }
+      };
 
     const { settings, device, capStatus, memory } = this.state;
     const vision = !!model.capabilities.vision;
@@ -3303,6 +3562,7 @@ export class AppController {
         )
       : '';
     let studyHint = '';
+    let panelTemplatesHint = '';
     const studyActive = workMode !== 'computer' && (!!doc.studyMode || (sid === this.state.sessionId && this.state.studyActive));
     if (studyActive && capEnabled(settings, 'study')) {
       const [st, customTemplates] = await Promise.all([
@@ -3312,6 +3572,9 @@ export class AppController {
         loadStudyTemplates(this.studyKv()).catch(() => [] as StudyTemplate[]),
       ]);
       studyHint = buildStudySystemPrompt(st, settings.study, settings.promptMode, customTemplates);
+    } else if (workMode !== 'computer' && settings.promptMode === 'full' && capEnabled(settings, 'html_preview')) {
+      const customTemplates = await loadStudyTemplates(this.studyKv()).catch(() => [] as StudyTemplate[]);
+      panelTemplatesHint = buildCustomTemplatesPromptHint(customTemplates);
     }
     const petHint =
       workMode !== 'computer' && this.state.petBundle?.prefs.enabled && capEnabled(settings, 'pet')
@@ -3328,7 +3591,7 @@ export class AppController {
           recentSuggestions: this.recentFollowups,
         })
       : '';
-    const extraSystem = [novelSceneHint, studyHint, petHint, followupHint].filter(Boolean).join('\n\n') || undefined;
+    const extraSystem = [novelSceneHint, studyHint, panelTemplatesHint, petHint, followupHint].filter(Boolean).join('\n\n') || undefined;
     const visibleCaps = this.state.caps
       .filter((c) => {
         if (!capEnabled(settings, c.id) || capStatus[c.id]?.available === false) return false;
@@ -3509,33 +3772,35 @@ export class AppController {
         // mid-loop 压缩落盘：避免下一轮丢弃本次摘要重复烧 token
         if (out.ok && out.summary && this.repo) {
           try {
-            const curDoc = await this.repo.get(sid);
-            if (curDoc) {
-              const prevStart = curDoc.compact?.coveredUntilMsgId
-                ? Math.max(0, curDoc.messages.findIndex((m) => m.id === curDoc.compact!.coveredUntilMsgId) + 1)
-                : 0;
-              const prevSlice = curDoc.messages.slice(prevStart);
-              const cut = selectMsgCompactCut(prevSlice, policy.keepRecent);
-              const coveredId = cut?.coveredUntilMsgId ?? curDoc.compact?.coveredUntilMsgId ?? prevSlice[0]?.id ?? '';
-              if (coveredId) {
-                const rec: CompactRecord = {
-                  at: Date.now(),
-                  removedMessages: out.removedMessages ?? 0,
-                  tokensBefore: out.tokensBefore ?? estTok,
-                  tokensAfter: out.tokensAfter ?? 0,
-                  summary: out.summary,
-                };
-                curDoc.compact = {
-                  summary: out.summary,
-                  coveredUntilMsgId: coveredId,
-                  records: [...(curDoc.compact?.records ?? []), rec].slice(-8),
-                  exhausted: false,
-                  roundsSinceCompact: 0,
-                };
-                await this.repo.put(curDoc);
-                this.refreshSessionInsight(curDoc);
+            await this.withSessionLock(sid, async () => {
+              const curDoc = await this.repo!.get(sid);
+              if (curDoc) {
+                const prevStart = curDoc.compact?.coveredUntilMsgId
+                  ? Math.max(0, curDoc.messages.findIndex((m) => m.id === curDoc.compact!.coveredUntilMsgId) + 1)
+                  : 0;
+                const prevSlice = curDoc.messages.slice(prevStart);
+                const cut = selectMsgCompactCut(prevSlice, policy.keepRecent);
+                const coveredId = cut?.coveredUntilMsgId ?? curDoc.compact?.coveredUntilMsgId ?? prevSlice[0]?.id ?? '';
+                if (coveredId) {
+                  const rec: CompactRecord = {
+                    at: Date.now(),
+                    removedMessages: out.removedMessages ?? 0,
+                    tokensBefore: out.tokensBefore ?? estTok,
+                    tokensAfter: out.tokensAfter ?? 0,
+                    summary: out.summary!,
+                  };
+                  curDoc.compact = {
+                    summary: out.summary!,
+                    coveredUntilMsgId: coveredId,
+                    records: [...(curDoc.compact?.records ?? []), rec].slice(-8),
+                    exhausted: false,
+                    roundsSinceCompact: 0,
+                  };
+                  await this.repo!.put(curDoc);
+                  this.refreshSessionInsight(curDoc);
+                }
               }
-            }
+            });
           } catch {
             /* 落盘失败不影响当前轮继续 */
           }
@@ -3866,26 +4131,30 @@ export class AppController {
         ).catch(() => undefined);
       }
     }
+    turnActive = false;
     let latestMessages: Msg[] = [...doc.messages.filter((m) => m.id !== msg.id), msg];
     try {
-      const latest = (await this.repo.get(sid)) ?? doc;
-      const idx = latest.messages.findIndex((m) => m.id === msg.id);
-      if (idx >= 0) latest.messages[idx] = msg;
-      else latest.messages.push(msg);
-      latestMessages = [...latest.messages];
-      // EMA 校准 tokPerChar，并检查压缩后熔断条件
-      if (lastRealPromptTokens > 0) {
-        latest.tokPerChar = learnTokPerChar(latest.tokPerChar, wireEst.chars, lastRealPromptTokens);
-        if (latest.compact && latest.compact.roundsSinceCompact !== undefined) {
-          latest.compact.roundsSinceCompact += 1;
-          if (latest.compact.roundsSinceCompact >= 1 && lastRealPromptTokens >= Math.floor(windowTokens * policy.threshold)) {
-            latest.compact.exhausted = true;
+      const { latest, sessions } = await this.withSessionLock(sid, async () => {
+        const curLatest = (await this.repo!.get(sid)) ?? doc;
+        const idx = curLatest.messages.findIndex((m) => m.id === msg.id);
+        if (idx >= 0) curLatest.messages[idx] = msg;
+        else curLatest.messages.push(msg);
+        // EMA 校准 tokPerChar，并检查压缩后熔断条件
+        if (lastRealPromptTokens > 0) {
+          curLatest.tokPerChar = learnTokPerChar(curLatest.tokPerChar, wireEst.chars, lastRealPromptTokens);
+          if (curLatest.compact && curLatest.compact.roundsSinceCompact !== undefined) {
+            curLatest.compact.roundsSinceCompact += 1;
+            if (curLatest.compact.roundsSinceCompact >= 1 && lastRealPromptTokens >= Math.floor(windowTokens * policy.threshold)) {
+              curLatest.compact.exhausted = true;
+            }
           }
         }
-      }
-      latest.updatedAt = Date.now();
-      await this.repo.put(latest);
-      const sessions = await this.repo.list();
+        curLatest.updatedAt = Date.now();
+        await this.repo!.put(curLatest);
+        const nextSessions = await this.repo!.list();
+        return { latest: curLatest, sessions: nextSessions };
+      });
+      latestMessages = [...latest.messages];
       const finalInsight = this.computeSessionInsight(latest);
       this.store.set((s) => {
         const nextTurns = { ...s.turns };
@@ -3897,6 +4166,11 @@ export class AppController {
           ...(s.sessionId === sid ? { turn: null, messages: [...latest.messages] } : {}),
         };
       });
+      if (sessions.length > 0 && !this.state.storageAnomaly) {
+        this.explicitSessionsCleared = false;
+        updateDataSentinel(this.kv, { sessionsCount: sessions.length });
+        this.scheduleAutoBackup('chat-reply');
+      }
     } catch (e) {
       this.store.set((s) => {
         const nextTurns = { ...s.turns };
@@ -3906,7 +4180,7 @@ export class AppController {
           ...(s.sessionId === sid ? { turn: null, messages: [...s.messages.filter((m) => m.id !== msg.id), msg] } : {}),
         };
       });
-      this.toast(`这条回复没能保存：${this.errorText(e)}`, 'error');
+      this.toast(this.formatStorageError(e, '这条回复没能保存'), 'error');
     } finally {
       if (this.aborts.get(sid) === ac) this.aborts.delete(sid);
       const staleQ = this.approvalQueues.get(sid);
@@ -4166,6 +4440,9 @@ export class AppController {
         // 专用快模型模式，或主模型漏吐 <followup> 标签时，异步兜底单发
         void this.generateFollowup(sid, msg.id, latestMessages);
       }
+    }
+    } catch (fatalErr) {
+      releasePreTurnResources(fatalErr);
     }
   }
 
@@ -5189,9 +5466,19 @@ export class AppController {
     return list;
   }
 
-  async saveArtifact(input: { id?: string; title: string; html: string; pinned?: boolean; sessionId?: string }): Promise<ArtifactDoc> {
+  async saveArtifact(input: {
+    id?: string;
+    title: string;
+    html: string;
+    pinned?: boolean;
+    sessionId?: string;
+    templateId?: string;
+    templateData?: Record<string, unknown>;
+  }): Promise<ArtifactDoc> {
     const now = Date.now();
     const existing = input.id && this.repo?.getArtifact ? await this.repo.getArtifact(input.id) : null;
+    const nextTemplateId = input.templateId !== undefined ? input.templateId : existing?.templateId;
+    const nextTemplateData = input.templateData !== undefined ? input.templateData : existing?.templateData;
     const doc: ArtifactDoc = {
       id: existing?.id ?? input.id ?? newId('app'),
       title: input.title.trim() || existing?.title || '未命名应用',
@@ -5201,6 +5488,8 @@ export class AppController {
       version: (existing?.version ?? 0) + 1,
       pinned: input.pinned ?? existing?.pinned ?? false,
       sessionId: input.sessionId ?? existing?.sessionId,
+      ...(nextTemplateId ? { templateId: nextTemplateId } : {}),
+      ...(nextTemplateData ? { templateData: nextTemplateData } : {}),
     };
     if (this.repo?.putArtifact) {
       await this.repo.putArtifact(doc);
@@ -5284,6 +5573,10 @@ export class AppController {
         /* ignore */
       }
       this.store.set({ memorySnapshot: snap, memory: legacy });
+      if (snap.items.length > 0 && !this.state.storageAnomaly && this.state.ready) {
+        updateDataSentinel(this.kv, { memoriesCount: snap.items.length });
+        this.scheduleAutoBackup('memory');
+      }
     });
 
     this.memoryDreamer = new MemoryDreamer({
@@ -5559,6 +5852,12 @@ export class AppController {
     loop();
     const onVisible = (): void => {
       if (document.visibilityState === 'hidden') {
+        if (this.pendingPetDrivesChars) {
+          this.flushPendingPetDrives();
+        }
+        if (this.autoBackupDirty && !this.state.storageAnomaly) {
+          void this.runAutoBackupNow('background', { force: false });
+        }
         const pending = this.findPendingInteractive(this.activeCrossAppSessionId ?? this.overlayChatSessionId ?? this.state.sessionId);
         if (pending && this.state.crossAppTask?.mode !== 'interactive') {
           this.pushInteractiveToOverlay(pending.sessionId, pending.payload, false);
@@ -5954,6 +6253,16 @@ export class AppController {
       }
       if (Object.keys(bucket).length) pluginKv[ns] = bucket;
     }
+    // 导出桌宠专属持久化图片资产（pet-assets），确保导出再导入后自建桌宠与动作包零裂图
+    const petAssets: Record<string, { mime: string; data: string }> = {};
+    const petAssetKeys = await this.pluginKvKeys(PET_ASSETS_NS).catch(() => [] as string[]);
+    for (const k of petAssetKeys) {
+      const val = await this.pluginKvGet(PET_ASSETS_NS, k).catch(() => undefined);
+      if (val && typeof val === 'object' && typeof (val as { data?: unknown }).data === 'string') {
+        const rec = val as { mime?: string; data: string };
+        petAssets[k] = { mime: rec.mime || 'image/png', data: rec.data };
+      }
+    }
     return JSON.stringify(
       {
         app: 'polaris-phone',
@@ -5965,6 +6274,7 @@ export class AppController {
         plugins,
         artifacts,
         pluginKv,
+        ...(Object.keys(petAssets).length ? { petAssets } : {}),
         sessions: docs,
       },
       null,
@@ -5979,7 +6289,7 @@ export class AppController {
     return sessionToMarkdown(doc);
   }
 
-  async importData(json: string): Promise<number> {
+  async importData(json: string, opts: { preserveExistingSettings?: boolean } = {}): Promise<number> {
     if (!this.repo) throw new Error('未就绪');
     const data = JSON.parse(json) as {
       sessions?: SessionDoc[];
@@ -5989,6 +6299,7 @@ export class AppController {
       plugins?: unknown[];
       artifacts?: ArtifactDoc[];
       pluginKv?: Record<string, Record<string, unknown>>;
+      petAssets?: Record<string, { mime?: string; data?: string }>;
     };
     if (!Array.isArray(data.sessions)) throw new Error('这不是 Polaris Phone 的备份文件');
     let n = 0;
@@ -6011,7 +6322,10 @@ export class AppController {
     }
     if (data.settings) {
       const cur = this.state.settings;
-      this.updateSettings(normalizeSettings({ ...cur, ...data.settings, computer: cur.computer }), '导入备份');
+      const keepCur = opts.preserveExistingSettings && cur.providers.length > 0;
+      if (!keepCur) {
+        this.updateSettings(normalizeSettings({ ...cur, ...data.settings, computer: cur.computer }), '导入备份');
+      }
     }
     if (Array.isArray(data.plugins)) {
       for (const p of data.plugins) this.installPlugin(p);
@@ -6031,12 +6345,34 @@ export class AppController {
         }
       }
     }
+    if (data.petAssets && typeof data.petAssets === 'object') {
+      for (const [rel, item] of Object.entries(data.petAssets)) {
+        if (!item || typeof item.data !== 'string' || !item.data) continue;
+        try {
+          const cleanRel = normalizePetAssetRel(rel);
+          await this.pluginKvSet(PET_ASSETS_NS, cleanRel, { mime: item.mime || 'image/png', data: item.data, at: Date.now() });
+          this.mirrorPetAssetToNative(cleanRel, item.mime || 'image/png', item.data);
+        } catch {
+          /* ignore invalid key */
+        }
+      }
+    }
     if (data.memoryV2 && typeof data.memoryV2 === 'object') {
       await this.memoryStore.mergeImportPayload(data.memoryV2).catch(() => undefined);
     } else if (Array.isArray(data.memory)) {
       await this.memoryStore.mergeImportPayload(data.memory.filter((x): x is string => typeof x === 'string')).catch(() => undefined);
     }
+    await this.loadPetState().catch(() => undefined);
+    this.explicitSessionsCleared = false;
     await this.syncList();
+    if (!this.state.storageAnomaly) {
+      updateDataSentinel(this.kv, {
+        sessionsCount: this.state.sessions.length,
+        hasCustomPet: hasCustomizedPetBundle(this.state.petBundle),
+        petEnabled: Boolean(this.state.petBundle?.prefs.enabled),
+        memoriesCount: this.state.memorySnapshot.items.length,
+      });
+    }
     return n;
   }
 
@@ -6045,9 +6381,211 @@ export class AppController {
     this.stop(null);
     this.stopNovel(null);
     await this.repo.clear();
+    this.explicitSessionsCleared = true;
+    markSessionsExplicitlyCleared(this.kv);
     this.store.set({ queuedBySession: {}, queuedTexts: [], ctxBySession: {} });
     await this.selectSession(null);
     await this.syncList();
+  }
+
+  // ------------------------------------------------------------ 存储健康与本机自动安全快照
+
+  async refreshStorageHealth(): Promise<StorageHealthInfo | null> {
+    if (typeof navigator === 'undefined' || !navigator.storage) return null;
+    try {
+      const [persisted, est] = await Promise.all([
+        typeof navigator.storage.persisted === 'function' ? navigator.storage.persisted().catch(() => null) : Promise.resolve(null),
+        typeof navigator.storage.estimate === 'function' ? navigator.storage.estimate().catch(() => null) : Promise.resolve(null),
+      ]);
+      const usageBytes = typeof est?.usage === 'number' && Number.isFinite(est.usage) ? est.usage : null;
+      const quotaBytes = typeof est?.quota === 'number' && Number.isFinite(est.quota) && est.quota > 0 ? est.quota : null;
+      const ratio = usageBytes !== null && quotaBytes !== null ? Math.min(1, usageBytes / quotaBytes) : null;
+      const info: StorageHealthInfo = { persisted, usageBytes, quotaBytes, ratio, checkedAt: Date.now() };
+      this.store.set({ storageHealth: info });
+      return info;
+    } catch {
+      return null;
+    }
+  }
+
+  async refreshAutoBackups(): Promise<NativeBackupEntry[]> {
+    if (!this.bridge || !this.supports('backup.list')) return [];
+    try {
+      const res = await this.bridge.native<{ backups?: NativeBackupEntry[] }>('backup.list');
+      const list = Array.isArray(res?.backups) ? res.backups : [];
+      this.store.set({ autoBackups: list });
+      return list;
+    } catch (e) {
+      console.warn('[polaris-phone] 拉取本机快照列表失败', e);
+      return [];
+    }
+  }
+
+  private scheduleAutoBackup(reason: string, delayMs = 15_000): void {
+    if (this.state.storageAnomaly) return;
+    if (!this.bridge || !this.supports('backup.save')) return;
+    this.autoBackupDirty = true;
+    if (this.autoBackupTimer !== undefined) clearTimeout(this.autoBackupTimer);
+    const minGapWait = Math.max(0, 60_000 - (Date.now() - this.autoBackupLastAt));
+    const wait = Math.max(delayMs, reason === 'pet' ? delayMs : minGapWait);
+    this.autoBackupTimer = setTimeout(() => {
+      this.autoBackupTimer = undefined;
+      void this.runAutoBackupNow(reason, { force: false });
+    }, wait);
+  }
+
+  /** 将核心业务数据（会话 + 桌宠/业务 KV + 结构化记忆 + 应用架 + 配置）原子写入原生私有目录 filesDir/backups/ */
+  async runAutoBackupNow(
+    reason = 'manual',
+    opts: { force?: boolean } = {},
+  ): Promise<{ ok: boolean; entry?: NativeBackupEntry; skipped?: string; error?: string }> {
+    if (!this.repo || !this.bridge || !this.supports('backup.save')) {
+      return { ok: false, error: '当前环境不支持本机自动快照' };
+    }
+    if (this.autoBackupInFlight) return { ok: false, skipped: '已有备份任务在进行中' };
+
+    const lastSnapSessions = this.state.autoBackups[0]?.sessionsCount ?? 0;
+    const gate = shouldAllowAutoBackup({
+      hasStorageAnomaly: Boolean(this.state.storageAnomaly),
+      currentSessionsCount: this.state.sessions.length,
+      currentHasCustomPet: hasCustomizedPetBundle(this.state.petBundle),
+      currentMemoriesCount: this.state.memorySnapshot.items.length,
+      lastSnapshotSessionsCount: lastSnapSessions,
+      explicitSessionsCleared: this.explicitSessionsCleared,
+    });
+    if (!opts.force && !gate.allow) {
+      return { ok: false, skipped: gate.reason };
+    }
+    if (this.state.storageAnomaly) {
+      return { ok: false, skipped: '处于数据异常恢复态，严禁覆盖原快照' };
+    }
+
+    this.autoBackupInFlight = true;
+    this.store.set({ autoBackupBusy: true });
+    try {
+      // 核心快照不重复内联 petAssets（桌宠图片已按单文件增量镜像在 filesDir/backups/pet-assets/），保持快照轻快
+      const docs: SessionDoc[] = [];
+      for (const s of await this.repo.list()) {
+        const d = await this.repo.get(s.id);
+        if (d) docs.push(d);
+      }
+      const artifacts = await this.listArtifacts().catch(() => [] as ArtifactDoc[]);
+      const builtinKvNamespaces = ['pocket-ledger', 'token-ledger', 'translate', 'starter-suggestions', 'personal-hub', STUDY_NS, PHONE_CTRL_NS, PET_NS, CHATROOM_NS];
+      const pluginKv: Record<string, Record<string, unknown>> = {};
+      for (const ns of builtinKvNamespaces) {
+        const keys = await this.pluginKvKeys(ns).catch(() => [] as string[]);
+        if (!keys.length) continue;
+        const bucket: Record<string, unknown> = {};
+        for (const k of keys) {
+          const val = await this.pluginKvGet(ns, k).catch(() => undefined);
+          if (val !== undefined) bucket[k] = val;
+        }
+        if (Object.keys(bucket).length) pluginKv[ns] = bucket;
+      }
+      const payload = {
+        app: 'polaris-phone',
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        settings: this.state.settings,
+        memory: this.state.memory,
+        memoryV2: this.memoryStore.exportPayload(),
+        plugins: this.loadPlugins(),
+        artifacts,
+        pluginKv,
+        sessions: docs,
+      };
+      const guarded = serializeBackupWithSizeGuard(payload, MAX_AUTO_BACKUP_BYTES);
+      const res = await this.bridge.native<{ entry?: NativeBackupEntry }>('backup.save', {
+        json: guarded.json,
+        sessionsCount: docs.length,
+        petCustomCount: countCustomPetCharacters(this.state.petBundle),
+        memoryCount: this.state.memorySnapshot.items.length,
+        reason,
+      });
+      this.autoBackupDirty = false;
+      this.autoBackupLastAt = Date.now();
+      await this.refreshAutoBackups();
+      return { ok: true, entry: res?.entry };
+    } catch (e) {
+      const msg = this.errorText(e);
+      console.warn('[polaris-phone] 自动快照写入失败', e);
+      return { ok: false, error: msg };
+    } finally {
+      this.autoBackupInFlight = false;
+      this.store.set({ autoBackupBusy: false });
+    }
+  }
+
+  /** 从原生私有目录快照一键恢复（同时回填 filesDir/backups/pet-assets/ 中缺失的桌宠图片） */
+  async restoreFromNativeBackup(id?: string): Promise<{ ok: boolean; sessions?: number; assetsRestored?: number; error?: string }> {
+    if (!this.repo || !this.bridge || !this.supports('backup.read')) {
+      return { ok: false, error: '当前环境不支持读取本机快照' };
+    }
+    this.store.set({ autoBackupBusy: true });
+    try {
+      const res = await this.bridge.native<{ id?: string; json?: string }>('backup.read', id ? { id } : {});
+      if (!res?.json) return { ok: false, error: '快照内容为空' };
+      // 恢复前清除异常标记，恢复时若 localStorage 已有模型供应商则默认保留当前设置
+      this.store.set({ storageAnomaly: null });
+      const sessionsCount = await this.importData(res.json, { preserveExistingSettings: true });
+      let assetsRestored = 0;
+      if (this.supports('backup.asset_list') && this.supports('backup.asset_get')) {
+        try {
+          const listRes = await this.bridge.native<{ assets?: string[] }>('backup.asset_list');
+          const rels = Array.isArray(listRes?.assets) ? listRes.assets : [];
+          for (const rel of rels) {
+            const exists = await this.pluginKvGet(PET_ASSETS_NS, rel).catch(() => undefined);
+            if (exists) continue;
+            const got = await this.bridge.native<{ mime?: string; data?: string }>('backup.asset_get', { rel }).catch(() => null);
+            if (got?.data) {
+              await this.pluginKvSet(PET_ASSETS_NS, rel, { mime: got.mime || 'image/png', data: got.data, at: Date.now() });
+              assetsRestored += 1;
+            }
+          }
+        } catch (e) {
+          console.warn('[polaris-phone] 恢复原生桌宠资产镜像时部分失败', e);
+        }
+      }
+      await this.loadPetState().catch(() => undefined);
+      await this.syncList();
+      updateDataSentinel(
+        this.kv,
+        {
+          sessionsCount: this.state.sessions.length,
+          hasCustomPet: hasCustomizedPetBundle(this.state.petBundle),
+          petEnabled: Boolean(this.state.petBundle?.prefs.enabled),
+          memoriesCount: this.state.memorySnapshot.items.length,
+        },
+        { allowShrinkSessions: true },
+      );
+      if (this.state.sessions.length > 0 && !this.state.sessionId) {
+        await this.selectSession(this.state.sessions[0].id).catch(() => {});
+      }
+      this.toast(`已从本机快照恢复 ${sessionsCount} 个会话${assetsRestored > 0 ? `与 ${assetsRestored} 个桌宠资源` : ''}`, 'info');
+      return { ok: true, sessions: sessionsCount, assetsRestored };
+    } catch (e) {
+      const msg = this.errorText(e);
+      this.toast(`恢复快照失败：${msg}`, 'error');
+      return { ok: false, error: msg };
+    } finally {
+      this.store.set({ autoBackupBusy: false });
+    }
+  }
+
+  /** 用户在数据异常恢复页明确确认“以空白状态继续”时调用：重置哨兵，允许正常进入 */
+  dismissStorageAnomalyResetSentinel(): void {
+    this.store.set({ storageAnomaly: null });
+    this.explicitSessionsCleared = true;
+    updateDataSentinel(
+      this.kv,
+      {
+        sessionsCount: this.state.sessions.length,
+        hasCustomPet: hasCustomizedPetBundle(this.state.petBundle),
+        petEnabled: Boolean(this.state.petBundle?.prefs.enabled),
+        memoriesCount: this.state.memorySnapshot.items.length,
+      },
+      { allowShrinkSessions: true },
+    );
   }
 
   // ------------------------------------------------------------ 界面状态与原生动作
@@ -6164,7 +6702,7 @@ export class AppController {
     }
     if (action === 'ui.set_chrome') {
       const nextChrome = { ...s.ui.chrome };
-      const boolKeys = ['showEmptyCards', 'showResumePill', 'showTopbarModel', 'showTopbarBadge', 'compactMessages', 'reduceMotion', 'showContextRing', 'fullscreen'] as const;
+      const boolKeys = ['showEmptyCards', 'showResumePill', 'showTopbarModel', 'showTopbarBadge', 'compactMessages', 'reduceMotion', 'showContextRing', 'fullscreen', 'showIntermediateText'] as const;
       for (const k of boolKeys) {
         if (typeof params[k] === 'boolean') nextChrome[k] = params[k] as boolean;
       }
@@ -8156,8 +8694,31 @@ export class AppController {
     sampleData?: Record<string, unknown>;
   }): Promise<StudyTemplate> {
     const saved = await upsertStudyTemplate(this.studyKv(), input);
-    this.toast(`已注册教学模板「${saved.name}」`, 'info');
+    this.toast(`已保存共享模板「${saved.name}」（对话与演播台通用）`, 'info');
     return saved;
+  }
+
+  /** 零延迟用模板 + 纯数据生成交互面板应用（供应用架一键试玩或创建） */
+  async instantiatePanelTemplate(
+    templateId: string,
+    title: string,
+    data: Record<string, unknown>,
+    opts: { challenge?: string; saveToShelf?: boolean } = {},
+  ): Promise<{ html: string; templateId: string; initialData: Record<string, unknown>; artifact?: ArtifactDoc }> {
+    const resolved = await resolvePanelTemplate(this.studyKv(), templateId, title, data, opts.challenge);
+    if (opts.saveToShelf) {
+      const artifact = await this.saveArtifact({
+        title,
+        html: resolved.html,
+        pinned: true,
+        sessionId: this.state.sessionId ?? undefined,
+        templateId: resolved.templateId,
+        templateData: data,
+      });
+      this.toast(`已保存到应用架「${artifact.title}」`, 'info');
+      return { html: resolved.html, templateId: resolved.templateId, initialData: resolved.initialData, artifact };
+    }
+    return { html: resolved.html, templateId: resolved.templateId, initialData: resolved.initialData };
   }
 
   async deleteStudyTemplate(id: string): Promise<void> {
@@ -8992,7 +9553,92 @@ export class AppController {
   }
 
   async readTempFileItem(path: string): Promise<{ meta: TempFileMeta; content: TempFileContent } | null> {
+    if (path.startsWith(PET_ASSET_PREFIX)) {
+      return this.readPetAssetItem(path);
+    }
     return readTempFile(this.tempKv(), path);
+  }
+
+  /** 将桌宠二进制图片增量镜像到 Android 原生私有目录（不阻塞主流程） */
+  private mirrorPetAssetToNative(rel: string, mime: string, data: string): void {
+    if (!this.bridge || !this.supports('backup.asset_put') || !data) return;
+    void this.bridge.native('backup.asset_put', { rel, mime, data }).catch(() => {});
+  }
+
+  /** 将桌宠立绘/表情/动作帧写入独立持久命名空间 pet-assets（脱离 temp-files 160 条 LRU 与清空临时文件波及） */
+  async writePetAssetItem(input: { name: string; mime?: string; data: string }): Promise<{ path: string; rel: string; mime: string }> {
+    const mime = (input.mime || 'image/png').trim() || 'image/png';
+    const ext = mime.includes('webp') ? 'webp' : mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : 'png';
+    const cleanStem = String(input.name || 'pet_img')
+      .replace(/\\/g, '/')
+      .split('/')
+      .pop()!
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^A-Za-z0-9_\u4e00-\u9fa5-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48) || 'pet_img';
+    const rel = normalizePetAssetRel(`${cleanStem}_${newId().slice(0, 6)}.${ext}`);
+    const payload = { mime, data: input.data, at: Date.now() };
+    await this.pluginKvSet(PET_ASSETS_NS, rel, payload);
+    this.mirrorPetAssetToNative(rel, mime, input.data);
+    return { path: toPetAssetPath(rel), rel, mime };
+  }
+
+  /** 读取桌宠专属持久化资产（支持 pet-asset: 前缀，若 IDB 缺失而原生镜像有备份则自动回填） */
+  async readPetAssetItem(rawPath: string): Promise<{ meta: TempFileMeta; content: TempFileContent } | null> {
+    let rel: string;
+    try {
+      rel = normalizePetAssetRel(rawPath);
+    } catch {
+      return null;
+    }
+    let rec = (await this.pluginKvGet(PET_ASSETS_NS, rel).catch(() => undefined)) as { mime?: string; data?: string; at?: number } | undefined;
+    if (!rec?.data && this.bridge && this.supports('backup.asset_get')) {
+      const mirrored = await this.bridge.native<{ mime?: string; data?: string }>('backup.asset_get', { rel }).catch(() => null);
+      if (mirrored?.data) {
+        rec = { mime: mirrored.mime || 'image/png', data: mirrored.data, at: Date.now() };
+        await this.pluginKvSet(PET_ASSETS_NS, rel, rec).catch(() => {});
+      }
+    }
+    if (!rec?.data) return null;
+    const mime = rec.mime || 'image/png';
+    return {
+      meta: {
+        path: toPetAssetPath(rel),
+        rel,
+        name: rel.split('/').pop() || rel,
+        mime,
+        size: Math.floor((rec.data.length * 3) / 4),
+        kind: 'image',
+        source: 'draw',
+        at: rec.at || Date.now(),
+      },
+      content: { mime, data: rec.data },
+    };
+  }
+
+  /** 启动时静默把老桌宠角色里仍在 temp: 里的立绘/动作帧迁移到独立 pet-assets 命名空间，防被 LRU 顶掉 */
+  private async migrateLegacyPetTempAssets(bundle: PetStoreBundle): Promise<number> {
+    const legacyUrls = collectPetAssetUrls(bundle.characters, 'temp:');
+    if (legacyUrls.length === 0) return 0;
+    const replacements = new Map<string, string>();
+    for (const oldUrl of legacyUrls) {
+      const hit = await readTempFile(this.tempKv(), oldUrl).catch(() => null);
+      if (!hit?.content?.data) continue;
+      const saved = await this.writePetAssetItem({
+        name: hit.meta.name || 'pet_migrated.png',
+        mime: hit.meta.mime || hit.content.mime || 'image/png',
+        data: hit.content.data,
+      });
+      replacements.set(oldUrl, saved.path);
+    }
+    if (replacements.size === 0) return 0;
+    const cur = this.state.petBundle ?? bundle;
+    const { characters, changed } = rewritePetAssetUrls(cur.characters, replacements);
+    if (changed) {
+      await this.savePetBundle({ ...cur, characters }, true);
+    }
+    return replacements.size;
   }
 
   async writeTempFileItem(input: { path?: string; name: string; mime?: string; text?: string; data?: string; source?: TempFileSource }): Promise<TempFileMeta> {
@@ -9320,17 +9966,58 @@ export class AppController {
   }
 
   async savePetBundle(next: PetStoreBundle, silent = false): Promise<void> {
+    const prev = this.state.petBundle;
     this.store.set({ petBundle: next });
     const kv = this.petKv();
-    await Promise.all([
-      savePetPrefs(kv, next.prefs),
-      savePetCharacters(kv, next.characters),
-      savePetCustomRigs(kv, next.customRigs),
-      savePetCustomParts(kv, next.customParts),
-      savePetCustomMotions(kv, next.customMotions),
-      savePetRules(kv, next.rules),
-    ]);
+    // 仅写入发生变更的 key，避免每次改动都并发开 6 个写事务造成写放大
+    const tasks: Array<Promise<void>> = [];
+    if (!prev || prev.prefs !== next.prefs) tasks.push(savePetPrefs(kv, next.prefs));
+    if (!prev || prev.characters !== next.characters) tasks.push(savePetCharacters(kv, next.characters));
+    if (!prev || prev.customRigs !== next.customRigs) tasks.push(savePetCustomRigs(kv, next.customRigs));
+    if (!prev || prev.customParts !== next.customParts) tasks.push(savePetCustomParts(kv, next.customParts));
+    if (!prev || prev.customMotions !== next.customMotions) tasks.push(savePetCustomMotions(kv, next.customMotions));
+    if (!prev || prev.rules !== next.rules) tasks.push(savePetRules(kv, next.rules));
+    try {
+      if (tasks.length > 0) await Promise.all(tasks);
+    } catch (e) {
+      if (prev) this.store.set({ petBundle: prev });
+      console.error('[polaris-phone] 保存桌宠数据失败', e);
+      this.toast(this.formatStorageError(e, '桌宠数据保存失败'), 'error');
+      throw e;
+    }
     if (!silent) this.syncNativeOverlayPet(next);
+    if (!this.state.storageAnomaly) {
+      updateDataSentinel(this.kv, {
+        hasCustomPet: hasCustomizedPetBundle(next),
+        petEnabled: Boolean(next.prefs.enabled),
+      });
+      this.scheduleAutoBackup('pet', 5_000);
+    }
+  }
+
+  /** 高频互动/对话结束带来的桌宠内驱（drives）变动：3 秒防抖单 key 落盘，消除写放大 */
+  savePetDrivesDebounced(nextChars: PetCharacterDoc[]): void {
+    const cur = this.state.petBundle;
+    if (!cur) return;
+    this.store.set({ petBundle: { ...cur, characters: nextChars } });
+    this.pendingPetDrivesChars = nextChars;
+    if (this.petDrivesTimer !== undefined) clearTimeout(this.petDrivesTimer);
+    this.petDrivesTimer = setTimeout(() => {
+      this.flushPendingPetDrives();
+    }, 3_000);
+  }
+
+  private flushPendingPetDrives(): void {
+    if (this.petDrivesTimer !== undefined) {
+      clearTimeout(this.petDrivesTimer);
+      this.petDrivesTimer = undefined;
+    }
+    const chars = this.pendingPetDrivesChars;
+    if (!chars) return;
+    this.pendingPetDrivesChars = null;
+    void savePetCharacters(this.petKv(), chars).catch((e) => {
+      console.warn('[polaris-phone] 桌宠情绪内驱落盘失败', e);
+    });
   }
 
   async updatePetPrefs(patch: Partial<PetPrefs>): Promise<void> {
@@ -9342,8 +10029,22 @@ export class AppController {
     };
     const next = { ...cur, prefs: nextPrefs };
     this.store.set({ petBundle: next });
-    await savePetPrefs(this.petKv(), nextPrefs);
+    try {
+      await savePetPrefs(this.petKv(), nextPrefs);
+    } catch (e) {
+      this.store.set({ petBundle: cur });
+      console.error('[polaris-phone] 保存桌宠偏好失败', e);
+      this.toast(this.formatStorageError(e, '桌宠设置保存失败'), 'error');
+      throw e;
+    }
     this.syncNativeOverlayPet(next);
+    if (!this.state.storageAnomaly) {
+      updateDataSentinel(this.kv, {
+        hasCustomPet: hasCustomizedPetBundle(next),
+        petEnabled: Boolean(nextPrefs.enabled),
+      });
+      this.scheduleAutoBackup('pet', 5_000);
+    }
   }
 
   emitPetEvent(ev: WorldEvent): void {
@@ -9405,11 +10106,10 @@ export class AppController {
     const cutBase = await autoCutoutSpriteDataUrl(rawBaseUrl, null, { proportion, headRatio });
     const saveDataUrl = async (fileName: string, dataUrl: string): Promise<string> => {
       const m = /^data:([^;]+);base64,(.+)$/i.exec(dataUrl);
-      const saved = await this.writeTempFileItem({
+      const saved = await this.writePetAssetItem({
         name: fileName,
         mime: m?.[1] || 'image/png',
         data: m?.[2] || dataUrl,
-        source: 'draw',
       });
       return saved.path;
     };
@@ -9461,11 +10161,11 @@ export class AppController {
     return { basePath, avatarPath, ...(blinkPath ? { blinkPath } : {}), ...(happyPath ? { happyPath } : {}) };
   }
 
-  /** 将角色图片路径（./pet/*、temp:、data:）统一解析为可用于 <img> 或图生图参考的 dataUrl */
+  /** 将角色图片路径（./pet/*、pet-asset:、temp:、data:）统一解析为可用于 <img> 或图生图参考的 dataUrl */
   async resolvePetImageDataUrl(rawUrl: string): Promise<string | null> {
     if (!rawUrl) return null;
     if (rawUrl.startsWith('data:')) return rawUrl;
-    if (rawUrl.startsWith('temp:')) {
+    if (isStoredAssetUrl(rawUrl)) {
       const res = await this.readTempFileItem(rawUrl);
       if (!res?.content?.data) return null;
       return `data:${res.meta.mime || 'image/png'};base64,${res.content.data}`;
@@ -9552,11 +10252,10 @@ export class AppController {
         throw new Error(`第 ${i + 1}/${total} 帧抠图后人物区域过小（${cut.box.width}×${cut.box.height}），已中止以免坏帧进入播放序列`);
       }
       const m = /^data:([^;]+);base64,(.+)$/i.exec(cut.spriteDataUrl);
-      const saved = await this.writeTempFileItem({
+      const saved = await this.writePetAssetItem({
         name: `${target.id}_${opts.motionId}_gen_${Date.now().toString(36)}_${i + 1}.png`,
         mime: m?.[1] || 'image/png',
         data: m?.[2] || cut.spriteDataUrl,
-        source: 'draw',
       });
       framePaths.push(saved.path);
     }
@@ -9618,7 +10317,7 @@ export class AppController {
       pushSpec();
       return;
     }
-    if (avatarSrc.startsWith('temp:')) {
+    if (isStoredAssetUrl(avatarSrc)) {
       void this.readTempFileItem(avatarSrc)
         .then((res) => pushSpec(res?.content?.data ?? ''))
         .catch(() => pushSpec());

@@ -249,9 +249,17 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
       }
       return;
     }
-    void app.send(attachmentsToContent(t, attaches));
+    const snapshotText = text;
+    const snapshotAttaches = attaches;
+    const payload = attachmentsToContent(t, attaches);
     updateText('');
     setAttaches([]);
+    void app.send(payload).then((ok) => {
+      if (!ok && !textRef.current && attachesRef.current.length === 0) {
+        updateText(snapshotText);
+        setAttaches(snapshotAttaches);
+      }
+    });
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -295,9 +303,16 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
         updateText('');
         return;
       }
-      void app.send(attachmentsToContent(merged, attachesRef.current));
+      const snapshotAttaches = attachesRef.current;
+      const payload = attachmentsToContent(merged, snapshotAttaches);
       updateText('');
       setAttaches([]);
+      void app.send(payload).then((ok) => {
+        if (!ok && !textRef.current && attachesRef.current.length === 0) {
+          updateText(merged);
+          setAttaches(snapshotAttaches);
+        }
+      });
       return;
     }
     updateText(merged);

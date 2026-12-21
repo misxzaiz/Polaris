@@ -20,6 +20,7 @@ export interface SpeechBuildOptions {
   skipSceneTags?: boolean;
   customReplacements?: TtsReplacementRule[];
   maxUnitChars?: number;
+  showIntermediateText?: boolean;
 }
 
 export interface SpeechUnit {
@@ -206,18 +207,20 @@ export function splitVisibleIntoSentences(
 }
 
 /** 提取一条 Msg 在界面上实际渲染的可见正文块列表（与 MessageItem.tsx 口径一致） */
-export function extractVisibleTextBlocks(msg: Msg): string[] {
+export function extractVisibleTextBlocks(msg: Msg, opts?: { showIntermediateText?: boolean }): string[] {
   if (msg.role === 'user') {
     const t = contentToText(msg.content).trim();
     return t ? [t] : [];
   }
   if (msg.blocks && msg.blocks.length > 0) {
-    const groups = groupBlocksForDisplay(msg.blocks);
+    const cleaned = msg.blocks
+      .map((b) => (b.type === 'text' ? { ...b, text: extractInlineFollowup(b.text).cleanText } : b))
+      .filter((b) => b.type !== 'text' || !!b.text);
+    const groups = groupBlocksForDisplay(cleaned, { showIntermediateText: opts?.showIntermediateText ?? true });
     const texts: string[] = [];
     for (const g of groups) {
-      if (g.kind === 'text') {
-        const clean = extractInlineFollowup(g.text).cleanText;
-        if (clean.trim()) texts.push(clean);
+      if (g.kind === 'text' && g.text.trim()) {
+        texts.push(g.text);
       }
     }
     if (texts.length > 0) return texts;
@@ -235,7 +238,7 @@ export function buildMessageSpeechUnits(
   if (msg.role !== 'user' && msg.role !== 'assistant') return [];
   if (msg.role === 'user' && !opts.includeUser) return [];
   const maxChars = Math.max(60, Math.min(1000, opts.maxUnitChars ?? 240));
-  const textBlocks = extractVisibleTextBlocks(msg);
+  const textBlocks = extractVisibleTextBlocks(msg, { showIntermediateText: opts.showIntermediateText });
   if (textBlocks.length === 0) return [];
 
   const units: SpeechUnit[] = [];

@@ -11,6 +11,7 @@ import { deepMergeSettingsPatch, sanitizeSettingsForAi } from '../src/core/self-
 import { AppController } from '../src/app/controller.ts';
 import { MemoryRepo, createSession } from '../src/core/sessions.ts';
 import { groupBlocksForDisplay } from '../src/core/blocks.ts';
+import { extractVisibleTextBlocks } from '../src/core/speech-units.ts';
 
 function memKv() {
   const m = new Map();
@@ -61,12 +62,14 @@ test('v2.1 极简纯净默认配置：悬浮球默认关、空态卡默认关、
   assert.equal(s.ui.chrome.showTopbarBadge, false);
   assert.equal(s.ui.chrome.compactMessages, true);
   assert.equal(s.ui.chrome.reduceMotion, true);
+  assert.equal(s.ui.chrome.showIntermediateText, true);
   assert.deepEqual(s.ui.visiblePanels, DEFAULT_VISIBLE_PANELS);
   assert.equal(s.ui.customCss, '');
 
   const full = chromeForPreset('full');
   assert.equal(full.orbsEnabled, true);
   assert.equal(full.chrome.showEmptyCards, true);
+  assert.equal(full.chrome.showIntermediateText, true);
   assert.equal(full.visiblePanels.length, 9);
 });
 
@@ -150,6 +153,12 @@ test('AppController v2.1：app_state / app_act 全量热控（界面预设/CSS/�
     await appActTool.run({ action: 'ui.preset', params: { preset: 'full' } });
     assert.equal(ctrl.state.settings.ui.orbs.enabled, true);
     assert.equal(ctrl.state.settings.ui.chrome.showEmptyCards, true);
+    assert.equal(ctrl.state.settings.ui.chrome.showIntermediateText, true);
+
+    await appActTool.run({ action: 'ui.set_chrome', params: { showIntermediateText: false } });
+    assert.equal(ctrl.state.settings.ui.chrome.showIntermediateText, false);
+    await appActTool.run({ action: 'ui.set_chrome', params: { showIntermediateText: true } });
+    assert.equal(ctrl.state.settings.ui.chrome.showIntermediateText, true);
 
     await appActTool.run({ action: 'ui.set_css', params: { css: ':root { --accent: #ff5500; }' } });
     assert.equal(ctrl.state.settings.ui.customCss, ':root { --accent: #ff5500; }');
@@ -204,27 +213,45 @@ test('AppController v2.1：app_state / app_act 全量热控（界面预设/CSS/�
   }
 });
 
-test('groupBlocksForDisplay（方案 B）：前置思考+空白换行+过渡语+工具+后置思考全部统一收进同一折叠组，纯思考独立展示，交互成果卡永不隐藏', () => {
+test('groupBlocksForDisplay（默认交错模式）：只折叠相邻工具与思考，中间文本与交互成果卡按原时间顺序直接展示', () => {
   const mkTool = (id, name, extra = {}) => ({
     type: 'tool',
     trace: { id, name, argsText: '{}', status: 'done', result: 'ok', startedAt: 1, ...extra },
   });
 
-  // 1. 真实模型高频场景：前置思考 → 纯换行 text("\n") → 工具 → 后置思考 → 最终正文
+  // 1. 典型多轮交错场景：工具折叠 → 文本 → 工具折叠 → 文本
+  const gInterleaved = groupBlocksForDisplay([
+    mkTool('t1', 'clipboard_read'),
+    mkTool('t2', 'location_get'),
+    { type: 'text', text: '先拿到剪贴板和位置，接着再查一下天气。' },
+    mkTool('t3', 'web_search'),
+    mkTool('t4', 'web_fetch'),
+    { type: 'text', text: '最终答复：今天深圳晴。' },
+  ]);
+  assert.deepEqual(gInterleaved.map((x) => x.kind), ['process', 'text', 'process', 'text']);
+  assert.deepEqual(gInterleaved[0].steps.map((s) => s.kind), ['tool', 'tool']);
+  assert.equal(gInterleaved[1].text, '先拿到剪贴板和位置，接着再查一下天气。');
+  assert.deepEqual(gInterleaved[2].steps.map((s) => s.kind), ['tool', 'tool']);
+  assert.equal(gInterleaved[3].text, '最终答复：今天深圳晴。');
+
+  // 2. 前置思考 + 空白换行 + 工具 + 中间文本 + 后置思考 + 工具 + 最终正文：纯空白过滤、思考并入相邻工具组、中间文本绝不折叠
   const g1 = groupBlocksForDisplay([
     { type: 'thinking', text: '先思考怎么查' },
     { type: 'text', text: '\n\n  ' },
     mkTool('t1', 'clipboard_read'),
+    { type: 'text', text: '查到剪贴板内容，继续定位。' },
     { type: 'thinking', text: '再查定位' },
     mkTool('t2', 'location_get'),
     { type: 'thinking', text: '总结答案' },
     { type: 'text', text: '最终答复' },
   ]);
-  assert.deepEqual(g1.map((x) => x.kind), ['process', 'text']);
-  assert.deepEqual(g1[0].steps.map((s) => s.kind), ['thinking', 'tool', 'thinking', 'tool', 'thinking']);
-  assert.equal(g1[1].text, '最终答复');
+  assert.deepEqual(g1.map((x) => x.kind), ['process', 'text', 'process', 'text']);
+  assert.deepEqual(g1[0].steps.map((s) => s.kind), ['thinking', 'tool']);
+  assert.equal(g1[1].text, '查到剪贴板内容，继续定位。');
+  assert.deepEqual(g1[2].steps.map((s) => s.kind), ['thinking', 'tool', 'thinking']);
+  assert.equal(g1[3].text, '最终答复');
 
-  // 2. 工具前有过渡短语（如「我来帮你查一下」）：前置思考 + 过渡语 + 工具 + 后置思考全部收进同一个 process 组
+  // 3. 工具前有过渡短语：前置思考单行展示、过渡文本直接显示、工具折叠、最终正文直接显示
   const g2 = groupBlocksForDisplay([
     { type: 'thinking', text: '前置思考内容' },
     { type: 'text', text: '我来帮你查一下。' },
@@ -232,18 +259,19 @@ test('groupBlocksForDisplay（方案 B）：前置思考+空白换行+过渡语+
     { type: 'thinking', text: '后置思考内容' },
     { type: 'text', text: '正式回复正文' },
   ]);
-  assert.deepEqual(g2.map((x) => x.kind), ['process', 'text']);
-  assert.deepEqual(g2[0].steps.map((s) => s.kind), ['thinking', 'text', 'tool', 'thinking']);
-  assert.equal(g2[1].text, '正式回复正文');
+  assert.deepEqual(g2.map((x) => x.kind), ['thinking', 'text', 'process', 'text']);
+  assert.equal(g2[1].text, '我来帮你查一下。');
+  assert.deepEqual(g2[2].steps.map((s) => s.kind), ['tool', 'thinking']);
+  assert.equal(g2[3].text, '正式回复正文');
 
-  // 3. 纯思考 + 正文（无工具）：保持轻量单行 thinking，不套过程壳
+  // 4. 纯思考 + 正文（无工具）：保持轻量单行 thinking，不套过程壳
   const g3 = groupBlocksForDisplay([
     { type: 'thinking', text: '一段独立思考' },
     { type: 'text', text: '直接回答' },
   ]);
   assert.deepEqual(g3.map((x) => x.kind), ['thinking', 'text']);
 
-  // 4. 含交互成果卡的工具（render_html / interactive / draw / map_*）：单独外露，不折进过程汇总条
+  // 5. 含交互成果卡的工具（render_html / interactive / draw / map_*）：按原顺序外露，不折进过程汇总条
   const g4 = groupBlocksForDisplay([
     { type: 'thinking', text: '准备画图' },
     { type: 'text', text: '马上为你生成' },
@@ -252,6 +280,88 @@ test('groupBlocksForDisplay（方案 B）：前置思考+空白换行+过渡语+
     { type: 'thinking', text: '已生成完毕' },
     { type: 'text', text: '已生成页面' },
   ]);
+  assert.deepEqual(g4.map((x) => x.kind), ['thinking', 'text', 'process', 'artifact-tool', 'thinking', 'text']);
+  assert.equal(g4[1].text, '马上为你生成');
+  assert.deepEqual(g4[2].steps.map((s) => s.kind), ['tool']);
+  assert.equal(g4[3].trace.name, 'render_html');
+  assert.equal(g4[5].text, '已生成页面');
+
+  // 6. 工具收尾无尾文本（例如中断/达到轮数上限）：前面的文本仍保持可见，不被吞掉
+  const gTailTool = groupBlocksForDisplay([
+    { type: 'text', text: '已经完成第一步。' },
+    mkTool('t1', 'clipboard_read'),
+    mkTool('t2', 'location_get'),
+  ]);
+  assert.deepEqual(gTailTool.map((x) => x.kind), ['text', 'process']);
+  assert.equal(gTailTool[0].text, '已经完成第一步。');
+  assert.deepEqual(gTailTool[1].steps.map((s) => s.kind), ['tool', 'tool']);
+
+  // 7. 语音朗读提取可见正文块：默认与交错模式对齐，关闭配置时与合并折叠模式对齐
+  const msg = {
+    id: 'm_inter',
+    role: 'assistant',
+    at: 1,
+    content: '先查一下\n最终答案',
+    blocks: [
+      { type: 'text', text: '先查一下' },
+      mkTool('t1', 'clipboard_read'),
+      { type: 'text', text: '最终答案' },
+    ],
+  };
+  assert.deepEqual(extractVisibleTextBlocks(msg, { showIntermediateText: true }), ['先查一下', '最终答案']);
+  assert.deepEqual(extractVisibleTextBlocks(msg, { showIntermediateText: false }), ['最终答案']);
+});
+
+test('groupBlocksForDisplay（可选配置 showIntermediateText=false）：将最终正文前的思考+过渡语+工具统一收进同一折叠组，交互成果卡永不隐藏', () => {
+  const mkTool = (id, name, extra = {}) => ({
+    type: 'tool',
+    trace: { id, name, argsText: '{}', status: 'done', result: 'ok', startedAt: 1, ...extra },
+  });
+
+  // 1. 真实模型高频场景：前置思考 → 纯换行 text("\n") → 工具 → 后置思考 → 最终正文
+  const g1 = groupBlocksForDisplay(
+    [
+      { type: 'thinking', text: '先思考怎么查' },
+      { type: 'text', text: '\n\n  ' },
+      mkTool('t1', 'clipboard_read'),
+      { type: 'thinking', text: '再查定位' },
+      mkTool('t2', 'location_get'),
+      { type: 'thinking', text: '总结答案' },
+      { type: 'text', text: '最终答复' },
+    ],
+    { showIntermediateText: false },
+  );
+  assert.deepEqual(g1.map((x) => x.kind), ['process', 'text']);
+  assert.deepEqual(g1[0].steps.map((s) => s.kind), ['thinking', 'tool', 'thinking', 'tool', 'thinking']);
+  assert.equal(g1[1].text, '最终答复');
+
+  // 2. 工具前有过渡短语（如「我来帮你查一下」）：前置思考 + 过渡语 + 工具 + 后置思考全部收进同一个 process 组
+  const g2 = groupBlocksForDisplay(
+    [
+      { type: 'thinking', text: '前置思考内容' },
+      { type: 'text', text: '我来帮你查一下。' },
+      mkTool('t1', 'clipboard_read'),
+      { type: 'thinking', text: '后置思考内容' },
+      { type: 'text', text: '正式回复正文' },
+    ],
+    { showIntermediateText: false },
+  );
+  assert.deepEqual(g2.map((x) => x.kind), ['process', 'text']);
+  assert.deepEqual(g2[0].steps.map((s) => s.kind), ['thinking', 'text', 'tool', 'thinking']);
+  assert.equal(g2[1].text, '正式回复正文');
+
+  // 3. 含交互成果卡的工具（render_html / interactive / draw / map_*）：单独外露，不折进过程汇总条
+  const g4 = groupBlocksForDisplay(
+    [
+      { type: 'thinking', text: '准备画图' },
+      { type: 'text', text: '马上为你生成' },
+      mkTool('t1', 'time_now'),
+      mkTool('t2', 'render_html'),
+      { type: 'thinking', text: '已生成完毕' },
+      { type: 'text', text: '已生成页面' },
+    ],
+    { showIntermediateText: false },
+  );
   assert.deepEqual(g4.map((x) => x.kind), ['process', 'artifact-tool', 'text']);
   assert.deepEqual(g4[0].steps.map((s) => s.kind), ['thinking', 'text', 'tool', 'thinking']);
   assert.equal(g4[1].trace.name, 'render_html');

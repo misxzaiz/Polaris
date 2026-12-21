@@ -220,7 +220,7 @@ export function useIframeBridge(
         return;
       }
 
-      // ---------- 共视演播台静默双向感知 ----------
+      // ---------- 共视演播台静默双向感知（普通交互面板复用演播台模板时不污染演播台遥测） ----------
       if (type === 'polaris:study-report') {
         const snap = d.snapshot && typeof d.snapshot === 'object' && !Array.isArray(d.snapshot)
           ? (d.snapshot as Record<string, unknown>)
@@ -230,7 +230,9 @@ export function useIframeBridge(
           stateRef.current = { ...stateRef.current, ...snap };
           if (effectivePanelId) panelRuntime.updateSnapshot(effectivePanelId, stateRef.current);
         }
-        void app.reportStudyTelemetry(snap, actText);
+        if (effectivePanelId === 'study:stage') {
+          void app.reportStudyTelemetry(snap, actText);
+        }
         return;
       }
       if (type === 'polaris:study-poke') {
@@ -239,7 +241,7 @@ export function useIframeBridge(
           const sid = app.state.sessionId;
           if (sid && app.state.turns[sid]) {
             app.enqueueText(summary, sid);
-            app.toast('导师正在回复，已排入下一句点评', 'info');
+            app.toast(effectivePanelId === 'study:stage' ? '导师正在回复，已排入下一句点评' : 'AI 正在回复，已排入下一条消息', 'info');
           } else {
             void app.send(summary);
           }

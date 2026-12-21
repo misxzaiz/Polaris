@@ -176,6 +176,7 @@ export interface ToolCardData {
     html?: string;
     appId?: string;
     saved?: boolean;
+    templateId?: string;
     panelId?: string;
     pluginId?: string;
     initialData?: unknown;
@@ -270,6 +271,9 @@ export interface ArtifactDoc {
   version: number;
   pinned?: boolean;
   sessionId?: string;
+  /** 若由交互面板模板生成，记录模板 ID 与纯数据，方便二次秒改与展示 */
+  templateId?: string;
+  templateData?: Record<string, unknown>;
 }
 
 /** 本地画廊图片条目（纯手机端生图落盘 IndexedDB，零电脑依赖） */

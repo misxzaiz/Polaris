@@ -67,6 +67,14 @@ export function AppearancePage(): React.JSX.Element {
           />
         </div>
         <div className="pp-row">
+          <span className="pp-grow pp-small">显示工具间过程文本（仅折叠工具，保留中间回复）</span>
+          <Toggle
+            label="显示工具间过程文本"
+            on={settings.ui.chrome.showIntermediateText}
+            onChange={(v) => patchUi({ chrome: { ...settings.ui.chrome, showIntermediateText: v } })}
+          />
+        </div>
+        <div className="pp-row">
           <span className="pp-grow pp-small">紧凑消息底栏（低频按钮收进 ⋯ 菜单）</span>
           <Toggle
             label="紧凑消息底栏"

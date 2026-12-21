@@ -1842,6 +1842,63 @@ h6.md-h {
   text-align: center;
 }
 
+.pp-recovery {
+  overflow-y: auto;
+  color: var(--text);
+}
+
+.pp-recovery-pre {
+  width: 100%;
+  max-width: 440px;
+  max-height: 180px;
+  overflow: auto;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pp-recovery-diag {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.pp-recovery-page {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px;
+  background: var(--bg);
+  overflow-y: auto;
+}
+
+.pp-recovery-card {
+  width: 100%;
+  max-width: 460px;
+  padding: 20px;
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+
+.pp-recovery-title {
+  margin: 0;
+  font-size: 18px;
+  color: var(--danger);
+}
+
+.pp-recovery-item {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
 .pp-about-logo {
   display: inline-flex;
   align-items: center;

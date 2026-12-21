@@ -11,6 +11,12 @@ import { HtmlPreviewCard } from '../HtmlPreviewCard.tsx';
 import { SandboxedAppFrame } from '../SandboxedAppFrame.tsx';
 import type { PluginManifest } from '../../core/plugins.ts';
 import type { ArtifactDoc } from '../../core/types.ts';
+import {
+  ALL_BUILTIN_TEMPLATES,
+  BUILTIN_PANEL_TEMPLATES,
+  type UnifiedBuiltinTemplateMeta,
+} from '../../core/panel-templates.ts';
+import type { StudyTemplate } from '../../core/study.ts';
 import { Button, Icon, IconButton, relativeTime } from '../ui.tsx';
 
 const LazyGalleryPanel = lazy(() => import('./GalleryPanel.tsx').then((m) => ({ default: m.GalleryPanel })));
@@ -256,16 +262,68 @@ export function PluginPanelView({
   );
 }
 
-/** HTML 应用架面板 */
+/** HTML 应用架与共享模板库面板 */
 export function AppsShelfPanel(): React.JSX.Element {
   const artifacts = useStore(app.store, (s) => s.artifacts);
+  const [tab, setTab] = useState<'apps' | 'templates'>('apps');
   const [q, setQ] = useState('');
   const [activeApp, setActiveApp] = useState<ArtifactDoc | null>(null);
+  const [customTemplates, setCustomTemplates] = useState<StudyTemplate[]>([]);
+  const [previewTpl, setPreviewTpl] = useState<{
+    templateId: string;
+    title: string;
+    html: string;
+    initialData: Record<string, unknown>;
+    challenge?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (tab !== 'templates') return;
+    let alive = true;
+    void app.listStudyTemplates().then((list) => {
+      if (alive) setCustomTemplates(list);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [tab]);
 
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
-    return s ? artifacts.filter((a) => a.title.toLowerCase().includes(s)) : artifacts;
+    return s
+      ? artifacts.filter((a) => a.title.toLowerCase().includes(s) || (a.templateId ?? '').toLowerCase().includes(s))
+      : artifacts;
   }, [artifacts, q]);
+
+  const filteredBuiltins = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    if (!s) return ALL_BUILTIN_TEMPLATES;
+    return ALL_BUILTIN_TEMPLATES.filter(
+      (t) => t.name.toLowerCase().includes(s) || t.id.toLowerCase().includes(s) || t.desc.toLowerCase().includes(s),
+    );
+  }, [q]);
+
+  const filteredCustoms = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    if (!s) return customTemplates;
+    return customTemplates.filter(
+      (t) => t.name.toLowerCase().includes(s) || t.id.toLowerCase().includes(s) || (t.desc || '').toLowerCase().includes(s),
+    );
+  }, [customTemplates, q]);
+
+  const tryTemplate = async (
+    templateId: string,
+    title: string,
+    sampleData: Record<string, unknown>,
+    challenge?: string,
+  ): Promise<void> => {
+    try {
+      const res = await app.instantiatePanelTemplate(templateId, title, sampleData, { challenge, saveToShelf: false });
+      setPreviewTpl({ templateId: res.templateId, title, html: res.html, initialData: res.initialData, challenge });
+    } catch (e) {
+      app.toast(e instanceof Error ? e.message : String(e), 'error');
+    }
+  };
 
   if (activeApp) {
     return (
@@ -296,51 +354,227 @@ export function AppsShelfPanel(): React.JSX.Element {
             停靠
           </Button>
         </div>
-        <HtmlPreviewCard title={activeApp.title} html={activeApp.html} height={420} appId={activeApp.id} />
+        <HtmlPreviewCard
+          title={activeApp.title}
+          html={activeApp.html}
+          height={420}
+          appId={activeApp.id}
+          templateId={activeApp.templateId}
+          initialData={activeApp.templateData}
+        />
       </div>
     );
   }
 
+  if (previewTpl) {
+    return (
+      <div className="pp-stack">
+        <div className="pp-row pp-wrap-row">
+          <Button small variant="soft" onClick={() => setPreviewTpl(null)}>
+            <Icon name="back" size={14} /> 返回模板库
+          </Button>
+          <span className="pp-grow pp-card-title pp-ellipsis">{previewTpl.title}</span>
+          <Button
+            small
+            variant="soft"
+            onClick={async () => {
+              const saved = await app.instantiatePanelTemplate(
+                previewTpl.templateId,
+                previewTpl.title,
+                previewTpl.initialData,
+                { challenge: previewTpl.challenge, saveToShelf: true },
+              );
+              if (saved.artifact) {
+                setPreviewTpl(null);
+                setTab('apps');
+                setActiveApp(saved.artifact);
+              }
+            }}
+          >
+            存到应用架
+          </Button>
+          <Button
+            small
+            variant="primary"
+            onClick={() => {
+              const tid = previewTpl.templateId;
+              app.closePanelHub();
+              window.dispatchEvent(
+                new CustomEvent('polaris:ask', {
+                  detail: `请用 render_html 的模板 templateId="${tid}" 帮我生成一个交互面板：`,
+                }),
+              );
+            }}
+          >
+            让 AI 套用
+          </Button>
+        </div>
+        <HtmlPreviewCard
+          title={previewTpl.title}
+          html={previewTpl.html}
+          height={420}
+          templateId={previewTpl.templateId}
+          initialData={previewTpl.initialData}
+        />
+      </div>
+    );
+  }
+
+  const panelBuiltins = filteredBuiltins.filter((t) => t.category === 'panel');
+  const studyBuiltins = filteredBuiltins.filter((t) => t.category === 'study');
+
+  const renderBuiltinRow = (t: UnifiedBuiltinTemplateMeta): React.JSX.Element => (
+    <div key={t.id} className="pp-card pp-row">
+      <div className="pp-grow">
+        <div className="pp-small">
+          <strong>{t.name}</strong> <span className="pp-muted pp-mono">({t.id})</span>
+        </div>
+        <div className="pp-muted pp-small">{t.desc}</div>
+        {t.capabilities.length > 0 && (
+          <div className="pp-row" style={{ marginTop: 4, gap: 4 }}>
+            {t.capabilities.map((c) => (
+              <span key={c} className="pp-chip">
+                <span className="pp-chip-text pp-mono">{c}</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      <button
+        type="button"
+        className="pp-mini-btn on"
+        data-testid={`apps-tpl-try-${t.id}`}
+        onClick={() => void tryTemplate(t.id, t.sampleTitle, t.sampleData, t.sampleChallenge)}
+      >
+        秒试玩
+      </button>
+    </div>
+  );
+
   return (
     <div className="pp-stack">
       <div className="pp-row">
-        <input className="pp-input pp-input-block pp-grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索已保存的 HTML 交互应用…" />
+        <button
+          type="button"
+          className={`pp-mini-btn${tab === 'apps' ? ' on' : ''}`}
+          onClick={() => setTab('apps')}
+        >
+          已保存应用（{artifacts.length}）
+        </button>
+        <button
+          type="button"
+          className={`pp-mini-btn${tab === 'templates' ? ' on' : ''}`}
+          data-testid="apps-templates-tab"
+          onClick={() => setTab('templates')}
+        >
+          模板库（{ALL_BUILTIN_TEMPLATES.length + customTemplates.length}）
+        </button>
+        <span className="pp-grow" />
         <Button
           small
           variant="primary"
           onClick={() => {
             app.closePanelHub();
-            window.dispatchEvent(new CustomEvent('polaris:ask', { detail: '请帮我用 render_html 做一个实用的手机交互小工具：' }));
+            window.dispatchEvent(new CustomEvent('polaris:ask', { detail: '请帮我用 render_html 做一个实用的手机交互面板：' }));
           }}
         >
           让 AI 做一个
         </Button>
       </div>
-      {filtered.length === 0 ? (
-        <div className="pp-card pp-muted">
-          应用架目前为空。对 AI 说「帮我做一个番茄钟/计算器/待办看板交互页面」，AI 调用 render_html 后会自动保存到这里。
-        </div>
+      <div className="pp-row">
+        <input
+          className="pp-input pp-input-block pp-grow"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder={tab === 'apps' ? '搜索已保存的交互应用…' : '搜索内置或自定义模板…'}
+        />
+      </div>
+
+      {tab === 'apps' ? (
+        filtered.length === 0 ? (
+          <div className="pp-card pp-muted">
+            应用架目前为空。对 AI 说「帮我做一个表格/清单/看板/计算器交互面板」，或切到「模板库」一键秒开体验。
+          </div>
+        ) : (
+          <div className="pp-stack">
+            {filtered.map((a) => (
+              <div key={a.id} className="pp-card pp-row">
+                <button type="button" className="pp-app-main pp-grow" onClick={() => setActiveApp(a)}>
+                  <div className="pp-card-title">
+                    {a.pinned ? '📌 ' : ''}
+                    {a.title}
+                  </div>
+                  <div className="pp-muted pp-small">
+                    v{a.version}
+                    {a.templateId ? ` · 模板:${a.templateId}` : ''} · {relativeTime(a.updatedAt)} · {(a.html.length / 1024).toFixed(1)} KB
+                  </div>
+                </button>
+                <IconButton label={a.pinned ? '取消置顶' : '置顶'} onClick={() => void app.togglePinArtifact(a.id)}>
+                  <Icon name="pin" size={16} />
+                </IconButton>
+                <IconButton label="删除应用" onClick={() => void app.deleteArtifact(a.id)}>
+                  <Icon name="trash" size={16} />
+                </IconButton>
+              </div>
+            ))}
+          </div>
+        )
       ) : (
-        <div className="pp-stack">
-          {filtered.map((a) => (
-            <div key={a.id} className="pp-card pp-row">
-              <button type="button" className="pp-app-main pp-grow" onClick={() => setActiveApp(a)}>
-                <div className="pp-card-title">
-                  {a.pinned ? '📌 ' : ''}
-                  {a.title}
-                </div>
-                <div className="pp-muted pp-small">
-                  v{a.version} · {relativeTime(a.updatedAt)} · {(a.html.length / 1024).toFixed(1)} KB
-                </div>
-              </button>
-              <IconButton label={a.pinned ? '取消置顶' : '置顶'} onClick={() => void app.togglePinArtifact(a.id)}>
-                <Icon name="pin" size={16} />
-              </IconButton>
-              <IconButton label="删除应用" onClick={() => void app.deleteArtifact(a.id)}>
-                <Icon name="trash" size={16} />
-              </IconButton>
+        <div className="pp-stack" data-testid="apps-templates-list">
+          <div className="pp-muted pp-small">
+            与演播台完全互通：AI 传纯 JSON 数据即可毫秒级渲染，且交互面板享有与插件相同的全部内置能力（存储/文件/表格/网络/地图/AI/硬件）。
+          </div>
+
+          {panelBuiltins.length > 0 && (
+            <>
+              <div className="pp-ss-label">内置日常交互模板（{BUILTIN_PANEL_TEMPLATES.length} 套 · 原生内置能力）</div>
+              <div className="pp-stack">{panelBuiltins.map(renderBuiltinRow)}</div>
+            </>
+          )}
+
+          {studyBuiltins.length > 0 && (
+            <>
+              <div className="pp-ss-label">内置可视化可玩模板（与演播台互通）</div>
+              <div className="pp-stack">{studyBuiltins.map(renderBuiltinRow)}</div>
+            </>
+          )}
+
+          <div className="pp-ss-label">共享自定义模板（{filteredCustoms.length}）</div>
+          {filteredCustoms.length === 0 ? (
+            <div className="pp-card pp-muted pp-small">
+              暂无自定义模板。在任意对话交互卡片的「更多」菜单点「存为模板」，或让 AI 调 panel_template 注册新模板即可反复秒用。
             </div>
-          ))}
+          ) : (
+            <div className="pp-stack">
+              {filteredCustoms.map((t) => (
+                <div key={t.id} className="pp-card pp-row">
+                  <div className="pp-grow">
+                    <div className="pp-small">
+                      <strong>{t.name}</strong> <span className="pp-muted pp-mono">({t.id})</span>
+                    </div>
+                    <div className="pp-muted pp-small">{t.desc || t.dataHint}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="pp-mini-btn on"
+                    onClick={() => void tryTemplate(t.id, t.name, t.sampleData ?? {})}
+                  >
+                    试玩
+                  </button>
+                  <button
+                    type="button"
+                    className="pp-mini-btn danger"
+                    onClick={async () => {
+                      await app.deleteStudyTemplate(t.id);
+                      setCustomTemplates(await app.listStudyTemplates());
+                    }}
+                  >
+                    删
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

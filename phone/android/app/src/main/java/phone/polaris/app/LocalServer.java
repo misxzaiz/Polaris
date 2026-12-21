@@ -138,10 +138,22 @@ final class LocalServer {
         SharedPreferences prefs = context.getSharedPreferences("local-server", Context.MODE_PRIVATE);
         int wanted = prefs.getInt("port", 0);
         if (wanted > 0) {
-            try {
-                socket = bind(wanted);
-            } catch (IOException e) {
-                Log.w(TAG, "固定端口 " + wanted + " 被占用，这次改用临时端口");
+            // 应对 recreate() 或前一个进程刚退出时的短暂端口释放窗口：重试 3 次再判定冲突
+            for (int attempt = 0; attempt < 3 && socket == null; attempt++) {
+                try {
+                    socket = bind(wanted);
+                } catch (IOException e) {
+                    if (attempt < 2) {
+                        try {
+                            Thread.sleep(150);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    } else {
+                        Log.w(TAG, "固定端口 " + wanted + " 连续 3 次绑定失败，本次改用临时端口", e);
+                    }
+                }
             }
         }
         if (socket == null) {
@@ -156,8 +168,8 @@ final class LocalServer {
                 }
             }
             if (socket == null) socket = bind(0);
-            // 只在第一次启动时记下端口；固定端口被占用的情况不覆盖，等它空出来数据就回来了
-            if (wanted == 0) prefs.edit().putInt("port", socket.getLocalPort()).apply();
+            // 只在第一次启动时同步落盘端口（用 commit 防首启即被杀丢失端口号）；固定端口被占用时不覆盖
+            if (wanted == 0) prefs.edit().putInt("port", socket.getLocalPort()).commit();
         }
         stablePort = wanted == 0 || wanted == socket.getLocalPort();
         hostHeader = "127.0.0.1:" + socket.getLocalPort();

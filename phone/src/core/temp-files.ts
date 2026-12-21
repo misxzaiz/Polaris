@@ -13,6 +13,8 @@ const INDEX_KEY = '__index__';
 const FILE_PREFIX = 'file:';
 const MAX_TEMP_FILES = 160;
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
+/** 临时文件空间总字节软上限：防止附件与画廊缓存无限堆积把 IndexedDB 配额顶爆 */
+export const MAX_TEMP_TOTAL_BYTES = 48 * 1024 * 1024;
 
 export type TempFileSource = 'upload' | 'draw' | 'screenshot' | 'ai';
 
@@ -254,8 +256,20 @@ export async function saveTempFile(
   await runWithTempIndexLock(kv, async () => {
     const existing = await listTempFiles(kv);
     const merged = [meta, ...existing.filter((x) => x.rel !== rel)];
-    const trimmed = merged.slice(0, MAX_TEMP_FILES);
-    const dropped = merged.slice(MAX_TEMP_FILES);
+    const trimmed: TempFileMeta[] = [];
+    const dropped: TempFileMeta[] = [];
+    let accBytes = 0;
+    for (let i = 0; i < merged.length; i++) {
+      const item = merged[i];
+      const itemSize = Math.max(0, Number(item.size) || 0);
+      // 始终保留刚写入的最新 1 条；其余同时受条数上限与总字节软上限约束
+      if (i === 0 || (trimmed.length < MAX_TEMP_FILES && accBytes + itemSize <= MAX_TEMP_TOTAL_BYTES)) {
+        trimmed.push(item);
+        accBytes += itemSize;
+      } else {
+        dropped.push(item);
+      }
+    }
     await kv.set(INDEX_KEY, trimmed);
     for (const d of dropped) {
       if (kv.del) await kv.del(`${FILE_PREFIX}${d.rel}`).catch(() => {});

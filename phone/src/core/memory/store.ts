@@ -153,8 +153,8 @@ export class MemoryStore {
     return [...set];
   }
 
-  /** 启动时从 IndexedDB 加载全部记忆与元数据 */
-  async init(): Promise<MemorySnapshot> {
+  /** 启动时从 IndexedDB 加载全部记忆与元数据；传 silent=true 时暂不向外触发订阅（避免空库阶段先把 localStorage 镜像擦空） */
+  async init(opts?: { silent?: boolean }): Promise<MemorySnapshot> {
     const [allItems, allMetas] = await Promise.all([
       this.repo.listMemories(),
       this.repo.listMemoryMetas(),
@@ -181,8 +181,13 @@ export class MemoryStore {
         });
       }
     }
-    this.emit();
+    if (!opts?.silent) this.emit();
     return this.getSnapshot();
+  }
+
+  /** 手动向订阅方广播当前快照（配合 init({ silent: true }) 在迁移完成后统一同步镜像） */
+  flushEmit(): void {
+    this.emit();
   }
 
   /** 无损迁移旧 localStorage['polaris-phone.memory'] 的裸 string[]（幂等） */

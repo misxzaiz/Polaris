@@ -148,8 +148,9 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
         origin = "http://" + server.hostHeader() + "/";
         if (!server.isStablePort()) {
             events.emit(Events.NOTICE, json("text",
-                    "应用平时使用的本地端口被别的程序占着，这次打开的是临时空间：这次的聊天记录不会被保存。"
-                            + "以前的数据没有丢，重启手机后再打开就能恢复。"));
+                    "应用固定本地端口当前被其他程序占用，已临时切换到隔离端口（" + server.hostHeader() + "）。"
+                            + "原有会话、桌宠和设置完好保存在原端口，但本次在临时端口写入的新内容回到原端口后不可见。"
+                            + "建议关闭占用端口的应用或重启手机后再打开。"));
         }
         // 系统回收后重建时不重复处理启动意图：那时内容早已交给页面了
         if (state == null) handleIntent(getIntent());
