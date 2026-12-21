@@ -5,12 +5,13 @@ import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw } from 'lucid
 import { currentMode } from '@/services/transport'
 import {
   getUpdateStatus,
+  listAppReleases,
   listenUpdateCompleted,
   listenUpdateProgress,
   runAutoUpdate,
+  type AppRelease,
   type UpdateProgressEvent,
 } from '@/services/appUpdateService'
-import { listAppReleases, type AppRelease } from '@/services/updateService'
 import { useConfigStore } from '@/stores/configStore'
 import { useToastStore } from '@/stores/toastStore'
 import { ExternalLink as ExternalLinkBtn } from '@/components/Common';

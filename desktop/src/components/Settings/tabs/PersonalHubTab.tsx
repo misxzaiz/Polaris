@@ -11,7 +11,6 @@ import { useState } from 'react'
 import { KeyRound, RefreshCw } from 'lucide-react'
 import type { Config, PersonalHubConfig } from '@/types'
 import { generateKey } from '@/services/personalHub/crypto'
-import { DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY } from '@/services/personalHub/supabase'
 import { SetupGuide } from '@/components/PersonalHub/SetupGuide'
 
 interface PersonalHubTabProps {
@@ -46,12 +45,6 @@ export function PersonalHubTab({ config, onConfigChange, loading }: PersonalHubT
     })
   }
 
-  // 预览默认配置前缀，让用户知道留空时用的是什么（不展示完整 key）
-  const defaultUrlHost = (() => {
-    try { return new URL(DEFAULT_SUPABASE_URL).host } catch { return '' }
-  })()
-  const defaultKeyPreview = DEFAULT_SUPABASE_ANON_KEY.slice(0, 12) + '...'
-
   return (
     <div className="space-y-6">
       {/* Supabase 配置 */}
@@ -71,7 +64,7 @@ export function PersonalHubTab({ config, onConfigChange, loading }: PersonalHubT
             type="text"
             value={ph.supabaseUrl}
             onChange={(e) => update({ supabaseUrl: e.target.value })}
-            placeholder={t('personalHub.supabaseUrlPlaceholder', '留空使用默认：{{host}}', { host: defaultUrlHost })}
+            placeholder={t('personalHub.supabaseUrlPlaceholder', 'https://your-project.supabase.co')}
             className="w-full px-3 py-2 bg-background-surface border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
             disabled={loading}
           />
@@ -85,7 +78,7 @@ export function PersonalHubTab({ config, onConfigChange, loading }: PersonalHubT
             type="password"
             value={ph.supabaseAnonKey}
             onChange={(e) => update({ supabaseAnonKey: e.target.value })}
-            placeholder={t('personalHub.supabaseKeyPlaceholder', '留空使用默认：{{preview}}', { preview: defaultKeyPreview })}
+            placeholder={t('personalHub.supabaseKeyPlaceholder', '填入 Supabase 项目的 anon public key')}
             className="w-full px-3 py-2 bg-background-surface border border-border rounded-lg text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent"
             disabled={loading}
           />

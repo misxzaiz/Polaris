@@ -67,7 +67,7 @@ export function createServerPart(options = {}) {
     const [pathname] = (req.url ?? '').split('?');
     if (!pathname.startsWith('/api/img/')) return next?.();
 
-    // 登录门禁：会话 cookie 或本地回环 Bearer（与 html-preview/browser-lite 同一纪律；
+    // 登录门禁：会话 cookie 或本地回环 Bearer（与 html-preview 同一纪律；
     // agent-runner 服务端编排 loopback 调用走 Bearer，手机浏览器同源 <img> 带 cookie）
     const authHeader = String(req.headers?.authorization ?? '');
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';

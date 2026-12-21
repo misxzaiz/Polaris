@@ -18,11 +18,7 @@ const SERVER_NAME: &str = "polaris-ph-mcp";
 const SERVER_VERSION: &str = "0.1.0";
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
-/// Supabase REST API 默认配置
-const DEFAULT_SUPABASE_URL: &str = "https://nynpqrwsautudqblxoir.supabase.co";
-const DEFAULT_SUPABASE_ANON_KEY: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im55bnBxcndzYXV0dWRxYmx4b2lyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI3MDkzMDksImV4cCI6MjA3ODI4NTMwOX0.rz79QkbbSEQPsrSdbYYFL-nuV_MwdAWhf4-gQ0j_fz4";
-
-/// 从 config 加载 PersonalHub 配置
+/// 从 config 加载 PersonalHub 配置（W0-X1：不再回退内置公共项目，由用户自行配置）
 fn load_ph_config() -> PersonalHubConfig {
     let config_dir = data_root().config_dir();
     let config_path = config_dir.join("config.json");
@@ -48,18 +44,10 @@ struct PhClient {
 impl PhClient {
     fn from_config() -> Self {
         let cfg = load_ph_config();
-        let supabase_url = if cfg.supabase_url.trim().is_empty() {
-            DEFAULT_SUPABASE_URL.to_string()
-        } else {
-            cfg.supabase_url.trim().to_string()
-        };
-        let anon_key = if cfg.supabase_anon_key.trim().is_empty() {
-            DEFAULT_SUPABASE_ANON_KEY.to_string()
-        } else {
-            cfg.supabase_anon_key.trim().to_string()
-        };
+        let supabase_url = cfg.supabase_url.trim().trim_end_matches('/').to_string();
+        let anon_key = cfg.supabase_anon_key.trim().to_string();
         Self {
-            supabase_url: supabase_url.trim_end_matches('/').to_string(),
+            supabase_url,
             anon_key,
             session_token: cfg.session_token.clone(),
             encryption_key: cfg.encryption_key.clone(),
@@ -68,6 +56,11 @@ impl PhClient {
                 .build()
                 .unwrap_or_default(),
         }
+    }
+
+    /// 检查是否已配置 Supabase 项目 URL 与 anon key
+    fn is_configured(&self) -> bool {
+        !self.supabase_url.is_empty() && !self.anon_key.is_empty()
     }
 
     /// 检查是否已认证（有 session token）
@@ -475,6 +468,11 @@ impl McpServerHandler for PersonalHubMcpHandler {
 // ============================================================================
 
 fn ensure_auth(client: &PhClient) -> Result<()> {
+    if !client.is_configured() {
+        return Err(AppError::ValidationError(
+            "Personal Hub 未配置 Supabase。请先在 Polaris 设置 → 个人空间中填写 Supabase URL 与 anon key，然后登录重试。".to_string(),
+        ));
+    }
     if !client.is_authenticated() {
         return Err(AppError::ValidationError(
             "未登录 Personal Hub。请先在 Polaris 设置 → 个人空间中登录，然后重试。".to_string(),

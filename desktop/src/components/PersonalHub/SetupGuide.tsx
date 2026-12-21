@@ -128,7 +128,7 @@ export function SetupGuide() {
       {open && (
         <div className="px-4 py-4 space-y-5 border-t border-border">
           <p className="text-xs text-text-tertiary">
-            {t('personalHub.guideIntro', '默认配置已预置一个公共示例项目。若要使用自己的 Supabase 项目（数据独立、可自定义），按以下步骤搭建：')}
+            {t('personalHub.guideIntro', '按以下步骤搭建并接入个人 Supabase 项目（数据独立、完全自有）：')}
           </p>
 
           {/* 步骤 1：创建项目 */}

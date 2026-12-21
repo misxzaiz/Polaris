@@ -3,7 +3,7 @@
  * 字段：supabaseUrl / supabaseAnonKey / encryptionKey（可选，用于描述字段加密）。
  */
 import { useState } from 'react';
-import { getRawPersonalHubConfig, persistConfig, DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY } from './Panel';
+import { getRawPersonalHubConfig, persistConfig } from './Panel';
 
 export function SettingsForm({ onBack }: { onBack: () => void }) {
   const raw = getRawPersonalHubConfig();
@@ -29,12 +29,12 @@ export function SettingsForm({ onBack }: { onBack: () => void }) {
           <div>
             <label className="ph-label">Supabase URL</label>
             <input className="ph-input" value={supabaseUrl} onChange={(e) => setUrl(e.target.value)}
-              placeholder={DEFAULT_SUPABASE_URL} autoComplete="off" />
+              placeholder="https://your-project.supabase.co" autoComplete="off" />
           </div>
           <div>
             <label className="ph-label">Supabase anon key</label>
             <input className="ph-input" value={supabaseAnonKey} onChange={(e) => setKey(e.target.value)}
-              placeholder={DEFAULT_SUPABASE_ANON_KEY.slice(0, 24) + '…'} autoComplete="off" />
+              placeholder="填入 Supabase 项目的 anon public key" autoComplete="off" />
           </div>
           <div>
             <label className="ph-label">加密密钥（可选）</label>

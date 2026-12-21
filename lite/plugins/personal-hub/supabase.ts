@@ -15,22 +15,17 @@
 import type { PersonalHubConfig } from './types';
 import { loadConfigSync } from './store';
 
-/** Supabase 默认配置（personal-hub 既有项目），用户在设置页留空时回退使用 */
-export const DEFAULT_SUPABASE_URL = 'https://nynpqrwsautudqblxoir.supabase.co';
-export const DEFAULT_SUPABASE_ANON_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im55bnBxcndzYXV0dWRxYmx4b2lyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI3MDkzMDksImV4cCI6MjA3ODI4NTMwOX0.rz79QkbbSEQPsrSdbYYFL-nuV_MwdAWhf4-gQ0j_fz4';
-
-/** 读取生效的 personalHub 配置（cap.config 持久化，空值回退内置默认）。 */
+/** 读取生效的 personalHub 配置（cap.config 持久化；W0-X1：不再内置默认 Supabase 凭据，由用户自行填写）。 */
 export function getPersonalHubConfig(): PersonalHubConfig {
   const cfg = loadConfigSync();
   return {
-    supabaseUrl: cfg?.supabaseUrl?.trim() || DEFAULT_SUPABASE_URL,
-    supabaseAnonKey: cfg?.supabaseAnonKey?.trim() || DEFAULT_SUPABASE_ANON_KEY,
+    supabaseUrl: cfg?.supabaseUrl?.trim() ?? '',
+    supabaseAnonKey: cfg?.supabaseAnonKey?.trim() ?? '',
     encryptionKey: cfg?.encryptionKey ?? '',
   };
 }
 
-/** 读取原始配置（不回退默认），用于设置页判断用户是否自定义过。 */
+/** 读取原始配置，用于设置页回显。 */
 export function getRawPersonalHubConfig(): PersonalHubConfig {
   const cfg = loadConfigSync();
   return {
@@ -40,7 +35,7 @@ export function getRawPersonalHubConfig(): PersonalHubConfig {
   };
 }
 
-/** 是否已完成 Supabase 配置（默认值或自定义值任一非空即视为已配置） */
+/** 是否已完成 Supabase 配置（URL 与 anon key 均非空） */
 export function isSupabaseConfigured(): boolean {
   const { supabaseUrl, supabaseAnonKey } = getPersonalHubConfig();
   return supabaseUrl.trim().length > 0 && supabaseAnonKey.trim().length > 0;

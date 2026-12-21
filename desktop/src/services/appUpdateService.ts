@@ -118,3 +118,66 @@ export function isUpdateCompletedEvent(payload: unknown): payload is UpdateCompl
   const p = payload as UpdateCompletedEvent
   return typeof p?.updated === 'boolean'
 }
+
+/** GitHub Release 安装包元数据（W0-X1：由旧 updateService.ts 合并归口） */
+export interface AppReleaseAsset {
+  name: string
+  downloadUrl: string
+  size: number
+}
+
+export interface AppRelease {
+  tagName: string
+  name: string
+  body: string
+  prerelease: boolean
+  publishedAt: string
+  htmlUrl: string
+  msiAsset?: AppReleaseAsset
+}
+
+const DEFAULT_RELEASES_REPO = 'misxzaiz/Polaris'
+
+/** 拉取 GitHub Release 列表供设置页历史版本与回退下载展示 */
+export async function listAppReleases(repo = DEFAULT_RELEASES_REPO): Promise<AppRelease[]> {
+  const cleanRepo = repo.trim() || DEFAULT_RELEASES_REPO
+  const response = await fetch(`https://api.github.com/repos/${cleanRepo}/releases`, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+    },
+  })
+
+  if (!response.ok) {
+    throw new Error(`Failed to load GitHub releases: ${response.status}`)
+  }
+
+  const releases = await response.json()
+
+  if (!Array.isArray(releases)) {
+    return []
+  }
+
+  return releases
+    .filter((release) => !release.draft)
+    .map((release) => {
+      const msiAsset = Array.isArray(release.assets)
+        ? release.assets.find((asset: { name?: string }) => asset.name?.toLowerCase().endsWith('.msi'))
+        : undefined
+
+      return {
+        tagName: release.tag_name,
+        name: release.name || release.tag_name,
+        body: release.body || '',
+        prerelease: Boolean(release.prerelease),
+        publishedAt: release.published_at || '',
+        htmlUrl: release.html_url,
+        msiAsset: msiAsset
+          ? {
+              name: msiAsset.name,
+              downloadUrl: msiAsset.browser_download_url,
+              size: msiAsset.size || 0,
+            }
+          : undefined,
+      }
+    })
+}

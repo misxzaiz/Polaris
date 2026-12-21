@@ -9,7 +9,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { loadConfig, saveConfig, isConfigLoaded } from './store';
-import { isSupabaseConfigured, getRawPersonalHubConfig, loadSession, saveSession, authUser, DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY } from './supabase';
+import { isSupabaseConfigured, getRawPersonalHubConfig, loadSession, saveSession, authUser } from './supabase';
 import { LoginCard } from './LoginCard';
 import { LinksView } from './LinksView';
 import { SettingsForm } from './SettingsForm';
@@ -117,5 +117,5 @@ export async function persistConfig(cfg: Parameters<typeof saveConfig>[0]): Prom
   await saveConfig(cfg);
 }
 
-export { getRawPersonalHubConfig, DEFAULT_SUPABASE_URL, DEFAULT_SUPABASE_ANON_KEY };
+export { getRawPersonalHubConfig };
 
