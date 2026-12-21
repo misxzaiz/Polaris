@@ -281,6 +281,25 @@ export const DEFAULT_TRANSLATE_CONFIG: TranslateConfig = {
   skipCode: true,
 };
 
+/** 提示词润色偏好配置（专用模型、迭代轮次、方向） */
+export interface PolishConfig {
+  /** 可选专用润色模型供应商 ID（留空则跟随当前会话/默认模型） */
+  providerId: string;
+  /** 可选专用润色模型 ID */
+  modelId: string;
+  /** 迭代轮次 1~5（缺省 1） */
+  iterations: number;
+  /** 润色方向：structured/convergent/divergent/elaborate */
+  direction: string;
+}
+
+export const DEFAULT_POLISH_CONFIG: PolishConfig = {
+  providerId: '',
+  modelId: '',
+  iterations: 1,
+  direction: 'structured',
+};
+
 /** 语音转文字（STT）配置：国产 Android 无 Google 语音服务或网页版时，录音直发 OpenAI 兼容 /audio/transcriptions */
 export interface SttConfig {
   mode: 'auto' | 'api' | 'system';
@@ -445,6 +464,8 @@ export interface Settings {
   followup: FollowupConfig;
   /** 多语翻译偏好配置 */
   translate: TranslateConfig;
+  /** 提示词润色偏好配置 */
+  polish: PolishConfig;
   ui: UiConfig;
   appearance: AppearanceConfig;
   /** 引导式可视化学习模式配置 */
@@ -696,6 +717,7 @@ export const DEFAULT_SETTINGS: Settings = {
   webSearch: { ...DEFAULT_WEB_SEARCH },
   followup: { ...DEFAULT_FOLLOWUP_CONFIG },
   translate: { ...DEFAULT_TRANSLATE_CONFIG },
+  polish: { ...DEFAULT_POLISH_CONFIG },
   ui: { ...DEFAULT_UI },
   appearance: { ...DEFAULT_APPEARANCE },
   study: { ...DEFAULT_STUDY_SETTINGS },
@@ -1373,6 +1395,17 @@ export function normalizeSettings(raw: unknown): Settings {
     skipCode: bool(tr.skipCode, DEFAULT_TRANSLATE_CONFIG.skipCode),
   };
 
+  const pl = rec(r.polish);
+  const rawPlDirection = str(pl.direction, DEFAULT_POLISH_CONFIG.direction).trim();
+  const polish: PolishConfig = {
+    providerId: str(pl.providerId).trim(),
+    modelId: str(pl.modelId).trim(),
+    iterations: Math.max(1, Math.min(5, Math.round(num(pl.iterations, DEFAULT_POLISH_CONFIG.iterations)))),
+    direction: ['structured', 'convergent', 'divergent', 'elaborate'].includes(rawPlDirection)
+      ? rawPlDirection
+      : DEFAULT_POLISH_CONFIG.direction,
+  };
+
   return {
     v: 1,
     providers,
@@ -1413,6 +1446,7 @@ export function normalizeSettings(raw: unknown): Settings {
     webSearch,
     followup,
     translate,
+    polish,
     ui,
     appearance,
     study,

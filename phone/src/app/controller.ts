@@ -104,7 +104,7 @@ import {
   type TranslateDeps,
   type TranslateHistoryItem,
 } from '../core/translate.ts';
-import { runPolish, type PolishDirection } from '../core/promptPolish.ts';
+import { runPolishRounds, type PolishDirection } from '../core/promptPolish.ts';
 import { htmlToText } from '../core/htmltext.ts';
 import { SUGGESTIONS_NS, buildSuggestionsTool, loadSuggestionPool, saveSuggestionPool } from '../core/suggestions.ts';
 import {
@@ -7798,16 +7798,22 @@ export class AppController {
 
   /**
    * 提示词润色：借用宿主已配置模型把草稿重写得更清晰/具体。
-   * 走与翻译同构的一次性调用（thinking 关闭、60s 超时、notifySwitch:false），
-   * 跟随当前会话/全局模型，不额外配置专用模型。结果清洗见 runPolish。
+   * 走与翻译同构的一次性调用（thinking 关闭、60s 超时、notifySwitch:false）。
+   * 支持多轮串行迭代（上一轮结果作下一轮输入）与可选专用模型：
+   * modelRef 留空则跟随当前会话/全局模型。结果清洗见 runPolishRounds。
    */
-  async polishText(req: { text: string; direction?: PolishDirection }): Promise<string> {
-    return await runPolish(
+  async polishText(req: {
+    text: string;
+    direction?: PolishDirection;
+    iterations?: number;
+    modelRef?: { providerId: string; modelId: string } | null;
+  }): Promise<string[]> {
+    return await runPolishRounds(
       {
         aiComplete: async (prompt, system, maxTokens) =>
-          (await this.pluginAiComplete({ prompt, system, maxTokens, modelRef: null })).text,
+          (await this.pluginAiComplete({ prompt, system, maxTokens, modelRef: req.modelRef ?? null })).text,
       },
-      { text: req.text, direction: req.direction },
+      { text: req.text, direction: req.direction, iterations: req.iterations },
     );
   }
 

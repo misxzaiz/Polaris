@@ -71,20 +71,56 @@ export function SessionSettingsSheet({
     if (!sessionId) setLockMode('global');
   }, [sessionId]);
 
-  // 提示词润色（prompt tab）：草稿快照来自 prop；结果在面板内预览可编辑，确认后才回填。
-  const [polishDirection, setPolishDirection] = useState<PolishDirection>('structured');
-  const [polishResult, setPolishResult] = useState('');
+  // 提示词润色（prompt tab）：原文快照可编辑；结果走版本栈（history + cursor），确认后才回填。
+  const polishCfg = settings.polish;
+  const [polishSource, setPolishSource] = useState(draftText);
+  const [polishDirection, setPolishDirection] = useState<PolishDirection>(
+    (polishCfg.direction as PolishDirection) || 'structured',
+  );
+  const [polishIterations, setPolishIterations] = useState(polishCfg.iterations);
+  const [polishHistory, setPolishHistory] = useState<string[]>([]);
+  const [polishCursor, setPolishCursor] = useState(-1);
   const [polishing, setPolishing] = useState(false);
-  const polishDisabled = !draftText.trim() || draftText.trim().startsWith('/') || polishing;
+  const polishResult = polishCursor >= 0 ? polishHistory[polishCursor] ?? '' : '';
+  const polishDisabled = !polishSource.trim() || polishSource.trim().startsWith('/') || polishing;
+
+  // 供应商 + 模型下拉选项（复刻 ChatRoomConfigSheet 的现成写法）
+  const polishModelChoices: Array<{ value: string; label: string }> = [];
+  for (const p of settings.providers) {
+    if (!p.enabled) continue;
+    for (const m of getProviderModels(p)) {
+      polishModelChoices.push({ value: `${p.id}::${m.id}`, label: `${p.name || p.id} / ${m.label || m.id}` });
+    }
+  }
+  const polishModelVal = (polishCfg.providerId && polishCfg.modelId)
+    ? `${polishCfg.providerId}::${polishCfg.modelId}`
+    : '';
+
+  const updatePolishCfg = (patch: Partial<typeof polishCfg>, hint?: string): void => {
+    app.updateSettings({ polish: { ...polishCfg, ...patch } });
+    if (hint) app.toast(hint, 'info');
+  };
 
   const runPolish = (): void => {
     if (polishDisabled) return;
     setPolishing(true);
+    const modelRef = (polishCfg.providerId && polishCfg.modelId)
+      ? { providerId: polishCfg.providerId, modelId: polishCfg.modelId }
+      : null;
     void app
-      .polishText({ text: draftText, direction: polishDirection })
-      .then((text) => setPolishResult(text))
+      .polishText({ text: polishSource, direction: polishDirection, iterations: polishIterations, modelRef })
+      .then((rounds) => {
+        if (rounds.length) {
+          setPolishHistory(rounds);
+          setPolishCursor(rounds.length - 1);
+        }
+      })
       .catch((e) => app.toast(`润色失败：${app.errorText(e)}`, 'error'))
       .finally(() => setPolishing(false));
+  };
+
+  const setPolishResultAtCursor = (text: string): void => {
+    setPolishHistory((prev) => prev.map((v, i) => (i === polishCursor ? text : v)));
   };
 
   const fillPolishResult = (): void => {
@@ -688,7 +724,7 @@ export function SessionSettingsSheet({
                   type="button"
                   className={`pp-ss-cardbtn${polishDirection === d.id ? ' on' : ''}`}
                   style={{ flex: '1 1 44%', minWidth: 0 }}
-                  onClick={() => setPolishDirection(d.id)}
+                  onClick={() => { setPolishDirection(d.id); updatePolishCfg({ direction: d.id }); }}
                 >
                   <strong>{d.label}</strong>
                 </button>
@@ -697,13 +733,16 @@ export function SessionSettingsSheet({
           </div>
 
           <div className="pp-ss-block">
-            <div className="pp-ss-label">原文快照</div>
-            <div className="pp-card">
-              <div className="pp-small pp-muted" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                {draftText.trim() || '（输入框为空）'}
-              </div>
-            </div>
-            {draftText.trim().startsWith('/') && (
+            <div className="pp-ss-label">原文快照（可编辑）</div>
+            <textarea
+              className="pp-input pp-input-block"
+              rows={5}
+              value={polishSource}
+              placeholder="可在此直接修改要润色的原文"
+              onChange={(e) => setPolishSource(e.target.value)}
+              disabled={polishing}
+            />
+            {polishSource.trim().startsWith('/') && (
               <div className="pp-small pp-muted" style={{ marginTop: 6 }}>
                 斜杠命令暂不支持润色。
               </div>
@@ -711,29 +750,84 @@ export function SessionSettingsSheet({
           </div>
 
           <div className="pp-ss-block">
-            <div className="pp-ss-label">润色结果（可编辑）</div>
+            <div className="pp-ss-label">润色设置</div>
+            <div className="pp-row pp-wrap-row" style={{ gap: 8 }}>
+              <label className="pp-cr-field" style={{ flex: '1 1 100%' }}>
+                <span>迭代轮次（上一轮结果作下一轮输入）</span>
+                <select
+                  className="pp-input pp-input-block"
+                  value={polishIterations}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    setPolishIterations(n);
+                    updatePolishCfg({ iterations: n });
+                  }}
+                  disabled={polishing}
+                >
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>{n === 1 ? '单轮' : `${n} 轮迭代`}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="pp-cr-field" style={{ flex: '1 1 100%' }}>
+                <span>润色模型（留空跟随当前会话模型）</span>
+                <select
+                  className="pp-input pp-input-block"
+                  value={polishModelVal}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (!v.includes('::')) updatePolishCfg({ providerId: '', modelId: '' });
+                    else {
+                      const [providerId, modelId] = v.split('::');
+                      updatePolishCfg({ providerId, modelId });
+                    }
+                  }}
+                  disabled={polishing}
+                >
+                  <option value="">跟随当前默认模型</option>
+                  {polishModelChoices.map((c) => (
+                    <option key={c.value} value={c.value}>{c.label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div className="pp-ss-block">
+            <div className="pp-ss-label">
+              润色结果（可编辑）
+              {polishHistory.length > 1 && (
+                <span className="pp-muted pp-small"> · 版本 {polishCursor + 1}/{polishHistory.length}</span>
+              )}
+            </div>
             <textarea
               className="pp-input pp-input-block"
               rows={6}
               value={polishResult}
               placeholder={polishing ? '正在润色…' : '点下方「开始润色」生成，结果可在此直接修改'}
-              onChange={(e) => setPolishResult(e.target.value)}
+              onChange={(e) => setPolishResultAtCursor(e.target.value)}
               disabled={polishing}
             />
           </div>
 
           <div className="pp-row pp-wrap-row">
             <Button small variant="soft" disabled={polishDisabled} onClick={runPolish}>
-              {polishing ? '润色中…' : '开始润色'}
+              {polishing ? `润色中…${polishIterations > 1 ? ` 1/${polishIterations}` : ''}` : '开始润色'}
             </Button>
-            <Button small variant="ghost" disabled={!polishResult || polishing} onClick={() => setPolishResult('')}>
-              清空结果
+            <Button small variant="ghost" disabled={polishCursor <= 0 || polishing} onClick={() => setPolishCursor((c) => c - 1)}>
+              撤销
             </Button>
-            <Button small variant="ghost" disabled={!polishResult || polishing} onClick={() => setPolishResult(draftText)}>
-              撤销回原文
+            <Button small variant="ghost" disabled={polishCursor < 0 || polishCursor >= polishHistory.length - 1 || polishing} onClick={() => setPolishCursor((c) => c + 1)}>
+              重做
             </Button>
           </div>
           <div className="pp-row pp-wrap-row">
+            <Button small variant="ghost" disabled={!polishResult || polishing} onClick={() => setPolishResultAtCursor('')}>
+              清空当前版本
+            </Button>
+            <Button small variant="ghost" disabled={polishing} onClick={() => { setPolishSource(draftText); setPolishHistory([]); setPolishCursor(-1); }}>
+              重置为输入框草稿
+            </Button>
             <Button small variant="primary" disabled={!polishResult.trim() || polishing} onClick={fillPolishResult}>
               回填输入框
             </Button>

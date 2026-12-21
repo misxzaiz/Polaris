@@ -88,4 +88,29 @@ async polishText(req: { text: string; direction?: PolishDirection }): Promise<st
 
 ## 7. 明确不做（MVP 边界）
 
-深度模式（读项目上下文，手机端链路长收益低）、多轮迭代、自定义方向、润色专用快模型配置——保留接口，后续按需增补。
+深度模式（读项目上下文，手机端链路长收益低）、自定义方向——保留接口，后续按需增补。
+
+---
+
+## 8. 改造增强（v12.0.2 后，四项评估后落地 3 项）
+
+四项能力评估结论（见项目日志 2026-12-21）：结合项目润色（深度模式）因手机经电脑伴生读文件链路长、收益低，**明确不做**；其余三项落地。
+
+### 8.1 原文快照可编辑
+- 现状：`SessionSettingsSheet` 原文快照是只读 `<div>`，润色基线恒为 prop `draftText`。
+- 改造：快照改 `<textarea>` + `polishSource` state（初值 = draftText）；润色输入源改 `polishSource`；新增「重置为输入框草稿」入口；「撤销回原文」改为撤销到编辑后的快照。
+
+### 8.2 多轮优化 + 版本栈
+- 桌面端 `runPromptOptimize` 链式静默会话 1~5 轮，上一轮结果作下一轮输入，版本栈 undo/redo。
+- phone 简化实现：`polishText()` 是纯 async 一次性调用，直接在面板内串行 `await` 循环 N 轮（上一轮结果喂下一轮），无需静默会话；版本栈用 `history: string[] + cursor` 自建，撤销/重做即游标移动。轮次 1~5 可选，默认 1；整体 loading 与失败中断；清空/回填基于当前游标版本。
+
+### 8.3 润色专用模型配置
+- 桌面端三级选择（引擎+供应商 Profile+模型）；phone 底层 `pluginAiComplete.modelRef` 已支持，`settings.ts` 的 translate/followup 已有 `providerId/modelId` 现成模式。
+- 改造：新增 `PolishConfig { providerId, modelId, iterations, direction }` 子配置（仿 FollowupConfig），纳入 `Settings` / `DEFAULT_SETTINGS` / `normalizeSettings`；`polishText` 接受可选 `modelRef` 传给 `pluginAiComplete`；prompt tab 加供应商+模型下拉（复刻 `ChatRoomConfigSheet` 的 `modelChoices` / `refToVal` / `valToRef`），「跟随当前默认模型」= 留空。
+
+### 8.4 验收（改造）
+- [ ] 原文快照可编辑，润色以编辑后文本为输入；「重置为输入框草稿」恢复 prop 值。
+- [ ] 选 N 轮后逐轮串行润色，进度可见；失败中断并保留已完成版本。
+- [ ] 版本栈撤销/重做在历史版本间正确移动；回填/清空作用于当前游标版本。
+- [ ] 选专用模型后润色走该模型；留空跟随当前会话模型。
+- [ ] 配置持久化（localStorage）重载后保留；`typecheck` + `test` 通过。

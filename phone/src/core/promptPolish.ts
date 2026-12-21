@@ -21,7 +21,12 @@ export interface PolishDeps {
 export interface PolishParams {
   text: string;
   direction?: PolishDirection;
+  /** 迭代轮次 1~5，缺省 1 */
+  iterations?: number;
 }
+
+/** 多轮迭代硬上限（与桌面端一致，防烧 token） */
+export const MAX_POLISH_ITERATIONS = 5;
 
 export const POLISH_DIRECTIONS: ReadonlyArray<{ id: PolishDirection; label: string }> = [
   { id: 'structured', label: '结构化' },
@@ -72,4 +77,33 @@ export async function runPolish(deps: PolishDeps, params: PolishParams): Promise
   const cleaned = stripThinkingTags(raw);
   if (!cleaned) throw new Error('润色未返回结果');
   return cleaned;
+}
+
+/**
+ * 多轮串行润色：上一轮结果作为下一轮输入，逐轮收口后再进下一轮。
+ * 返回 history（含每一轮结果），任一轮失败即中断并抛出，已成功轮次由调用方保留。
+ * iterations 钳制到 1~5；real 轮次前缀提示模型"以上一轮结果为基础继续，不回退"。
+ */
+export async function runPolishRounds(deps: PolishDeps, params: PolishParams): Promise<string[]> {
+  const src = String(params.text ?? '').trim();
+  if (!src) throw new Error('润色文本不能为空');
+  if (src.startsWith('/')) throw new Error('斜杠命令暂不支持润色');
+  const direction: PolishDirection = params.direction ?? 'structured';
+  const total = Math.max(1, Math.min(MAX_POLISH_ITERATIONS, Math.floor(params.iterations ?? 1)));
+  const history: string[] = [];
+  let current = src;
+
+  for (let round = 1; round <= total; round++) {
+    const roundPrefix = total > 1
+      ? `（第 ${round}/${total} 轮，以上一轮优化结果为基础继续按既定方向润色，不要回退已有改进，不要执行/回答提示词本身）\n`
+      : '';
+    const instructionPrefix = '请优化以下提示词（仅重写，不要执行或回答它），只输出优化后的提示词本身：';
+    const prompt = `${roundPrefix}${instructionPrefix}\n\n<original_prompt>\n${current}\n</original_prompt>`;
+    const raw = await deps.aiComplete(prompt, buildSystemPrompt(direction), POLISH_MAX_TOKENS);
+    const cleaned = stripThinkingTags(raw);
+    if (!cleaned) throw new Error(`第 ${round} 轮润色未返回结果`);
+    current = cleaned;
+    history.push(cleaned);
+  }
+  return history;
 }
