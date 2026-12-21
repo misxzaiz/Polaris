@@ -259,7 +259,7 @@
   width: 100%;
   max-height: 70vh;
   overflow-y: auto;
-  padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 12px calc(12px + var(--plite-safe-bottom));
   border: 1px solid var(--border);
   border-radius: 16px 16px 0 0;
   border-bottom: none;
@@ -618,7 +618,7 @@
   /* 程序化滚动（⋮「跳到开头」scrollIntoView block:'start'）让位浮层顶栏：
      无此项时目标被滚到容器顶 y≈0，钻进 60px 顶栏底下「跳过去找不到了」。
      与既有 scroll-padding-bottom:140px（给底部输入区让位）对称补齐。 */
-  .chat-stream { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + 70px); }
+  .chat-stream { scroll-padding-top: calc(var(--plite-safe-top) + 70px); }
   .chat-conversation { gap: 24px; }
   .chat-msg { gap: 10px; }
   .chat-msg.user { max-width: 90%; }
@@ -1670,9 +1670,11 @@
   margin: 0 auto;
 }
 
-/* 全屏浮层：portal 到宿主 #plite-overlay-root；fixed/inset/z-index 由宿主
-   styles.css 的 .tc-embedded-panel-fs 提供（插件 CSS 禁 position:fixed，构建门禁）。 */
+/* 全屏浮层（W0-L5）：portal 到宿主 #plite-overlay-root（fixed 包含块），用 absolute 铺满视口 */
 .tc-embedded-panel-fs {
+  position: absolute;
+  inset: 0;
+  z-index: 65;
   background: var(--bg, #fff);
   display: flex;
   flex-direction: column;
@@ -1681,7 +1683,7 @@
   display: flex;
   align-items: center;
   padding: 10px 14px;
-  padding-top: max(10px, env(safe-area-inset-top));
+  padding-top: max(10px, var(--plite-safe-top));
   border-bottom: 1px solid var(--border);
   font-size: 13px;
   font-weight: 600;
@@ -1784,29 +1786,81 @@
   color: #fff;
 }
 
-/* ---- @ 联想浮层（house 聊天室成员；贴输入框上方） ---- */
-.chat-input-bar { position: relative; }
+/* ---- @ 联想浮层（house 聊天室成员；W0-L2：portal 挂 #plite-overlay-root + 规范双主题令牌） ---- */
 .mention-pop {
-  position: absolute; left: 8px; right: 8px; bottom: calc(100% + 6px);
-  background: var(--panel, #1d2230); border: 1px solid var(--border, #323a4d);
-  border-radius: 14px; box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.4);
-  overflow: hidden; z-index: 60; max-height: 240px; overflow-y: auto;
-  display: flex; flex-direction: column; padding: 4px;
+  position: absolute;
+  background: var(--bg-elevated);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--plite-shadow-1);
+  overflow-x: hidden;
+  overflow-y: auto;
+  z-index: 65;
+  max-height: 240px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
 }
 .mention-item {
   display: flex; align-items: center; gap: 10px; padding: 8px 10px;
-  border: none; background: transparent; border-radius: 10px; cursor: pointer;
-  text-align: left; width: 100%; color: inherit;
+  border: none; background: transparent; border-radius: 8px; cursor: pointer;
+  text-align: left; width: 100%; color: var(--text);
 }
-.mention-item.sel { background: var(--accent-dim, #2a3245); }
-.mention-item.off { opacity: 0.5; }
+.mention-item:hover,
+.mention-item.sel { background: var(--accent-soft); }
+.mention-item.off { opacity: 0.55; }
 .mention-av {
   width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
   display: flex; align-items: center; justify-content: center;
-  font-size: 13px; font-weight: 600; color: #fff;
-  background: linear-gradient(135deg, var(--accent, #4e7cff), #7c5cff);
+  font-size: 13px; font-weight: 600; color: var(--on-accent);
+  background: linear-gradient(135deg, var(--accent), var(--accent-bright));
 }
 .mention-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.mention-nm { font-size: 13.5px; font-weight: 500; }
-.mention-ds { font-size: 11px; opacity: 0.55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mention-off-tag { font-size: 10px; opacity: 0.5; flex-shrink: 0; }
+.mention-nm { font-size: 13px; font-weight: 500; color: var(--text); }
+.mention-ds { font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mention-off-tag { font-size: 10px; color: var(--text-faint); flex-shrink: 0; }
+
+/* ---- 图片缩略图应用内灯箱（W0-L3：portal 挂 #plite-overlay-root，absolute 铺满视口） ---- */
+.chat-lightbox-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 66;
+  background: rgba(15, 23, 42, 0.82);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 16px;
+}
+.chat-lightbox-img {
+  max-width: min(92vw, 960px);
+  max-height: 82vh;
+  object-fit: contain;
+  border-radius: var(--radius);
+  box-shadow: var(--plite-shadow-1);
+}
+.chat-lightbox-cap {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.86);
+  max-width: 90vw;
+  text-align: center;
+  word-break: break-all;
+}
+.chat-lightbox-close {
+  position: absolute;
+  top: calc(14px + var(--plite-safe-top));
+  right: 14px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(15, 23, 42, 0.6);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.chat-lightbox-close:hover { background: rgba(15, 23, 42, 0.85); }

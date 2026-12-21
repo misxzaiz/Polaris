@@ -117,6 +117,9 @@
   --ctl-font-sm: var(--plite-fs-sm);
   --ctl-radius: 8px;
   --ctl-focus-ring: var(--plite-focus-ring);
+  /* 移动端安全区令牌（W0-L5：Android 壳 html.plite-shell 统一归零，消除宿主中 19 条插件选择器泄漏） */
+  --plite-safe-top: env(safe-area-inset-top, 0px);
+  --plite-safe-bottom: env(safe-area-inset-bottom, 0px);
   --control-h: var(--plite-h-md);
 }
 
@@ -164,4 +167,6 @@
   --plite-shadow-1: 0 18px 50px rgba(0, 0, 0, 0.36);
   --plite-shadow-2: 0 8px 26px rgba(0, 0, 0, 0.16);
   --ring: rgba(199, 166, 107, 0.2);
+  --plite-safe-top: env(safe-area-inset-top, 0px);
+  --plite-safe-bottom: env(safe-area-inset-bottom, 0px);
 }

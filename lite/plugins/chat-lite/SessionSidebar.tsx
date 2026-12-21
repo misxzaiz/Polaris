@@ -201,21 +201,12 @@ export function SessionSidebar() {
 
   // ---- 无限滚动（2026-11-22）：长列表不全量渲染，触底自动追加一批 ----
   // 行级全局切片：把「已显示总数」额度按桶顺序分摊（前面的桶用满才轮到后面）。
-  // 搜索词 / 会话数量变化时重置；纯前端切片，不动同步层。
+  // W0-L4 根因修复：仅搜索词变更时重置 visibleCount（增删会话不再把用户弹回顶部）。
   const PAGE = 20;
   const [visibleCount, setVisibleCount] = useState(PAGE);
-  useEffect(() => { setVisibleCount(PAGE); }, [q, sessions.length]);
+  useEffect(() => { setVisibleCount(PAGE); }, [q]);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el) return;
-    const io = new IntersectionObserver((entries) => {
-      if (entries[0]?.isIntersecting) setVisibleCount((v) => v + PAGE);
-    }, { root: el.closest('.chat-sessions'), rootMargin: '160px' });
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
 
   /** 对各桶做行级切片：全局可见额度按顺序分配 */
   const capBuckets = (lists: (typeof sessions)[]): (typeof sessions)[] => {
@@ -232,6 +223,19 @@ export function SessionSidebar() {
   );
   const totalVisible = cappedGrouped.reduce((n, l) => n + l.length, 0);
   const hasMore = totalVisible < filtered.length;
+
+  // W0-L4 根因修复：哨兵节点随 hasMore 条件挂载，依赖必须包含 [hasMore]
+  // （旧依赖 [] 导致冷启动异步拉回会话或清空搜索词后哨兵从未被 observe）。
+  useEffect(() => {
+    if (!hasMore) return;
+    const el = sentinelRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries[0]?.isIntersecting) setVisibleCount((v) => v + PAGE);
+    }, { root: el.closest('.chat-sessions'), rootMargin: '160px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore]);
   /** 触屏长按会话行 → 动作菜单（与 ⋮ 同一菜单；P1-8 的重命名入口即菜单第一项） */
   const onRowPointerDown = (id: string, e: React.PointerEvent) => {
     if (e.pointerType !== 'touch') return;

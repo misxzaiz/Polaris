@@ -14,7 +14,7 @@ import { copyText } from '../shared/copyText';
 import { CheckIcon, CopyIcon } from './icons';
 
 /** 超过该长度不再做 Markdown 解析：长文档逐帧重排会明显掉帧，退回纯文本更诚实 */
-const MARKDOWN_MAX_CHARS = 40_000;
+export const MARKDOWN_MAX_CHARS = 40_000;
 
 /** 代码块：语言标签 + 复制按钮（复制失败不静默，按钮上给出反馈） */
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
@@ -139,11 +139,14 @@ function hashKey(s: string): string {
  *    布局跳变就是抖动感的第二大来源。
  */
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
-  if (text.length > MARKDOWN_MAX_CHARS) {
+  // 根因修复（W0-L1）：useMemo 必须位于早返回之前。旧实现在超过 MARKDOWN_MAX_CHARS 时
+  // 提前 return，导致流式消息从 ≤40k 跨过 40k 字符时触发 React Hooks 数量不匹配崩溃。
+  const tooLong = text.length > MARKDOWN_MAX_CHARS;
+  const blocks = useMemo(() => (tooLong ? null : parseBlocks(text)), [text, tooLong]);
+  if (tooLong || !blocks) {
     // 超长正文（贴日志/长文）：不做解析，保持纯文本 + 保留换行
     return <span className="md">{text}</span>;
   }
-  const blocks = useMemo(() => parseBlocks(text), [text]);
   const last = blocks.length - 1;
   return (
     <div className="md">

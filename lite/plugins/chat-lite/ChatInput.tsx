@@ -18,6 +18,8 @@ import { useSessionStore } from './store';
 import {
   type Attachment, validateFile, validateBatch, fileToAttachment, acceptAttr, isImageMime, makeThumb,
 } from './attachments';
+import { createAttachmentDraftStore } from './draft-attachments';
+import { findMentionAtCaret, applyMentionAtRange, type MentionRange } from './mention-utils';
 import { AttachmentStrip } from './AttachmentStrip';
 import { AttachMenu } from './AttachMenu';
 import { useSessionSwipe } from './useSessionSwipe';
@@ -77,6 +79,14 @@ function saveDraft(sessionId: string, text: string): void {
   } catch { /* 静默 */ }
 }
 
+/** per-session 附件草稿桶（内存隔离，防切会话串台及异步读图写错目标会话） */
+const attachmentDrafts = createAttachmentDraftStore<Attachment>();
+
+/** 统一浮层挂载点：优先宿主 #plite-overlay-root（fixed 包含块），缺失时回退 body */
+function getOverlayRoot(): HTMLElement {
+  return document.getElementById('plite-overlay-root') ?? document.body;
+}
+
 export function ChatInput() {
   // 信任模式徽标（完全信任 = yolo）：数据层在 settingsModel（右栏「设置」面板同源）
   const { trustMode, trustTitle, trustLabel, toggleTrust, refreshTrust } = useTrustMode();
@@ -110,56 +120,6 @@ export function ChatInput() {
     s.sessions.find((x) => x.id === s.activeId)?.messages.some((m) => m.streaming),
   );
 
-  // ---- @ 联想（house 聊天室成员）：打 @ 唤起浮层，输入过滤，↑↓选，Enter补全，Esc关 ----
-  //  成员表拉自 /api/house/prepare 同源的 state 接口（characters 字段）；house 禁用/
-  //  未登录时静默无联想（零影响普通对话）。
-  const [mentionMembers, setMentionMembers] = useState<{ id: string; name: string; persona: string; active?: boolean }[]>([]);
-  const [mentionSel, setMentionSel] = useState(0);
-  const [mentionQuery, setMentionQuery] = useState<string | null>(null); // null=关；''=@后空
-  const mentionFiltered = mentionQuery === null ? [] : mentionMembers.filter((m) =>
-    m.name.toLowerCase().includes(mentionQuery.toLowerCase()));
-  // 拉成员表（v5 实时化：输入 @ 唤起时若缓存超过 60s 就刷新一次——新加/停用成员
-  //  即时生效；house 未装=404 静默，不影响普通对话）
-  const mentionLoadedAt = useRef(0);
-  useEffect(() => {
-    let cancelled = false;
-    const load = (): void => {
-      if (Date.now() - mentionLoadedAt.current < 60_000) return;
-      mentionLoadedAt.current = Date.now();
-      fetch(`${SRV.house}/state`, { credentials: 'include' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((j: { characters?: { id: string; name: string; persona?: string; active?: boolean }[] } | null) => {
-          if (!cancelled && Array.isArray(j?.characters)) {
-            setMentionMembers(j!.characters!.map((c) => ({ id: c.id, name: c.name, persona: c.persona ?? '', active: c.active !== false })));
-          }
-        })
-        .catch(() => undefined);
-    };
-    load(); // 挂载拉一次
-    const iv = setInterval(load, 60_000); // 轮询兜底：成员变化无需重开面板
-    return () => { cancelled = true; clearInterval(iv); };
-  }, []);
-  // 输入变化时检测 @ 词（@后无空格、≤8 字 → 开浮层；否则关）
-  const detectMention = (val: string): void => {
-    const at = val.lastIndexOf('@');
-    if (at >= 0) {
-      const frag = val.slice(at + 1);
-      if (frag.length <= 8 && !frag.includes(' ') && !frag.includes('\n')) {
-        setMentionQuery(frag); setMentionSel(0); return;
-      }
-    }
-    setMentionQuery(null);
-  };
-  const applyMention = (m: { name: string }): void => {
-    const ta = taRef.current;
-    const val = text;
-    const at = val.lastIndexOf('@');
-    if (at < 0) return;
-    setText(val.slice(0, at) + '@' + m.name + ' ' + val.slice(at).replace(/@[^@\s]*/, '').replace(/^\S*\s?/, ''));
-    setMentionQuery(null);
-    requestAnimationFrame(() => { ta?.focus(); });
-  };
-
   // ---- 会话设置核心数据（settingsModel 单一出处）：activeId/标题/模型引用/新会话默认/
   //      工作区绑定与显示名/待发队列。右栏「设置」面板消费同一出处，防两份实现漂移。 ----
   const {
@@ -170,6 +130,103 @@ export function ChatInput() {
     setSessionWorkspace, setSessionLinkedWorkspaces, createSession,
     queueItems, queueLen,
   } = useSessionSettingsCore();
+  const activeIdRef = useRef<string | null>(activeId);
+  activeIdRef.current = activeId;
+
+  // ---- @ 联想（house 聊天室成员；W0-L2 根因修复）：
+  //  1. 按当前 activeId 查询 /api/house/state?sid=...，仅在已绑定启用 house 聊天室的会话开启；
+  //  2. 基于光标位探测（findMentionAtCaret），防邮箱/包名误触发；
+  //  3. 通过 #plite-overlay-root Portal 渲染，彻底避免被 .shell-input overflow:hidden 裁切。 ----
+  const [mentionEnabled, setMentionEnabled] = useState(false);
+  const [mentionMembers, setMentionMembers] = useState<{ id: string; name: string; persona: string; active?: boolean }[]>([]);
+  const [mentionSel, setMentionSel] = useState(0);
+  const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
+  const [mentionPos, setMentionPos] = useState<{ left: number; width: number; bottom: number } | null>(null);
+  const mentionFiltered = !mentionEnabled || mentionRange === null
+    ? []
+    : mentionMembers.filter((m) => m.name.toLowerCase().includes(mentionRange.query.toLowerCase())).slice(0, 6);
+  const mentionOpen = mentionEnabled && mentionRange !== null && mentionFiltered.length > 0;
+
+  useEffect(() => {
+    if (!activeId) {
+      setMentionEnabled(false);
+      setMentionRange(null);
+      return;
+    }
+    let cancelled = false;
+    const load = (): void => {
+      fetch(`${SRV.house}/state?sid=${encodeURIComponent(activeId)}`, { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: { binding?: { enabled?: boolean } | null; characters?: { id: string; name: string; persona?: string; active?: boolean }[] } | null) => {
+          if (cancelled) return;
+          const enabled = Boolean(j?.binding?.enabled);
+          setMentionEnabled(enabled);
+          if (!enabled) setMentionRange(null);
+          if (Array.isArray(j?.characters)) {
+            setMentionMembers(j!.characters!.map((c) => ({ id: c.id, name: c.name, persona: c.persona ?? '', active: c.active !== false })));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setMentionEnabled(false);
+            setMentionRange(null);
+          }
+        });
+    };
+    load();
+    const iv = setInterval(load, 60_000);
+    return () => { cancelled = true; clearInterval(iv); };
+  }, [activeId]);
+
+  const computeMentionPos = useCallback(() => {
+    const el = barRef.current;
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      left: Math.max(8, r.left),
+      width: Math.min(r.width, 400),
+      bottom: Math.max(8, window.innerHeight - r.top + 8),
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mentionOpen) {
+      setMentionPos(null);
+      return;
+    }
+    const update = () => setMentionPos(computeMentionPos());
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [mentionOpen, computeMentionPos]);
+
+  const detectMention = (val: string, caret: number): void => {
+    if (!mentionEnabled) {
+      setMentionRange(null);
+      return;
+    }
+    const found = findMentionAtCaret(val, caret);
+    setMentionRange(found);
+    if (found) setMentionSel(0);
+  };
+  const applyMention = (m: { name: string }): void => {
+    if (!mentionRange) return;
+    const ta = taRef.current;
+    const next = applyMentionAtRange(text, mentionRange, m.name);
+    setText(next.text);
+    setTooLong(next.text.length > MAX_CHARS);
+    persistDraft(next.text);
+    setMentionRange(null);
+    requestAnimationFrame(() => {
+      if (!ta) return;
+      ta.focus();
+      ta.setSelectionRange(next.caret, next.caret);
+    });
+  };
   /** 引擎目录：只来自 cap.ai.engine（插件声明）。面板打开时刷新一次，新增引擎无需改这里。 */
   const engines = useEnginesList(assistantOpen);
 
@@ -242,27 +299,28 @@ export function ChatInput() {
     return () => document.removeEventListener('pointerdown', onDown, true);
   }, [pickerOpen]);
 
-  /** 附件统一入口：校验（单件 + 整批）→ 转 Attachment */
+  /** 附件统一入口：校验（单件 + 整批）→ 转 Attachment（按发起时 targetSid 隔离防异步串台） */
   const addFiles = useCallback(async (files: File[]) => {
+    const targetSid = activeIdRef.current;
     setAttachErr('');
     if (files.length === 0) return;
     for (const f of files) {
       const err = validateFile(f);
       if (err) {
-        setAttachErr(err);
+        if (activeIdRef.current === targetSid) setAttachErr(err);
         return;
       }
     }
-    const batchErr = validateBatch(attachments, files);
+    const batchErr = validateBatch(attachmentDrafts.get(targetSid), files);
     if (batchErr) {
-      setAttachErr(batchErr);
+      if (activeIdRef.current === targetSid) setAttachErr(batchErr);
       return;
     }
     const next: Attachment[] = [];
     for (const f of files) {
       const result = await fileToAttachment(f);
       if ('error' in result) {
-        setAttachErr(result.error);
+        if (activeIdRef.current === targetSid) setAttachErr(result.error);
         return;
       }
       next.push(result);
@@ -271,11 +329,15 @@ export function ChatInput() {
     await Promise.all(next.map(async (a) => {
       if (isImageMime(a.mime) && a.content) a.thumb = (await makeThumb(a.content)) ?? undefined;
     }));
-    setAttachments((cur) => [...cur, ...next]);
-  }, [attachments]);
+    const updated = attachmentDrafts.append(targetSid, next);
+    if (activeIdRef.current === targetSid) {
+      setAttachments(updated);
+    }
+  }, []);
 
   const removeAttachment = useCallback((id: string) => {
-    setAttachments((cur) => cur.filter((a) => a.id !== id));
+    const updated = attachmentDrafts.remove(activeIdRef.current, id);
+    setAttachments(updated);
   }, []);
 
   // 附件三通道之一：粘贴（图片/文件）
@@ -346,14 +408,18 @@ ${path}` : path));
     if (activeId) saveDraft(activeId, val);
   }, [activeId]);
 
-  // 会话切换：取消在途防抖写入（防 A 会话草稿写进 B），并载入新会话草稿
+  // 会话切换：取消在途防抖写入（防 A 会话草稿写进 B），并同步载入新会话的文本/附件草稿与校验状态
   useEffect(() => {
     if (draftTimer.current) {
       clearTimeout(draftTimer.current);
       draftTimer.current = null;
     }
-    if (activeId) setText(loadDraft(activeId));
-    else setText('');
+    const nextText = activeId ? loadDraft(activeId) : '';
+    setText(nextText);
+    setTooLong(nextText.length > MAX_CHARS);
+    setAttachments(attachmentDrafts.get(activeId));
+    setAttachErr('');
+    setMentionRange(null);
     setHistoryIndex(null);
     return () => {
       if (draftTimer.current) clearTimeout(draftTimer.current);
@@ -391,9 +457,10 @@ ${path}` : path));
 
   const onChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
+    const caret = e.target.selectionStart ?? val.length;
     setTooLong(val.length > MAX_CHARS);
     setText(val);
-    detectMention(val);
+    detectMention(val, caret);
     setHistoryIndex(null); // 手动输入退出历史浏览态
     persistDraft(val);
   };
@@ -407,14 +474,20 @@ ${path}` : path));
       // 流式中有草稿 → 入队（附件随队列项完整保留，不再压成文本）
       enqueuePending(t, carryAttachments);
       setText('');
+      setTooLong(false);
+      attachmentDrafts.clear(activeId);
       setAttachments([]);
+      setAttachErr('');
       setHistoryIndex(null);
       writeDraftNow('');
       return;
     }
     if (t) appendHistory(t);
     setText('');
+    setTooLong(false);
+    attachmentDrafts.clear(activeId);
     setAttachments([]);
+    setAttachErr('');
     setHistoryIndex(null);
     writeDraftNow('');
     void sendUserMessage(t, carryAttachments);
@@ -471,12 +544,12 @@ ${path}` : path));
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const native = e.nativeEvent;
     // @ 联想浮层开着时：↑↓选/Enter补全/Esc关——优先于历史召回与发送
-    if (mentionQuery !== null && mentionFiltered.length > 0) {
+    if (mentionOpen) {
       if (native.isComposing) return;
       if (e.key === 'ArrowDown') { e.preventDefault(); setMentionSel((s) => (s + 1) % mentionFiltered.length); return; }
       if (e.key === 'ArrowUp') { e.preventDefault(); setMentionSel((s) => (s - 1 + mentionFiltered.length) % mentionFiltered.length); return; }
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); applyMention(mentionFiltered[mentionSel] ?? mentionFiltered[0]); return; }
-      if (e.key === 'Escape') { e.preventDefault(); setMentionQuery(null); return; }
+      if (e.key === 'Escape') { e.preventDefault(); setMentionRange(null); return; }
     }
     // Alt+←/→ 相邻会话切换；Alt+N 新增对话。IME 组词中不接管（候选键可能是 Alt 组合）
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
@@ -587,27 +660,6 @@ ${path}` : path));
           onChange={onChange}
           onKeyDown={onKeyDown}
         />
-        {/* @ 联想浮层（house 聊天室成员；贴输入框上方，house 未装/无成员时零渲染） */}
-        {mentionQuery !== null && mentionFiltered.length > 0 && (
-          <div className="mention-pop" data-testid="mention-pop">
-            {mentionFiltered.slice(0, 6).map((m, i) => (
-              <button
-                key={m.id}
-                type="button"
-                className={`mention-item${i === mentionSel ? ' sel' : ''}${m.active === false ? ' off' : ''}`}
-                onMouseDown={(e) => { e.preventDefault(); applyMention(m); }}
-                onMouseEnter={() => setMentionSel(i)}
-              >
-                <span className="mention-av">{m.name.slice(0, 1)}</span>
-                <span className="mention-info">
-                  <span className="mention-nm">{m.name}</span>
-                  <span className="mention-ds">{m.persona.slice(0, 30)}</span>
-                </span>
-                {m.active === false && <span className="mention-off-tag">已停用</span>}
-              </button>
-            ))}
-          </div>
-        )}
         <input
           ref={fileRef}
           type="file"
@@ -695,11 +747,11 @@ ${path}` : path));
             {/* 待发队列徽标上移到会话设置按钮（原调谐 badge 位）：不展开面板也能看见 */}
             {queueLen > 0 && <span className="chat-queue-badge">{queueLen}</span>}
           </button>
-          {/* 附件留在按钮条（v2 结论：高频即时操作，与面板里的低频配置分开） */}
+          {/* 附件留在按钮条（v2 结论：高频即时操作，与面板里的低频配置分开）；
+              流式期间同样允许添加附件以便随待发消息入队（W0-L1）。 */}
           <button
             className="chat-send attach"
             onClick={() => setAttachMenuPos(computeAttachMenuPos())}
-            disabled={streaming}
             title="添加附件"
             aria-label="添加附件"
           >
@@ -717,40 +769,69 @@ ${path}` : path));
           </button>
           {/* 上下文进度圆圈（spec §5.3 v2）：紧贴发送/停止按钮左侧；点击经 portal 在输入条上方展开详情 */}
           <ContextMeter />
-          {/* 合并按钮（单按钮三态，纯图标避免按钮过大）：
-              空闲=发送；流式=停止；流式+有草稿=排队（点击入队）。
-              排队态用队列徽标显示待发条数。 */}
+          {/* 按钮形态（W0-L1 根因修复）：
+              空闲=发送；流式+空草稿=停止独占；流式+有草稿=停止与排队双按钮并排。
+              此前流式+有草稿时单按钮把「停止」替换成了「排队」，导致输入追问后完全失去停止入口
+              （移动端无 Esc 键更无法中止）。 */}
           {streaming ? (
-            canSend ? (
-              <button className="chat-send queue" onClick={doSend} disabled={!canSend} title="排队（流式结束后自动发送）" aria-label="排队">
-                <QueueIcon />
-                {queueLen > 0 && <span className="chat-queue-badge">{queueLen}</span>}
-              </button>
-            ) : (
+            <>
               <button className="chat-send stop" onClick={doInterrupt} disabled={interrupting} title={interrupting ? '停止中…' : '停止'} aria-label="停止">
                 <StopIcon />
               </button>
-            )
+              {canSend && (
+                <button className="chat-send queue" onClick={doSend} disabled={!canSend} title="排队（流式结束后自动发送）" aria-label="排队">
+                  <QueueIcon />
+                  {queueLen > 0 && <span className="chat-queue-badge">{queueLen}</span>}
+                </button>
+              )}
+            </>
           ) : (
             <button className="chat-send" onClick={doSend} disabled={!canSend} title="发送" aria-label="发送">
               <SendIcon />
             </button>
           )}
       </div>
-      {/* 工作目录选择浮层：portal 到 body（输入槽 overflow:hidden 会裁掉内联面板）。
-          用 absolute 而非 fixed——插件 CSS 门禁禁止 fixed，且这里只需要贴住输入条。 */}
-      {attachMenuPos && createPortal(
+      {/* @ 联想浮层（W0-L2：portal 挂 #plite-overlay-root，脱离 .shell-input overflow:hidden 裁切） */}
+      {mentionOpen && mentionPos && createPortal(
+        <div
+          className="mention-pop"
+          data-testid="mention-pop"
+          role="listbox"
+          aria-label="提及聊天室成员"
+          style={{ left: mentionPos.left, width: mentionPos.width, bottom: mentionPos.bottom }}
+        >
+          {mentionFiltered.map((m, i) => (
+            <button
+              key={m.id}
+              type="button"
+              className={`mention-item${i === mentionSel ? ' sel' : ''}${m.active === false ? ' off' : ''}`}
+              onMouseDown={(e) => { e.preventDefault(); applyMention(m); }}
+              onMouseEnter={() => setMentionSel(i)}
+            >
+              <span className="mention-av">{m.name.slice(0, 1)}</span>
+              <span className="mention-info">
+                <span className="mention-nm">{m.name}</span>
+                <span className="mention-ds">{m.persona.slice(0, 30)}</span>
+              </span>
+              {m.active === false && <span className="mention-off-tag">已停用</span>}
+            </button>
+          ))}
+        </div>,
+        getOverlayRoot(),
+      )}
+      {/* 附件菜单：AttachMenu 内部已 portal 至 #plite-overlay-root，外层不再二次套 createPortal（W0-L2） */}
+      {attachMenuPos && (
         <AttachMenu
           pos={attachMenuPos}
-          disabled={streaming}
+          disabled={false}
           onPickImages={() => imageFileRef.current?.click()}
           onPickFiles={() => fileRef.current?.click()}
           onShot={handleShotFile}
           onInsertPath={insertPath}
           onClose={() => setAttachMenuPos(null)}
-        />,
-        document.body,
+        />
       )}
+      {/* 工作目录选择浮层：统一 portal 到 #plite-overlay-root（输入槽 overflow:hidden 会裁掉内联面板） */}
       {pickerPos && createPortal(
         <div
           ref={popRef}
@@ -785,7 +866,7 @@ ${path}` : path));
             locked={!!streaming}
           />
         </div>,
-        document.body,
+        getOverlayRoot(),
       )}
     </div>
   );

@@ -272,6 +272,6 @@ export function AttachMenu({ pos, disabled, onPickImages, onPickFiles, onShot, o
         </div>
       )}
     </div>,
-    document.body,
+    document.getElementById('plite-overlay-root') ?? document.body,
   );
 }

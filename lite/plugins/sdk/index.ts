@@ -109,6 +109,13 @@ export const CHANNEL_DRAWER_EVENT = 'plite-drawer-changed';
  *  tab 并切换激活），派发方通常同时经 CHANNEL_DRAWER_STATE/EVENT 打开对应抽屉。 */
 export const CHANNEL_PANEL_INTENT = 'plite-panel-intent';
 
+/** 当前激活面板标题只读镜像（window 键，W0-L3）：shell-chrome 在 panel 槽切换时写入
+ *  `{ slot: string, title: string }`，workspace-layout 抽屉头订阅显示真实面板名。 */
+export const CHANNEL_PANEL_ACTIVE = '__PLITE_PANEL_ACTIVE__';
+
+/** 当前激活面板标题变更事件（CustomEvent 名，W0-L3） */
+export const CHANNEL_PANEL_ACTIVE_EVENT = 'plite-panel-active-changed';
+
 /** 引擎「独立档直连配置」操作桥注册表：Record<engineId, { save, clear, has }>。
  *  引擎插件在 setup 时登记自己的实现；消费方（standalone-mode）按当前引擎取用，
  *  不绑定任何具体引擎——第二个提供直连档的引擎零改消费方。 */

@@ -663,36 +663,22 @@ body.ws-dragging-tab { cursor: grabbing; }
     pointer-events: none;
     transition: opacity 0.18s ease;
   }
-  /* 悬浮球自身面板展开时保持可见；只豁免 opacity，不得放开 pointer-events——
-     forb-root 是 inset:0 的全屏层，root 层 auto 会盖住面板抽屉（z60>40）吞掉全部点击
-     （2026-12-09 回归：右侧面板打开后按钮全部无响应，根因即此；球体自身本就有
-     pointer-events:auto，可见性豁免与可点性是两回事） */
-  .polaris-lite-shell.drawer-open .slot-overlay-global > .forb-self-panel {
+  /* 宿主契约（W0-L5）：需要随抽屉保持可见的常驻挂件标 [data-overlay-keep-visible]；
+     只豁免 opacity，不放开 pointer-events，避免全屏容器盖住抽屉吞掉点击。 */
+  .polaris-lite-shell.drawer-open .slot-overlay-global > [data-overlay-keep-visible] {
     opacity: 1;
   }
 }
 
-
-
-
-/* ===== 内嵌面板全屏浮层锚点（chat-lite EmbeddedPanel，2026-11-29） =====
- * 插件经 createPortal 把全屏面板挂进 #plite-overlay-root，fixed/inset 由宿主持有
- * （与 .slot-overlay-root 同一合规范式：插件 CSS 禁 position:fixed）。外观（配色/
- * 边框/内距）在 chat-lite chat.css，这里只管锚定与栈位。z-index 低于宿主 toast。 */
-.tc-embedded-panel-fs {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-}
-
 /*
- * Android 壳（沉浸式全屏）让位归零（2026-12-02 rc3）
- * 背景：壳内系统栏已由原生四件套隐藏，但 WebView 的 env(safe-area-inset-*) 不归零
- *（挖孔屏 displayCutout / 旧内核固定回报状态栏高度），前端 7 处让位残留 80px 空白。
- * 方案：index.html 引导脚本检测壳 UA（WebView 自带 "wv" 标记 / 新版壳 PliteShell 追加标记）
- * → 给 <html> 加 .plite-shell → 此处统一把让位归零（与 Polaris 前端不写 safe-area 同路线）。
- * 浏览器/桌面/PWA 环境无此类，规则零生效。
+ * Android 壳（沉浸式全屏）让位归零（2026-12-02 rc3 / W0-L5 令牌化收敛）
+ * 壳内系统栏已隐藏，html.plite-shell 统一将安全区令牌 --plite-safe-top/bottom 归零，
+ * 全部插件自动跟随，宿主不再硬编码任何插件类名。
  */
+html.plite-shell {
+  --plite-safe-top: 0px;
+  --plite-safe-bottom: 0px;
+}
 html.plite-shell .shell-gate {
   padding-top: 0;
   padding-bottom: 0;
@@ -708,30 +694,3 @@ html.plite-shell .shell-panel {
 html.plite-shell .shell-input {
   padding-bottom: 12px;
 }
-
-/*
- * Android 壳（沉浸式全屏）让位归零·插件部分（2026-12-02 rc3）
- * 插件 CSS 受架构门禁约束（禁 html/宿主类名选择器），插件面板的 safe-area
- * 让位归零统一收编到宿主本文件管理（选择器仍按各插件自身类名，无越权）。
- */
-html.plite-shell .ma-overlay.sheet .ma-mfoot { padding-bottom: 12px; }
-html.plite-shell .ma-toast { bottom: 20px; }
-html.plite-shell .hp-card:popover-open,
-html.plite-shell .hp-panel:popover-open { padding-top: 0; padding-bottom: 0; }
-@media (max-width: 768px), (hover: none) and (pointer: coarse) {
-  html.plite-shell .hp-panel { height: 100dvh; min-height: 0; }
-}
-html.plite-shell .gp-head { padding-top: 10px; }
-html.plite-shell .gp-body { padding-bottom: 118px; }
-html.plite-shell .gp-tabbar { height: 54px; padding-bottom: 0; }
-html.plite-shell .gp-abar { bottom: 54px; }
-html.plite-shell .gp-confirm { bottom: 132px; }
-html.plite-shell .gp-toast { bottom: 126px; }
-html.plite-shell .ip-close { top: 12px; }
-html.plite-shell .ip-zoomtag { top: 16px; }
-html.plite-shell .ip-title { bottom: 14px; }
-html.plite-shell .chat-sheet { padding-bottom: 12px; }
-html.plite-shell .chat-stream { scroll-padding-top: 70px; }
-html.plite-shell .tc-embedded-panel-fs-title { padding-top: 10px; }
-/* 2026-12-02：cap-fs-title 随内容区全屏按钮移除而删除（死代码清理）。 */
-html.plite-shell .pet-world-bar { padding-bottom: 12px; }

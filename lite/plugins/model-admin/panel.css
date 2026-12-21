@@ -785,7 +785,7 @@ button.ma-model-chip.more:hover { border-color: var(--border-strong); background
   .ma-mfoot .ma-msub { flex: 1 1 100%; }
   .ma-btn { white-space: nowrap; }
   /* sheet 底部让出 home 条（overlay 覆盖全视口后必须自带安全区） */
-  .ma-overlay.sheet .ma-mfoot { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+  .ma-overlay.sheet .ma-mfoot { padding-bottom: calc(12px + var(--plite-safe-bottom)); }
 
   /* 拉取弹层 */
   .ma-search { height: 38px; }
@@ -800,7 +800,7 @@ button.ma-model-chip.more:hover { border-color: var(--border-strong); background
   .ma-keywarn { font-size: 12.5px; }
   .ma-keyrow code { font-size: 14px; }
   .ma-keytimer { font-size: 12px; }
-  .ma-toast { font-size: 13px; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
+  .ma-toast { font-size: 13px; bottom: calc(20px + var(--plite-safe-bottom)); }
 
   /* 识别报告 */
   .ma-detect-model li { font-size: 12.5px; }

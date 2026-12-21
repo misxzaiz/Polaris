@@ -110,6 +110,8 @@ function ToastHost(): JSX.Element | null {
   const [root, setRoot] = useState<HTMLElement | null>(null);
   useEffect(() => {
     const off = subscribe(force);
+    // W0-L3：ToastHost 同步订阅 toastSubs，使 dismissToast / clearToasts 立即触发重渲
+    toastSubs.add(force);
     const find = (): void => setRoot(document.getElementById('plite-overlay-root'));
     find();
     // overlay root 在壳层首帧后才存在；插件 setup 早于渲染，轮询到为止
@@ -119,6 +121,7 @@ function ToastHost(): JSX.Element | null {
     }, 300);
     return () => {
       off();
+      toastSubs.delete(force);
       window.clearInterval(iv);
     };
   }, [force]);
@@ -146,7 +149,16 @@ function ToastHost(): JSX.Element | null {
         </div>
       ))}
       {hiddenCount > 0 && (
-        <button type="button" className="nc-more">+{hiddenCount} 条通知</button>
+        <button
+          type="button"
+          className="nc-more"
+          onClick={() => {
+            requestPanel('通知');
+            clearToasts();
+          }}
+        >
+          +{hiddenCount} 条通知
+        </button>
       )}
     </div>,
     root,

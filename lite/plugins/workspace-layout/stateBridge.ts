@@ -5,7 +5,12 @@
  * 断点字面量与宿主 shellState 对齐((max-width: 768px))。
  */
 import { useSyncExternalStore } from 'react';
-import { CHANNEL_DRAWER_EVENT, CHANNEL_DRAWER_STATE } from '@sdk';
+import {
+  CHANNEL_DRAWER_EVENT,
+  CHANNEL_DRAWER_STATE,
+  CHANNEL_PANEL_ACTIVE,
+  CHANNEL_PANEL_ACTIVE_EVENT,
+} from '@sdk';
 
 // 通道名 = @sdk CHANNEL_DRAWER_STATE / CHANNEL_DRAWER_EVENT
 // （宿主 shellState 就地字面量对齐,值一致;暗通道门禁禁止本目录裸字面量,统一走 @sdk）
@@ -97,4 +102,35 @@ export function subscribeNarrow(fn: (n: boolean) => void): () => void {
 
 export function useNarrow(): boolean {
   return useSyncExternalStore(subscribeNarrow, getIsNarrow, () => false);
+}
+
+// ---- 当前激活面板标题订阅（W0-L3：由 shell-chrome 经 @sdk 契约通道发布） ----
+function readActivePanelTitle(): string {
+  if (typeof window === 'undefined') return '';
+  const w = window as unknown as Record<string, unknown>;
+  const v = w[CHANNEL_PANEL_ACTIVE] as { slot?: string; title?: string } | undefined;
+  return v?.slot === 'panel' && typeof v.title === 'string' ? v.title : '';
+}
+
+const panelTitleSubs = new Set<() => void>();
+let panelTitleInit = false;
+
+function ensurePanelTitleBridge(): void {
+  if (panelTitleInit || typeof window === 'undefined') return;
+  panelTitleInit = true;
+  window.addEventListener(CHANNEL_PANEL_ACTIVE_EVENT, () => {
+    panelTitleSubs.forEach((fn) => fn());
+  });
+}
+
+function subscribePanelTitle(fn: () => void): () => void {
+  ensurePanelTitleBridge();
+  panelTitleSubs.add(fn);
+  return () => {
+    panelTitleSubs.delete(fn);
+  };
+}
+
+export function useActivePanelTitle(): string {
+  return useSyncExternalStore(subscribePanelTitle, readActivePanelTitle, () => '');
 }

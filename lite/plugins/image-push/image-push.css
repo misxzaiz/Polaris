@@ -71,7 +71,7 @@
 }
 .ip-close {
   position: absolute;
-  top: calc(12px + env(safe-area-inset-top));
+  top: calc(12px + var(--plite-safe-top));
   right: 14px;
   width: 38px;
   height: 38px;
@@ -85,7 +85,7 @@
 }
 .ip-zoomtag {
   position: absolute;
-  top: calc(16px + env(safe-area-inset-top));
+  top: calc(16px + var(--plite-safe-top));
   left: 14px;
   color: #9f9;
   font: 12px/1 ui-monospace, monospace;
@@ -93,7 +93,7 @@
 }
 .ip-title {
   position: absolute;
-  bottom: calc(14px + env(safe-area-inset-bottom));
+  bottom: calc(14px + var(--plite-safe-bottom));
   left: 0;
   right: 0;
   text-align: center;

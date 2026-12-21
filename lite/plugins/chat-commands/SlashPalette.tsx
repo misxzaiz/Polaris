@@ -91,11 +91,11 @@ export function SlashPalette({ controller }: { controller: CommandController }) 
               }
             }}>
               <div className="ccmd-form-title">填写模板变量</div>
-              {s.formVars.map((v) => (
+              {s.formVars.map((v, idx) => (
                 <label key={v} className="ccmd-form-field">
                   <span>{`{{${v}}}`}</span>
                   <input
-                    autoFocus
+                    autoFocus={idx === 0}
                     value={s.formValues[v] ?? ''}
                     onChange={(e) => controller.setFormValue(v, e.target.value)}
                     placeholder={`变量 ${v}`}

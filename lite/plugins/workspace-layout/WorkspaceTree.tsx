@@ -20,7 +20,7 @@ import { createLocalPersistence } from './store.ts';
 import { workspaceStore } from './hostStore.ts';
 import { getViewDef, listViewDefs, resolveInjectedView } from './viewAccess.ts';
 import { anchorOfSlotView, isHostSlotView } from './hostViews.ts';
-import { getDrawer, getIsNarrow, setDrawer, subscribeDrawer, subscribeNarrow } from './stateBridge.ts';
+import { getDrawer, getIsNarrow, setDrawer, subscribeDrawer, subscribeNarrow, useActivePanelTitle } from './stateBridge.ts';
 
 /** 单个窗格的最小像素宽/高：再小就放不下内容，且手指也抓不住分隔条 */
 const MIN_PANE_PX = WORKSPACE_LIMITS.minPx;
@@ -230,6 +230,8 @@ function AnchorView({ node }: { node: AnchorNode }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [fs]);
 
+  const activePanelTitle = useActivePanelTitle();
+
   const className = isSidebar
     ? `shell-sidebar ${open ? 'open' : ''}`
     : isPanel
@@ -319,7 +321,7 @@ function AnchorView({ node }: { node: AnchorNode }) {
           被自身盖住，同样需要可见出口。窄屏下全屏按钮与关闭按钮并排，触点 >=44px。 */}
       {isPanel && (
         <div className="shell-drawer-head">
-          <span className="shell-drawer-head-title">能力面板</span>
+          <span className="shell-drawer-head-title">{activePanelTitle || '能力面板'}</span>
           <div className="shell-drawer-actions">
             {!fs ? (
               <button

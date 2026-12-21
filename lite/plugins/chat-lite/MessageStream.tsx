@@ -1,7 +1,7 @@
 /** 消息流：编辑式助手排版 + 收敛的用户消息 + 消息操作条，保留贴底跟随。
  *  P0/P1 消息操作：复制 / 编辑重答（仅最后一轮）/ 回填 / 重发 / 跳到本条开头 / 重新生成；
  *  滚动导航（回到底部胶囊 + 回顶部）锚定在 stream-area 内，不压输入框。 */
-import { Component, useEffect, useRef, useState } from 'react';
+import { Component, memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useSessionStore, isToolCard, hasBlocks, type StoreMessage, type ToolCardMessage } from './store';
 import type { ChatMessage, MsgAttachmentMeta } from '@sdk';
@@ -20,7 +20,7 @@ import { formatFileSize } from './attachments';
 interface EditState { msgId: string; draft: string; confirm: boolean }
 
 /** 动作定义：icon 行（短标签）与动作单（全文案）共用同一份 spec，防两处行为漂移 */
-interface MsgActionSpec { key: string; short: string; label: string; icon: React.ReactNode; done?: boolean; danger?: boolean; run: () => void }
+interface MsgActionSpec { key: string; short: string; label: string; icon: React.ReactNode; done?: boolean; danger?: boolean; keepSheetOpen?: boolean; run: () => void }
 
 /**
  * 单条消息渲染隔离罩：一条毒消息渲染抛错时只降级为错误气泡，其余消息照常显示——
@@ -107,7 +107,7 @@ function MsgMeta({ m }: { m: StoreMessage }) {
   );
 }
 
-function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, editing, setEditing, onConfirm, onFork }: {
+const MessageRow = memo(function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, editing, setEditing, onConfirm, onFork, onPreviewImage }: {
   m: StoreMessage;
   sid: string;
   isLastUser: boolean;
@@ -117,12 +117,14 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
   editing: EditState | null;
   setEditing: (v: EditState | null) => void;
   onConfirm: (msgId: string, draft: string) => void;
-  onFork: (msgId: string) => void;
+  onFork: (msgId: string, quote: string) => void;
+  onPreviewImage: (src: string, alt: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
   // 重新生成二次确认：首次点击只进入待确认态（红色警示），再次点击才执行截断重答；
   // 点击行外或 4s 超时自动还原，防误触。重新生成会截断并替换本轮回复，属破坏性操作。
   const [regenArmed, setRegenArmed] = useState(false);
@@ -138,7 +140,12 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
   useEffect(() => {
     if (!regenArmed) return;
     const onDoc = (e: MouseEvent) => {
-      if (!rowRef.current?.contains(e.target as Node)) disarmRegen();
+      const target = e.target as Node;
+      // W0-L3：.chat-sheet 通过 Portal 挂在 #plite-overlay-root（位于 rowRef 外部），
+      // 必须豁免 sheetRef 内点击，否则 capture 阶段会抢在二次确认 onClick 前撤回 regenArmed。
+      if (!rowRef.current?.contains(target) && !sheetRef.current?.contains(target)) {
+        disarmRegen();
+      }
     };
     document.addEventListener('click', onDoc, true);
     return () => document.removeEventListener('click', onDoc, true);
@@ -194,7 +201,7 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
       short: '分叉',
       label: '分叉：复制此前的对话历史为新会话，本会话不受影响',
       icon: <ForkIcon />,
-      run: () => onFork(m.id),
+      run: () => onFork(m.id, m.content.slice(0, 80)),
     });
     specs.push({
       key: 'resend',
@@ -222,6 +229,8 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
           : '重新生成（同提示词重答，替换本轮回复）——再次点击以确认',
         icon: <RegenIcon />,
         danger: regenArmed,
+        // W0-L3：首次点击在手机行动面板内保持展开以展示红色二次确认，不再静默关菜单
+        keepSheetOpen: !regenArmed,
         run: () => {
           if (!regenArmed) {
             // 第一步：只进入待确认态，不执行
@@ -240,7 +249,7 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
       short: '分叉',
       label: '分叉：复制此前的对话历史为新会话，本会话不受影响',
       icon: <ForkIcon />,
-      run: () => onFork(m.id),
+      run: () => onFork(m.id, assistantVisibleText(m).slice(0, 80)),
     });
   }
 
@@ -283,7 +292,10 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
                       src={a.thumb}
                       alt={`${a.name} · ${formatFileSize(a.size)}`}
                       title={`${a.name} · ${formatFileSize(a.size)}`}
-                      onClick={(e) => { e.stopPropagation(); window.open(a.thumb, '_blank'); }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPreviewImage(a.thumb!, `${a.name} · ${formatFileSize(a.size)}`);
+                      }}
                     />
                   ) : (
                     <span key={i} className="msg-att-pill" title={`${a.name} · ${formatFileSize(a.size)}`}>
@@ -322,21 +334,25 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
       </div>
       {sheetOpen && (() => {
         const root = overlayRoot();
+        const closeSheet = () => {
+          disarmRegen();
+          setSheetOpen(false);
+        };
         return root ? createPortal(
-          <div className="chat-sheet-mask" onClick={() => setSheetOpen(false)}>
-            <div className="chat-sheet" role="menu" aria-label="消息操作" onClick={(e) => e.stopPropagation()}>
-              <button type="button" className="chat-sheet-topbar" aria-label="返回" onClick={() => setSheetOpen(false)}>
+          <div className="chat-sheet-mask" onClick={closeSheet}>
+            <div ref={sheetRef} className="chat-sheet" role="menu" aria-label="消息操作" onClick={(e) => e.stopPropagation()}>
+              <button type="button" className="chat-sheet-topbar" aria-label="返回" onClick={closeSheet}>
                 <span className="chat-sheet-topbar-back">‹</span>
                 <span className="chat-sheet-topbar-title">消息操作</span>
                 <CloseIcon />
               </button>
               {specs.map((sp) => (
                 <button key={sp.key} type="button" className={`chat-sheet-item${sp.done ? ' done' : ''}${sp.danger ? ' danger' : ''}`}
-                  role="menuitem" onClick={() => { setSheetOpen(false); sp.run(); }}>
+                  role="menuitem" onClick={() => { if (!sp.keepSheetOpen) setSheetOpen(false); sp.run(); }}>
                   {sp.icon}<span>{sp.label}</span>
                 </button>
               ))}
-              <button type="button" className="chat-sheet-cancel" onClick={() => setSheetOpen(false)}>取消</button>
+              <button type="button" className="chat-sheet-cancel" onClick={closeSheet}>取消</button>
             </div>
           </div>,
           root,
@@ -344,7 +360,7 @@ function MessageRow({ m, sid, isLastUser, isLast, isLong, sessionStreaming, edit
       })()}
     </div>
   );
-}
+});
 
 /** 编辑态：内联编辑框 + 保存并重答（两步：先出破坏性确认条，再确认执行）。Enter 推进 / Esc 取消。 */
 function EditBox({ editing, setEditing, onConfirm }: {
@@ -504,8 +520,10 @@ export function MessageStream() {
     prevCountRef.current = { sid: activeId, count: msgCount };
   }, [msgCount, activeId]);
 
-  // ⑦ 长消息标记：超过大半屏的 AI 消息才显示「开头」按钮（短消息点了没意义）
+  // ⑦ 长消息标记（W0-L5 性能治理）：仅在切换会话、消息数变化或流式结束时测高，
+  // 消除旧无依赖 useEffect 在流式每 16ms delta 帧全量 querySelectorAll + getBoundingClientRect 布局抖动。
   useEffect(() => {
+    if (sessionStreaming) return;
     const el = streamRef.current;
     if (!el) return;
     const next = new Set<string>();
@@ -517,7 +535,30 @@ export function MessageStream() {
       if (cur.size === next.size && [...next].every((id) => cur.has(id))) return cur;
       return next;
     });
-  });
+  }, [activeId, msgCount, sessionStreaming]);
+
+  // W0-L3：应用内图片缩略图灯箱（替代会被 Chromium/WebView 拦截的 window.open('data:image/...')）
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightbox(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightbox]);
+
+  // W0-L5：稳定传给 memo(MessageRow) 的回调引用，避免流式期间历史定稿行无谓重渲染
+  const handleConfirmEdit = useCallback((msgId: string, draft: string) => {
+    if (!activeId) return;
+    void editResendLast(activeId, msgId, draft);
+  }, [activeId]);
+  const handleFork = useCallback((msgId: string, quote: string) => {
+    setForking({ msgId, quote });
+  }, []);
+  const handlePreviewImage = useCallback((src: string, alt: string) => {
+    setLightbox({ src, alt });
+  }, []);
 
   const lastActivity = (() => {
     const last = messages[msgCount - 1];
@@ -608,14 +649,11 @@ export function MessageStream() {
                   isLast={m.id === messages[msgCount - 1]?.id}
                   isLong={longMsgIds.has(m.id)}
                   sessionStreaming={sessionStreaming}
-                  editing={editing}
+                  editing={editing?.msgId === m.id ? editing : null}
                   setEditing={setEditing}
-                  onConfirm={(msgId, draft) => void editResendLast(session.id, msgId, draft)}
-                  onFork={(msgId) => {
-                    const mm = session.messages.find((x) => x.id === msgId);
-                    const quote = mm ? (mm.role === 'user' ? mm.content : assistantVisibleText(mm)).slice(0, 80) : '';
-                    setForking({ msgId, quote });
-                  }}
+                  onConfirm={handleConfirmEdit}
+                  onFork={handleFork}
+                  onPreviewImage={handlePreviewImage}
                 />
               </MessageBoundary>
             ),
@@ -628,6 +666,24 @@ export function MessageStream() {
               网络连接不稳定，消息可能延迟送达；本地编辑已保留，恢复后自动同步。
             </div>
           )}
+          {lightbox && (() => {
+            const root = overlayRoot();
+            return root ? createPortal(
+              <div className="chat-lightbox-mask" role="dialog" aria-modal="true" aria-label={lightbox.alt} onClick={() => setLightbox(null)}>
+                <button type="button" className="chat-lightbox-close" aria-label="关闭预览" onClick={() => setLightbox(null)}>
+                  <CloseIcon />
+                </button>
+                <img
+                  className="chat-lightbox-img"
+                  src={lightbox.src}
+                  alt={lightbox.alt}
+                  onClick={(e) => e.stopPropagation()}
+                />
+                {lightbox.alt && <div className="chat-lightbox-cap">{lightbox.alt}</div>}
+              </div>,
+              root,
+            ) : null;
+          })()}
           {forking && (() => {
             const root = overlayRoot();
             return root ? createPortal(

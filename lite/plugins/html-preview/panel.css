@@ -93,8 +93,8 @@
   border: none;
   border-radius: 0;
   background: var(--bg);
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-top: var(--plite-safe-top);
+  padding-bottom: var(--plite-safe-bottom);
 }
 .hp-card.hp-fullscreen,
 .hp-panel.hp-panel-fullscreen {
@@ -181,7 +181,7 @@
   /* 抽屉 fixed inset:0 全高；.slot 是内容高容器撑不开 height:100%——
    * 显式取视口高减安全区（抽屉内容区的真实可用高） */
   .hp-panel {
-    height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    height: calc(100dvh - var(--plite-safe-top) - var(--plite-safe-bottom));
     min-height: 0;
   }
   .hp-panel-body { flex-direction: column; }

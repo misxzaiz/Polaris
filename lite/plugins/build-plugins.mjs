@@ -82,8 +82,8 @@ const argv = new Set(process.argv.slice(2));
 const SKIP_BUILD = argv.has('--skip-build');
 const CHECK_ONLY = argv.has('--check');
 // --only=<id1,id2>：只构建指定插件（逗号分隔），收尾仍全量发布，复用其他插件已有产物。
-// 用法：npm run build:plugins -- --only=pet-buddy
-//       npm run build:plugins -- --only=pet-buddy,token-ledger
+// 用法：npm run build:plugins -- --only=chat-lite
+//       npm run build:plugins -- --only=chat-lite,token-ledger
 const ONLY = (() => {
   const hit = [...argv].find((a) => a.startsWith('--only='));
   if (!hit) return null;
@@ -686,6 +686,8 @@ function preflight() {
     '__PLITE_DRAWER_STATE__',
     'plite-drawer-changed',
     'plite-panel-intent',
+    '__PLITE_PANEL_ACTIVE__',
+    'plite-panel-active-changed',
     'mock-auth.session.v1',
     'plite-session-intent',
     '__PLITE_SESSION_ACTIVE__',

@@ -9,7 +9,12 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseBlocks, parseInline, safeHref } from '../plugins/chat-lite/markdown-parse.ts';
+
+const liteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** 把 Inline[] 压成纯文本，便于断言 */
 const flat = (nodes) =>
@@ -104,4 +109,19 @@ test('块级：任何输入都不会死循环（含全空、纯空白、畸形�
     const blocks = parseBlocks(src);
     assert.ok(Array.isArray(blocks), `输入 ${JSON.stringify(src)} 应返回数组`);
   }
+});
+
+test('W0-L1 回归：Markdown 组件中 useMemo 必须先于超长早返回（防跨 40k 字符 Hooks 崩溃）', () => {
+  const mdSrc = readFileSync(resolve(liteRoot, 'plugins/chat-lite/markdown.tsx'), 'utf8');
+  const fnStart = mdSrc.indexOf('export const Markdown = memo(');
+  assert.ok(fnStart >= 0, 'markdown.tsx 必须导出 Markdown 组件');
+  const body = mdSrc.slice(fnStart);
+  const memoIdx = body.indexOf('useMemo(');
+  const returnIdx = body.indexOf('return ');
+  assert.ok(memoIdx > 0, 'Markdown 组件必须调用 useMemo');
+  assert.ok(returnIdx > 0, 'Markdown 组件必须含 return');
+  assert.ok(
+    memoIdx < returnIdx,
+    `useMemo(位于 ${memoIdx}) 必须位于首个 return(位于 ${returnIdx}) 之前，防止流式跨 40k 字符触发 React Hooks 数量不匹配`,
+  );
 });

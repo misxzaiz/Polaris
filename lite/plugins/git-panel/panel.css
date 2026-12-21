@@ -34,7 +34,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 9px;
+  padding: calc(var(--plite-safe-top) + 10px) 14px 9px;
   border-bottom: 1px solid var(--border);
 }
 .gp-head-main { flex: 1; min-width: 0; }
@@ -66,7 +66,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding-bottom: calc(118px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(118px + var(--plite-safe-bottom));
 }
 .gp-summary { display: flex; gap: 8px; padding: 12px 14px 4px; }
 .gp-sum {
@@ -142,8 +142,8 @@
 /* ── 底部 tab ── */
 .gp-tabbar {
   position: absolute; left: 0; right: 0; bottom: 0;
-  height: calc(54px + env(safe-area-inset-bottom, 0px));
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  height: calc(54px + var(--plite-safe-bottom));
+  padding-bottom: var(--plite-safe-bottom);
   background: var(--bg-panel); border-top: 1px solid var(--border);
   display: flex; z-index: 3;
 }
@@ -167,7 +167,7 @@
 /* ── 底部操作条（选中文件后弹出；仅变更视图渲染） ── */
 .gp-abar {
   position: absolute; left: 0; right: 0;
-  bottom: calc(54px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(54px + var(--plite-safe-bottom));
   padding: 9px 14px;
   background: var(--bg-panel); border-top: 1px solid var(--border);
   z-index: 2;
@@ -184,7 +184,7 @@
 /* 「全部暂存」二次确认弹层（浮在操作条上方，不越出 .gp-root） */
 .gp-confirm {
   position: absolute; left: 14px; right: 14px;
-  bottom: calc(132px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(132px + var(--plite-safe-bottom));
   background: var(--bg-elevated, #2c3648); border: 1px solid var(--border);
   border-radius: var(--plite-radius-sm, 10px); padding: 14px;
   z-index: 4; box-shadow: var(--plite-shadow-2, 0 8px 24px rgba(0,0,0,.35));
@@ -208,7 +208,7 @@
 
 /* ── toast（错误类长驻留，成功短驻留；见 index.tsx TOAST_*_MS） ── */
 .gp-toast {
-  position: absolute; left: 50%; bottom: calc(126px + env(safe-area-inset-bottom, 0px));
+  position: absolute; left: 50%; bottom: calc(126px + var(--plite-safe-bottom));
   transform: translateX(-50%);
   background: var(--bg-elevated, #2c3648); color: var(--text);
   font-size: 12px; padding: 8px 15px; border-radius: 999px;

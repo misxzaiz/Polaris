@@ -372,10 +372,10 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
     return s ? (s.title !== '新会话' ? s.title : (s.messages?.[0]?.content?.slice(0, 18) ?? '新会话')) : id;
   };
 
-  // 触底自动翻页（2026-12-09 方案A：IntersectionObserver 哨兵，替代原顶部下拉手势——
-  // 原方案 overscroll-behavior:contain 下下拉距离难达阈值，且语义与分页方向相反）
+  // 触底自动翻页（W0-L4 根因修复：哨兵随 hasMore 与面板展开条件挂载，依赖 [hasMore, props.open]）
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
+    if (!hasMore || !props.open) return;
     const el = sentinelRef.current;
     if (!el) return;
     const io = new IntersectionObserver((entries) => {
@@ -384,7 +384,7 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
     }, { root: el.closest('.forb-list'), rootMargin: '60px' });
     io.observe(el);
     return () => io.disconnect();
-  }, []);
+  }, [hasMore, props.open]);
   const hasMoreRef = useRef(hasMore);
   hasMoreRef.current = hasMore;
 
@@ -828,7 +828,10 @@ export function FloatingOrbs() {
   }, [managing]);
 
   return (
-    <div className={`forb-root${panelDrawerOpen || openAct ? ' forb-self-panel' : ''}`}>
+    <div
+      className={`forb-root${panelDrawerOpen || openAct ? ' forb-self-panel' : ''}`}
+      data-overlay-keep-visible={panelDrawerOpen || openAct ? '' : undefined}
+    >
       {(openDir || openAct) && (
         <div className="forb-scrim" onClick={() => { setOpenDir(false); setOpenAct(false); }} aria-hidden="true" />
       )}

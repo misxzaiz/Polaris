@@ -16,7 +16,13 @@
  * 宿主禁用本插件时：SlotOutlet 回退内置简版 tab 条（裸按钮），不破可用性。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { LitePlugin, SlotHostApi, TabChromeProps } from '@sdk';
+import {
+  CHANNEL_PANEL_ACTIVE,
+  CHANNEL_PANEL_ACTIVE_EVENT,
+  type LitePlugin,
+  type SlotHostApi,
+  type TabChromeProps,
+} from '@sdk';
 import { getIsNarrow, subscribeNarrow } from './narrowBridge';
 import './chrome.css';
 
@@ -127,8 +133,17 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
   // 就直接激活。真滚动手势位移远超 24px，不会被误激活。
   const tapStartRef = useRef<{ x: number; y: number; key: string } | null>(null);
   const onTabPointerDown = (key: string) => (e: React.PointerEvent<HTMLElement>) => {
-    if (e.pointerType === 'mouse') return; // 鼠标有完整 click，不掺和
+    if (e.pointerType === 'mouse' || !e.isPrimary) return; // 鼠标有完整 click，不掺和
     tapStartRef.current = { x: e.clientX, y: e.clientY, key };
+  };
+  // W0-L3 根因修复：滑动手势（如右滑关闭抽屉或滚动 tab）会先派发 pointermove 再派发 pointercancel；
+  // 一旦位移超过 24px 立刻清空 tapStartRef，避免后续 pointercancel 误切 tab。
+  const onTabPointerMove = (key: string) => (e: React.PointerEvent<HTMLElement>) => {
+    const s = tapStartRef.current;
+    if (!s || s.key !== key) return;
+    if (!e.isPrimary || Math.hypot(e.clientX - s.x, e.clientY - s.y) > 24) {
+      tapStartRef.current = null;
+    }
   };
   const onTabPointerUp = (key: string) => (e: React.PointerEvent<HTMLElement>) => {
     const s = tapStartRef.current;
@@ -137,14 +152,11 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
     if (Math.hypot(e.clientX - s.x, e.clientY - s.y) > 24) return; // 是滚动/滑动，不是 tap
     selectWithSeen(key); // click 被吞时的兜底激活；click 正常时 select 同值短路
   };
-  // pointercancel：漂移 tap 时 Chromium 用它替代 pointerup（实测 15px 漂移：
-  // pd → pc，无 pu、无 click）。注意 pointercancel 的 clientX/Y 实测为 (0,0)，
-  // 坐标不可信——不能用距离检查，靠 pointerdown 落点已在该 tab 上即可（浏览器
-  // 只在系统接管手势后才派发 pointercancel，能落在 tab 上的单指小漂移就是 tap）。
   const onTabPointerCancel = (key: string) => () => {
     const s = tapStartRef.current;
     tapStartRef.current = null;
     if (!s || s.key !== key) return;
+    // 只有位移始终 ≤24px（未被 onTabPointerMove 判为滑动）时才视为漂移 tap 兜底
     selectWithSeen(key);
   };
   // 断点翻转后 tab 条几何剧变，溢出计数必须重测（宿主 shellState 的窄屏订阅桥接）
@@ -152,6 +164,16 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
   useEffect(() => subscribeNarrow(setNarrow), []);
 
   const activeIdx = Math.max(0, tabs.findIndex((t) => t.key === activeKey));
+  const activeTitle = tabs[activeIdx]?.title ?? '';
+
+  // W0-L3：向 workspace-layout 广播当前激活 panel 标题，抽屉头不再写死「能力面板」
+  useEffect(() => {
+    if (slot !== 'panel' || typeof window === 'undefined' || !activeTitle) return;
+    const w = window as unknown as Record<string, unknown>;
+    const detail = { slot, title: activeTitle };
+    w[CHANNEL_PANEL_ACTIVE] = detail;
+    window.dispatchEvent(new CustomEvent(CHANNEL_PANEL_ACTIVE_EVENT, { detail }));
+  }, [slot, activeTitle]);
 
   // 外部激活变化时同步 roving 焦点
   useEffect(() => {
@@ -339,7 +361,17 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
   // 改为置顶优先实测收纳：放得下的面板以实体 tab 一步直达，其余收进 ＋n
   // 全宽菜单（贴 wrap 下缘展开，可搜索/可置顶）。桌面布局零变化。
   if (narrow) {
-    const hidden = Math.max(0, tabs.length - narrowVis);
+    const visCount = Math.min(Math.max(narrowVis, 1), tabs.length);
+    // W0-L3 根因修复：当从 ＋n 选中溢出面板（activeIdx >= visCount）时，将其顶入末个可见槽位，
+    // 确保当前激活 tab 始终可见且带高亮，不再被 display:none 隐藏。
+    const visibleSet = new Set<number>();
+    if (activeIdx >= visCount && visCount > 0) {
+      for (let i = 0; i < visCount - 1; i++) visibleSet.add(i);
+      visibleSet.add(activeIdx);
+    } else {
+      for (let i = 0; i < visCount; i++) visibleSet.add(i);
+    }
+    const hidden = Math.max(0, tabs.length - visibleSet.size);
     return (
       <div className="sc-wrap sc-narrow" ref={wrapRef} data-refresh="true">
         <div
@@ -348,7 +380,7 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
           aria-orientation="horizontal"
           aria-label="面板"
           ref={narrowStripRef}
-          onKeyDown={onTabKeyDown(Math.max(narrowVis - 1, 0))}
+          onKeyDown={onTabKeyDown(Math.max(visCount - 1, 0))}
         >
           {tabs.map((t, i) => (
             <button
@@ -364,10 +396,11 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
               tabIndex={i === focusIdx ? 0 : -1}
               className={`slot-tab sc-tab ${t.key === activeKey ? 'active' : ''} ${t.pinned ? 'sc-pinned' : ''}`}
               title={t.title}
-              style={i >= narrowVis ? { display: 'none' } : undefined}
+              style={visibleSet.has(i) ? undefined : { display: 'none' }}
               onPointerDown={onTabPointerDown(t.key)}
+              onPointerMove={onTabPointerMove(t.key)}
               onPointerUp={onTabPointerUp(t.key)}
-            onPointerCancel={onTabPointerCancel(t.key)}
+              onPointerCancel={onTabPointerCancel(t.key)}
               onClick={() => selectWithSeen(t.key)}
             >
               {t.title}
@@ -438,6 +471,7 @@ export function SlotTabChrome({ slot, tabs, activeKey, onSelect, onRefresh }: Ta
             className={`slot-tab sc-tab ${t.key === activeKey ? 'active' : ''} ${t.pinned ? 'sc-pinned' : ''}`}
             title={t.title}
             onPointerDown={onTabPointerDown(t.key)}
+            onPointerMove={onTabPointerMove(t.key)}
             onPointerUp={onTabPointerUp(t.key)}
             onPointerCancel={onTabPointerCancel(t.key)}
             onClick={() => selectWithSeen(t.key)}

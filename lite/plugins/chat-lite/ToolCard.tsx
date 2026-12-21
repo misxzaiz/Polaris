@@ -249,10 +249,6 @@ function bootstrapSource() {
     document.body.innerHTML = bodyHtml;
     const h = document.documentElement.scrollHeight;
     (window.parent as Window).postMessage({ type: 'height', h }, '*');
-    // 临时诊断（.tmp-streamfix 调试期，验证后删除）
-    const W2 = window as unknown as { __m?: Array<[number, boolean, number, number, number]> };
-    W2.__m = W2.__m ?? [];
-    W2.__m.push([Date.now() % 100000, follow, window.scrollY, document.documentElement.scrollHeight, window.innerHeight]);
     // 恢复检查放在 morph 里：沙箱 iframe 的 scroll 事件不可靠（实测程序化滚动
     // 不触发），而 morph 在流式期间 ≤200ms 一帧，天然是可靠的检查节拍。
     // takeOverUntil 滞回：触摸瞬间视口往往恰好贴底（gap<40），立即恢复检查会在
