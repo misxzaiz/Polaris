@@ -14,6 +14,7 @@ vi.mock('@/services/transport', () => ({
 vi.mock('@/services/transport/auth', () => ({
   storeTokenMd5: vi.fn(),
   md5Hex: vi.fn().mockResolvedValue('mock-md5'),
+  sha256Hex: vi.fn().mockResolvedValue('mock-sha256'),
 }))
 
 // Mock i18n

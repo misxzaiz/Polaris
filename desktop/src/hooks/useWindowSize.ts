@@ -5,9 +5,6 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { createLogger } from '@/utils/logger';
-
-const log = createLogger('useWindowSize');
 
 export interface WindowSize {
   width: number;
@@ -26,6 +23,18 @@ export interface WindowSizeInfo extends WindowSize {
 }
 
 /**
+ * 判定当前窗口尺寸是否属于 Win32/WebView2 最小化或未就绪瞬态（W0-D4 根因修复）：
+ * Windows 最小化时 WebView2 会先触发 resize（报告 0x0 或图标态 160x28）后才翻转
+ * document.hidden；若不拦截高度异常极小的瞬态，会误把 isCompact 翻成 true，
+ * 导致恢复窗口后左栏被自动收起并持久化为 none。
+ */
+const MIN_PLAUSIBLE_HEIGHT = 100;
+
+export function isTransientMinimizedSize(width: number, height: number): boolean {
+  return width <= 0 || height < MIN_PLAUSIBLE_HEIGHT;
+}
+
+/**
  * 检测窗口尺寸的 Hook
  *
  * @example
@@ -35,8 +44,8 @@ export function useWindowSize(options: UseWindowSizeOptions = {}): WindowSizeInf
   const { compactThreshold = 500, enabled = true } = options;
 
   const [windowSize, setWindowSize] = useState<WindowSizeInfo>(() => {
-    // 初始化时获取窗口尺寸
-    if (typeof window !== 'undefined') {
+    // 初始化时获取窗口尺寸；--minimized 自启时可能为 0x0 或图标态，回退桌面默认安全尺寸防误进小屏
+    if (typeof window !== 'undefined' && !isTransientMinimizedSize(window.innerWidth, window.innerHeight)) {
       return {
         width: window.innerWidth,
         height: window.innerHeight,
@@ -50,45 +59,27 @@ export function useWindowSize(options: UseWindowSizeOptions = {}): WindowSizeInf
     };
   });
 
-  // 用 ref 跟踪最近一次有效尺寸，处理 resize 事件中 width<=0 的瞬态值
+  // 用 ref 跟踪最近一次有效尺寸，忽略最小化/恢复瞬间的异常尺寸
   const windowSizeRef = useRef(windowSize);
 
   const handleResize = useCallback(() => {
     if (!enabled) return;
-
-    let width = window.innerWidth;
-    const height = window.innerHeight;
-
-    // [临时诊断] 最小化/恢复验证：记录每次 resize 的原始值、document.hidden 状态、
-    // 以及是否触发 isCompact 翻转。确认后删除本块。
-    // 走 logger.debug：高频诊断按 AGENTS §六生产不落盘，替代裸 console
-    log.debug('[DiagResize]', {
-      t: new Date().toISOString().slice(17, 23),
-      rawWidth: window.innerWidth,
-      rawHeight: window.innerHeight,
-      hidden: document.hidden,
-      prevWidth: windowSizeRef.current.width,
-      wouldFlipCompact: window.innerWidth < compactThreshold,
-      prevIsCompact: windowSizeRef.current.isCompact,
-    });
-
-    // 窗口最小化/隐藏时，WebView2 可能报告极小或 0 宽度，
-    // 导致 isCompact 误翻转 → CenterStage 卸载 → BrowserPanel 销毁 WebView → 恢复后重新加载。
-    // document.hidden 为 true 时跳过更新，保留恢复前的有效尺寸。
-    if (document.hidden) {
+    if (typeof document !== 'undefined' && document.hidden) {
       return;
     }
-    // 兜底：窗口恢复瞬间也可能短暂报告 0 宽度，忽略这样的瞬态值
-    if (width <= 0) {
-      width = windowSizeRef.current.width;
+
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    if (isTransientMinimizedSize(width, height)) {
+      return;
     }
 
-    setWindowSize(() => {
-      const next: WindowSizeInfo = {
-        width,
-        height,
-        isCompact: width < compactThreshold,
-      };
+    setWindowSize((prev) => {
+      const isCompact = width < compactThreshold;
+      if (prev.width === width && prev.height === height && prev.isCompact === isCompact) {
+        return prev;
+      }
+      const next: WindowSizeInfo = { width, height, isCompact };
       windowSizeRef.current = next;
       return next;
     });
@@ -97,14 +88,22 @@ export function useWindowSize(options: UseWindowSizeOptions = {}): WindowSizeInf
   useEffect(() => {
     if (!enabled) return;
 
-    // 初始化
+    // 初始化同步
     handleResize();
 
-    // 监听窗口尺寸变化
+    // 窗口从最小化/隐藏恢复可见时，若期间跳过过 resize，主动重新同步一次真实尺寸
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        handleResize();
+      }
+    };
+
     window.addEventListener('resize', handleResize);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [handleResize, enabled]);
 

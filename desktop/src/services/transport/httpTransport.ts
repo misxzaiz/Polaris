@@ -169,23 +169,58 @@ export function createHttpTransport(
     }, delay);
   }
 
-  /** Build the WebSocket URL, including token as query param for auth */
-  function buildWsUrl(): string {
-    const tokenMd5 = getTokenMd5();
-    if (tokenMd5) {
-      const sep = wsUrl.includes('?') ? '&' : '?';
-      return `${wsUrl}/api/ws${sep}token=${encodeURIComponent(tokenMd5)}`;
+  /**
+   * 建连 WS 前通过 Authorization Bearer 换取 30s 一次性防重放 ticket（W0-D2），
+   * 避免长效凭据出现在 `/api/ws?token=...` URL 与代理日志中。
+   * - 仅当对接未升级旧后端（404/405）时安全回退 `?token=`；
+   * - 返回 401/403 直接拒绝建连（不把失效凭据拼进 URL）。
+   */
+  async function resolveWsUrl(): Promise<string> {
+    const credential = getTokenMd5();
+    if (!credential) {
+      return `${wsUrl}/api/ws`;
     }
-    return `${wsUrl}/api/ws`;
+
+    const sep = wsUrl.includes('?') ? '&' : '?';
+    if (typeof fetch === 'function') {
+      try {
+        const res = await fetch(`${baseUrl}/api/auth/ticket`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: bearerTokenFromMd5(credential),
+          },
+          body: JSON.stringify({ scope: 'ws' }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as { ticket?: string } | null;
+          if (data?.ticket) {
+            return `${wsUrl}/api/ws${sep}ticket=${encodeURIComponent(data.ticket)}`;
+          }
+        }
+        if (res.status === 401 || res.status === 403) {
+          throw new Error(`WebSocket ticket rejected: HTTP ${res.status}`);
+        }
+        if (res.status === 404 || res.status === 405) {
+          return `${wsUrl}/api/ws${sep}token=${encodeURIComponent(credential)}`;
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message.startsWith('WebSocket ticket rejected')) {
+          throw e;
+        }
+        log.warn('Failed to fetch WS ticket, falling back to legacy token query', {
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+    return `${wsUrl}/api/ws${sep}token=${encodeURIComponent(credential)}`;
   }
 
-  /** Establish WebSocket connection and wire up event handlers */
-  function connectWs(): Promise<void> {
-    if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve();
-    if (wsConnecting) return wsConnecting;
-
-    wsConnecting = new Promise<void>((resolve, reject) => {
-      const socket = new WebSocket(buildWsUrl());
+  /** Open a WebSocket against an already-resolved target URL */
+  function openWsSocket(targetUrl: string): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const socket = new WebSocket(targetUrl);
 
       const openHandler = () => {
         socket.removeEventListener('open', openHandler);
@@ -297,6 +332,31 @@ export function createHttpTransport(
 
       socket.addEventListener('close', closeHandler);
     });
+  }
+
+  /** Establish WebSocket connection and wire up event handlers */
+  function connectWs(): Promise<void> {
+    if (ws && ws.readyState === WebSocket.OPEN) return Promise.resolve();
+    if (wsConnecting) return wsConnecting;
+
+    // 开放模式（无 token）同步直连，避免多余微任务；鉴权模式先异步换 30s 一次性 ticket
+    if (!getTokenMd5()) {
+      wsConnecting = openWsSocket(`${wsUrl}/api/ws`);
+      return wsConnecting;
+    }
+
+    wsConnecting = resolveWsUrl()
+      .then((targetUrl) => {
+        if (intentionalClose) {
+          wsConnecting = null;
+          return;
+        }
+        return openWsSocket(targetUrl);
+      })
+      .catch((err) => {
+        wsConnecting = null;
+        throw err;
+      });
 
     return wsConnecting;
   }

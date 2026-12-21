@@ -9,7 +9,7 @@ import * as tauri from '@/services/tauri';
 import { applyAutolaunch } from '@/services/autolaunchService';
 import { createLogger } from '@/utils/logger';
 import { currentMode, listen } from '@/services/transport';
-import { storeTokenMd5, md5Hex } from '@/services/transport/auth';
+import { storeTokenMd5, sha256Hex } from '@/services/transport/auth';
 import { useThemeStore } from './themeStore';
 import { getBuiltInThemeByShortName } from '@/data/builtInThemes';
 import { fsWatchStop } from '@/services/tauri/fileService';
@@ -280,8 +280,8 @@ export const useConfigStore = create<ConfigState>((set, get) => ({
   },
 
   submitToken: async (rawToken: string) => {
-    const tokenMd5 = await md5Hex(rawToken);
-    storeTokenMd5(tokenMd5);
+    const tokenDigest = await sha256Hex(rawToken);
+    storeTokenMd5(tokenDigest);
     // Re-attempt connection with the new token
     set({ connectionState: 'connecting', error: null, loading: true });
     try {

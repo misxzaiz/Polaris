@@ -100,16 +100,14 @@ pub struct BaiduTranslateConfig {
 /// 集成 personal-hub 的 Supabase 接入与字段级加密能力。
 /// URL / anon key 公开，依赖 Supabase RLS 做行级隔离；
 /// 加密密钥用于 links 表 description 字段的 AES 口令模式加解密。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalHubConfig {
-    /// Supabase 项目 URL，如 https://xxxx.supabase.co
-    /// 留空时前端使用内置默认值（personal-hub 既有项目）。
+    /// Supabase 项目 URL，如 https://xxxx.supabase.co（W0-X1：不再内置默认公共项目，由用户自行配置）
     #[serde(default)]
     pub supabase_url: String,
 
-    /// Supabase anon key（公开密钥，配合 RLS 使用）
-    /// 留空时前端使用内置默认值。
+    /// Supabase anon key（公开密钥，配合 RLS 使用；W0-X1：由用户自行配置）
     #[serde(default)]
     pub supabase_anon_key: String,
 
@@ -121,27 +119,6 @@ pub struct PersonalHubConfig {
     /// 持久化存储，仅写入非空值；值为空时表示未登录/已登出。
     #[serde(default)]
     pub session_token: String,
-}
-
-/// Supabase 默认 URL（personal-hub 既有项目）
-fn default_personal_hub_supabase_url() -> String {
-    "https://nynpqrwsautudqblxoir.supabase.co".to_string()
-}
-
-/// Supabase 默认 anon key（personal-hub 既有项目）
-fn default_personal_hub_supabase_anon_key() -> String {
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im55bnBxcndzYXV0dWRxYmx4b2lyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI3MDkzMDksImV4cCI6MjA3ODI4NTMwOX0.rz79QkbbSEQPsrSdbYYFL-nuV_MwdAWhf4-gQ0j_fz4".to_string()
-}
-
-impl Default for PersonalHubConfig {
-    fn default() -> Self {
-        Self {
-            supabase_url: default_personal_hub_supabase_url(),
-            supabase_anon_key: default_personal_hub_supabase_anon_key(),
-            encryption_key: String::new(),
-            session_token: String::new(),
-        }
-    }
 }
 
 /// 模型 Profile — 描述一个第三方模型端点配置
@@ -1157,6 +1134,12 @@ pub struct WebConfig {
     /// 注意：并无"首次启动自动生成"逻辑——该注释与事实不符，已修正。）
     #[serde(default)]
     pub token: Option<String>,
+
+    /// 可选 CORS Origin 白名单（W0-D2）：
+    /// - 为空：保持兼容 ngrok / Tailscale 等不同 Origin 隧道访问；
+    /// - 非空（如 `["https://my.example.com", "http://localhost:9827"]`）：严格仅允许白名单内 Origin。
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
 }
 
 fn default_web_host() -> String { "0.0.0.0".to_string() }
@@ -1170,6 +1153,7 @@ impl Default for WebConfig {
             host: default_web_host(),
             port: default_web_port(),
             token: None,
+            allowed_origins: Vec::new(),
         }
     }
 }

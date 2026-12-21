@@ -220,17 +220,19 @@ function App() {
     })
   }, [])
 
-// [临时禁用] 进入小屏模式自动关闭左侧面板（最小化后恢复面板消失的根因嫌疑）。
-  // 待用户实测确认后：若面板不再消失，再决定删除或保留（手机首屏需防抽屉盖聊天区）。
-  // useEffect(() => {
-  //   if (!isCompact || document.hidden) return;
-  //   const timer = window.setTimeout(() => {
-  //     if (useViewStore.getState().leftPanelType !== 'none') {
-  //       closeLeftPanel();
-  //     }
-  //   }, 300);
-  //   return () => window.clearTimeout(timer);
-  // }, [isCompact, closeLeftPanel]);
+  // 进入真实窄屏/移动视口时自动收起左侧面板（防止抽屉盖住聊天区）。
+  // W0-D4：useWindowSize 已过滤 Win32 最小化 0x0 / 160x28 瞬态，此处再双重校验
+  // 真实视口尺寸，彻底避免最小化恢复后左栏消失。
+  useEffect(() => {
+    if (!isCompact || document.hidden) return;
+    const timer = window.setTimeout(() => {
+      if (document.hidden || window.innerWidth <= 0 || window.innerHeight < 200) return;
+      if (window.innerWidth < 500 && useViewStore.getState().leftPanelType !== 'none') {
+        closeLeftPanel();
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [isCompact, closeLeftPanel]);
 
   // === 诊断日志 ===
   useEffect(() => {

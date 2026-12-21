@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use axum::routing::{get, post};
 use axum::Router;
-use axum::http::Method;
-use tower_http::cors::CorsLayer;
+use axum::http::{HeaderValue, Method};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::AppState;
@@ -99,14 +99,24 @@ fn resolve_dist_dir(state: &AppState) -> std::path::PathBuf {
     std::path::PathBuf::from("../dist")
 }
 
-/// Build CORS layer: permissive in both dev and production.
-///
-/// Polaris is a personal/local tool — users commonly access it via ngrok, Tailscale,
-/// or other tunnel services that produce a different origin than the server's own.
-/// Restricting CORS in production would break those legitimate use cases.
-fn build_cors_layer() -> CorsLayer {
-    CorsLayer::new()
-        .allow_origin(tower_http::cors::Any)
+/// Build CORS layer (W0-D2):
+/// - 若配置了非空 `web.allowed_origins` 白名单：严格仅放行白名单内 Origin（去除尾斜杠，过滤无效值）；
+/// - 若未配置白名单：保持 `Any` 以兼容 ngrok / Tailscale 等跨 Origin 隧道访问。
+fn build_cors_layer(allowed_origins: &[String]) -> CorsLayer {
+    let parsed: Vec<HeaderValue> = allowed_origins
+        .iter()
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| match HeaderValue::from_str(s) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                tracing::warn!("[Web][CORS] 忽略非法 allowedOrigins 项 '{}': {}", s, e);
+                None
+            }
+        })
+        .collect();
+
+    let base = CorsLayer::new()
         .allow_methods([
             Method::GET,
             Method::POST,
@@ -114,14 +124,25 @@ fn build_cors_layer() -> CorsLayer {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any);
+
+    if parsed.is_empty() {
+        base.allow_origin(tower_http::cors::Any)
+    } else {
+        tracing::info!("[Web][CORS] 已启用 Origin 白名单（{} 项）", parsed.len());
+        base.allow_origin(AllowOrigin::list(parsed))
+    }
 }
 
 /// Build the complete axum Router with API routes, auth middleware, CORS, and SPA fallback.
 pub fn create_router(state: Arc<AppState>) -> Router {
     let dist_dir = resolve_dist_dir(&state);
     tracing::info!("[Web] SPA dist directory resolved to: {:?}", dist_dir);
-    let cors = build_cors_layer();
+    let allowed_origins = state
+        .clone_config_web()
+        .map(|c| c.web.allowed_origins)
+        .unwrap_or_default();
+    let cors = build_cors_layer(&allowed_origins);
 
     let api_routes = Router::new()
         // Chat
@@ -130,6 +151,7 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         // Auth
         .route("/auth/verify", get(api::auth::handle_verify_token))
         .route("/auth/token", post(api::auth::handle_token_exchange))
+        .route("/auth/ticket", post(api::auth::handle_issue_ticket))
         // Health
         .route("/health", get(api::health::handle_health))
         // File preview static serving (media preview in Web mode)

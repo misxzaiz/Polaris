@@ -141,7 +141,7 @@ fn config_schema() -> Vec<SectionSchema> {
             name: "web",
             kind: SectionKind::Object,
             // v11.3.0：允许通过设置页修改/清空 token（掩码回写仍走 no-op 保护，不烧毁真值）
-            fields: &["enabled", "host", "port", "token"],
+            fields: &["enabled", "host", "port", "token", "allowedOrigins"],
         },
         // modelProfiles / providerGroups 不列入白名单：patch 走透传整体替换
         //（do_patch 第 0 步，与摘旧前 update_config_patch 行为对齐）。
@@ -1016,6 +1016,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 9830,
             token: Some(token.into()),
+            allowed_origins: Vec::new(),
         };
         c
     }

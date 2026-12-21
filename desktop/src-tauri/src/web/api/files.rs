@@ -26,6 +26,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::AppState;
+use super::super::auth as web_auth;
 
 /// `GET /api/files/<absolute-path>` —— 以 HTTP 流式输出磁盘文件。
 ///
@@ -42,8 +43,8 @@ pub async fn handle_file_request(
     Query(query): Query<FileQuery>,
     req: Request<Body>,
 ) -> Response {
-    // 1. 鉴权：header Bearer 优先，回退 query token
-    if !authorized(&state, &req, query.token.as_deref()) {
+    // 1. 鉴权：header Bearer 优先，其次一次性 query ticket，最后回退 query token
+    if !authorized(&state, &req, query.ticket.as_deref(), query.token.as_deref()) {
         return (
             StatusCode::UNAUTHORIZED,
             axum::Json(serde_json::json!({ "error": "Unauthorized" })),
@@ -108,32 +109,51 @@ pub async fn handle_file_request(
     }
 }
 
-/// Query 参数（仅支持 `token`）
+/// Query 参数（支持一次性 `ticket` 与过渡兼容 `token`）
 #[derive(serde::Deserialize)]
 pub struct FileQuery {
-    /// `<img>`/`<video>` 无法带 header 时的鉴权回退：`md5(明文 token)`
+    /// 推荐：`POST /api/auth/ticket` 签发的 30s 一次性短效票据
+    ticket: Option<String>,
+    /// 过渡兼容：`<img>`/`<video>` 无法带 header 时的鉴权回退（SHA-256 或旧 MD5）
     token: Option<String>,
 }
 
-/// 鉴权：接受 `Authorization: Bearer <md5(token)>` 或 `?token=<md5(token)>`。
+/// 鉴权：接受 `Authorization: Bearer`、一次性 `?ticket=` 或过渡 `?token=`。
 /// token 未设置（None/空）时视为开放，与其它 /api/* 路由一致。
-fn authorized(state: &Arc<AppState>, req: &Request<Body>, query_token: Option<&str>) -> bool {
-    let raw_token = match state.clone_config_web().map(|c| c.web.token) {
-        Ok(Some(t)) if !t.is_empty() => t,
-        _ => return true, // 未设置 token → 开放
+fn authorized(
+    state: &Arc<AppState>,
+    req: &Request<Body>,
+    query_ticket: Option<&str>,
+    query_token: Option<&str>,
+) -> bool {
+    let raw_token = match state
+        .clone_config_web()
+        .ok()
+        .and_then(|c| web_auth::normalize_configured_token(c.web.token))
+    {
+        Some(t) => t,
+        None => return true, // 未设置 token → 开放
     };
-    let expected = format!("{:x}", md5::compute(raw_token.as_bytes()));
 
+    // 1. Authorization: Bearer 优先
     let header_token = req
         .headers()
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer "))
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty());
+        .and_then(web_auth::parse_bearer_token);
+    if let Some(t) = header_token {
+        return web_auth::verify_bearer_credential(t, &raw_token);
+    }
 
-    let provided = header_token.or(query_token);
-    provided.is_some_and(|t| subtle::ConstantTimeEq::ct_eq(t.as_bytes(), expected.as_bytes()).into())
+    // 2. 一次性短效 ticket
+    if let Some(ticket) = query_ticket.filter(|t| !t.is_empty()) {
+        return web_auth::consume_ticket(ticket, web_auth::TicketScope::File);
+    }
+
+    // 3. 过渡兼容 ?token=<sha256_or_md5>
+    query_token
+        .filter(|t| !t.is_empty())
+        .is_some_and(|t| web_auth::verify_bearer_credential(t, &raw_token))
 }
 
 /// 收集根白名单（spec §4）：数据根 ∪ 已注册工作区根。

@@ -991,31 +991,42 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             // 处理窗口关闭事件
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let label = window.label();
                 tracing::info!("[Window] 窗口关闭请求: {}", label);
 
-                // 主窗口关闭时，退出整个应用
+                // 主窗口关闭时，先在后台异步优雅回收服务与进程树，再调用 app.exit(0)
+                // （W0-D4：不再在 UI 线程 block_on 后粗暴 std::process::exit(0)，避免跳过 WebView2 清理与子进程树孤儿）。
                 if label == "main" {
-                    tracing::info!("[Window] 主窗口关闭，退出应用");
-                    // X3（2026-10-24 审计）：退出前停掉插件后台服务，防孤儿进程。
-                    // 此前直接 exit(0)：kill_on_drop 失效、stop_all 无调用方，
-                    // 插件服务在应用退出后变孤儿。上限 3s——宁可超时退出也不
-                    // 阻塞用户关闭（退避窗口内的服务由 kill_on_drop 兜底）。
-                    if let Some(state) = window.app_handle().try_state::<crate::AppState>() {
-                        let psm = state.plugin_service_manager.clone();
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            tauri::async_runtime::block_on(async {
-                                let _ = tokio::time::timeout(
-                                    std::time::Duration::from_secs(3),
-                                    psm.stop_all(),
-                                )
-                                .await;
-                            });
-                        }));
+                    static EXITING: std::sync::atomic::AtomicBool =
+                        std::sync::atomic::AtomicBool::new(false);
+                    api.prevent_close();
+                    if EXITING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        return;
                     }
-                    // 退出整个应用
-                    std::process::exit(0);
+                    tracing::info!("[Window] 主窗口关闭，开始优雅回收后台服务并退出");
+                    let app_handle = window.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app_handle.try_state::<crate::AppState>() {
+                            let psm = state.plugin_service_manager.clone();
+                            let web_handle = { state.web_server_handle.lock().await.take() };
+                            if let Some(h) = web_handle {
+                                h.shutdown.cancel();
+                            }
+                            {
+                                let guard = state.scheduler_daemon.lock().await;
+                                if let Some(daemon) = guard.as_ref() {
+                                    let _ = daemon.stop();
+                                }
+                            }
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(3),
+                                psm.stop_all(),
+                            )
+                            .await;
+                        }
+                        app_handle.exit(0);
+                    });
                 }
             }
         })

@@ -1,3 +1,4 @@
+use axum::body::Bytes;
 use axum::extract::{ConnectInfo, FromRequestParts, State};
 use axum::http::{header, request::Parts, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -8,6 +9,7 @@ use serde::Deserialize;
 
 use crate::AppState;
 use super::WebError;
+use super::super::auth as web_auth;
 use super::super::rate_limit;
 
 /// 客户端 IP 提取器：读 ConnectInfo 扩展（需 serve 侧
@@ -30,26 +32,17 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     }
 }
 
-/// Verify endpoint — checks if the provided Bearer token matches config.web.token.
+/// Verify endpoint — confirms whether the caller passed `api_auth` middleware.
 ///
-/// The frontend sends the MD5 of the raw token; we compare against MD5(config.web.token).
-/// Returns `{ "valid": true/false }`.
+/// 鉴权唯一权威在 `web::middleware::api_auth`：
+/// - 开放模式（`config.web.token` 为 None 或空串）放行到此，返回 `200 {"valid": true}`；
+/// - 配置了非空 token 时，缺失或错误的 Bearer 已在中间件阶段返回 `401 Unauthorized`，
+///   只有校验通过的请求会到达此处。
 pub async fn handle_verify_token(
     state: State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, WebError> {
-    let config = state.clone_config_web()?;
-
-    // If no token is configured, the API is open — always valid.
-    let valid = match &config.web.token {
-        None => true,
-        Some(_) => {
-            // No header to check in a GET request without auth middleware.
-            // The auth middleware already gates access; if we reach here, it's valid.
-            true
-        }
-    };
-
-    Ok(Json(serde_json::json!({ "valid": valid })))
+    let _ = state.clone_config_web()?;
+    Ok(Json(serde_json::json!({ "valid": true })))
 }
 
 /// Token verification request body.
@@ -59,11 +52,9 @@ pub struct TokenVerifyRequest {
     pub token: String,
 }
 
-/// Token exchange endpoint — verifies a raw token against config.web.token.
+/// Token exchange endpoint — verifies a raw token (or SHA-256 / legacy MD5) against `config.web.token`.
 ///
-/// Frontend sends `{ "token": "<raw_or_md5_token>" }`, we check it against
-/// `config.web.token` (both raw and MD5 forms accepted).
-/// Returns `{ "valid": true/false, "token": "<md5_of_raw_token>" }` on success.
+/// W0-D2：主返回凭据升级为 SHA-256（`token` 与 `tokenSha256`），同时附带 `tokenMd5` 便于过渡期兼容。
 ///
 /// 限速(P0 安全部署闸,spec §2):失败尝试按 key(XFF 首段 / socket IP)
 /// 记入滑动窗口,超限 429 + Retry-After;成功清空该 key 记录。
@@ -88,27 +79,68 @@ pub async fn handle_token_exchange(
 
     let config = state.clone_config_web()?;
 
-    match &config.web.token {
+    match web_auth::normalize_configured_token(config.web.token) {
         None => {
-            // No token configured — API is open, any token "works" (echo back MD5).
+            // No token configured — API is open, any token "works".
             rate_limit::clear_login_failures(&key);
-            let md5 = format!("{:x}", md5::compute(req.token.as_bytes()));
-            Ok(Json(serde_json::json!({ "valid": true, "token": md5 })).into_response())
+            let sha256 = web_auth::sha256_hex(&req.token);
+            let md5 = web_auth::md5_hex(&req.token);
+            Ok(Json(serde_json::json!({
+                "valid": true,
+                "token": sha256,
+                "tokenSha256": sha256,
+                "tokenMd5": md5,
+            }))
+            .into_response())
         }
         Some(expected_token) => {
-            // Accept both raw token and MD5 of raw token.
-            let expected_md5 = format!("{:x}", md5::compute(expected_token.as_bytes()));
-
-            let valid = req.token == expected_token.as_str()
-                || subtle::ConstantTimeEq::ct_eq(req.token.as_bytes(), expected_md5.as_bytes()).into();
-
-            if valid {
+            if web_auth::verify_exchange_credential(&req.token, &expected_token) {
                 rate_limit::clear_login_failures(&key);
-                Ok(Json(serde_json::json!({ "valid": true, "token": expected_md5 })).into_response())
+                let expected_sha256 = web_auth::sha256_hex(&expected_token);
+                let expected_md5 = web_auth::md5_hex(&expected_token);
+                Ok(Json(serde_json::json!({
+                    "valid": true,
+                    "token": expected_sha256,
+                    "tokenSha256": expected_sha256,
+                    "tokenMd5": expected_md5,
+                }))
+                .into_response())
             } else {
                 rate_limit::record_login_failure(&key);
                 Err(WebError::Unauthorized)
             }
         }
     }
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct TicketRequest {
+    #[serde(default)]
+    scope: web_auth::TicketScope,
+}
+
+/// 一次性短效票据兑换端点：`POST /api/auth/ticket`（受 `api_auth` 中间件保护）。
+///
+/// 前端通过 `Authorization: Bearer` 换取 30s 一次性 ticket，再用于 `/api/ws?ticket=...`
+/// 或 `/api/files/*?ticket=...`，彻底避免长效凭据出现在 URL query 与代理日志中。
+pub async fn handle_issue_ticket(
+    state: State<Arc<AppState>>,
+    body: Bytes,
+) -> Result<impl IntoResponse, WebError> {
+    let _ = state.clone_config_web()?;
+    let scope = if body.is_empty() {
+        web_auth::TicketScope::Any
+    } else {
+        serde_json::from_slice::<TicketRequest>(&body)
+            .map(|r| r.scope)
+            .map_err(|e| WebError::BadRequest(format!("Invalid ticket request: {}", e)))?
+    };
+
+    let (ticket, expires_in) = web_auth::issue_ticket(scope);
+    Ok(Json(serde_json::json!({
+        "ticket": ticket,
+        "expiresIn": expires_in,
+        "scope": scope,
+    })))
 }

@@ -550,7 +550,7 @@ impl PluginServiceManager {
         services.get(&make_key(plugin_id, service_id)).map(snapshot_status)
     }
 
-    /// 停止所有服务（应用退出时使用）
+    /// 停止所有服务（应用退出时使用；W0-D4：并发下发并等待，避免单服务慢停吃光全局退出超时）
     pub async fn stop_all(self: &Arc<Self>) {
         let keys: Vec<(String, String)> = {
             let services = self.services.lock().await;
@@ -559,9 +559,17 @@ impl PluginServiceManager {
                 .map(|m| (m.plugin_id.clone(), m.contribution.id.clone()))
                 .collect()
         };
-        for (pid, sid) in keys {
-            let _ = self.stop_service(&pid, &sid).await;
+        if keys.is_empty() {
+            return;
         }
+        let mut join_set = tokio::task::JoinSet::new();
+        for (pid, sid) in keys {
+            let mgr = Arc::clone(self);
+            join_set.spawn(async move {
+                let _ = mgr.stop_service(&pid, &sid).await;
+            });
+        }
+        while join_set.join_next().await.is_some() {}
     }
 
     // === 内部 ===
@@ -700,11 +708,10 @@ impl PluginServiceManager {
         let key = make_key(&plugin_id, &service_id);
 
         tokio::spawn(async move {
-            // 两条出路：用户请求停止（kill + wait） / 进程自然退出
+            // 两条出路：用户请求停止（杀进程树 + wait） / 进程自然退出
             let (user_stop, exit_note) = tokio::select! {
                 _ = stop_signal.notified() => {
-                    let _ = child.start_kill();
-                    let _ = child.wait().await;
+                    kill_child_tree(&mut child).await;
                     (true, "stopped by user".to_string())
                 }
                 res = child.wait() => {
@@ -843,7 +850,11 @@ impl PluginServiceManager {
                 }
                 None => delay_secs,
             };
-            tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+            // W0-D4：退避等待同时监听 stop_signal，应用退出/手动停机立即唤醒不再白等
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(delay_secs)) => {}
+                _ = stop_signal.notified() => {}
+            }
 
             // 退避窗口内收到停止请求（stop_service 已置 auto_restart_enabled=false）
             // → 收敛为 Stopped + finalize，不再拉起
@@ -974,6 +985,21 @@ impl Default for PluginServiceManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 终止插件子进程及其整个子进程树（W0-D4）：
+/// Windows 下 `child.start_kill()` 仅 TerminateProcess 直接子进程，
+/// 经 `cmd /c` / `node` / `uv` 拉起的孙进程会变孤儿，故先 `taskkill /T /F /PID` 清理整棵树。
+async fn kill_child_tree(child: &mut Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let mut cmd = tokio::process::Command::new("taskkill");
+        cmd.args(["/T", "/F", "/PID", &pid.to_string()]);
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        let _ = tokio::time::timeout(Duration::from_millis(1500), cmd.output()).await;
+    }
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_millis(1500), child.wait()).await;
 }
 
 fn make_key(plugin_id: &str, service_id: &str) -> String {

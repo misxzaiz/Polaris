@@ -22,9 +22,14 @@ use super::router::create_router;
 
 const TEST_TOKEN: &str = "test-token-1234567890abcdef";
 
-/// Compute the MD5 hex digest used by the auth middleware.
+/// Compute the MD5 hex digest (legacy compatibility).
 fn md5_of(s: &str) -> String {
-    format!("{:x}", md5::compute(s.as_bytes()))
+    super::auth::md5_hex(s)
+}
+
+/// Compute the SHA-256 hex digest (W0-D2 primary auth credential).
+fn sha256_of(s: &str) -> String {
+    super::auth::sha256_hex(s)
 }
 
 /// Create a PendingQuestion with sensible test defaults.
@@ -58,13 +63,22 @@ fn make_pending_plan(plan_id: &str, session_id: &str) -> crate::state::PendingPl
 }
 
 fn create_test_state() -> Arc<AppState> {
-    let mut config = Config::default();
-    config.web = WebConfig {
+    create_test_state_with_token(Some(TEST_TOKEN.to_string()))
+}
+
+fn create_test_state_with_token(token: Option<String>) -> Arc<AppState> {
+    create_test_state_with_web(WebConfig {
         enabled: true,
         host: "0.0.0.0".to_string(),
         port: 9830,
-        token: Some(TEST_TOKEN.to_string()),
-    };
+        token,
+        allowed_origins: Vec::new(),
+    })
+}
+
+fn create_test_state_with_web(web: WebConfig) -> Arc<AppState> {
+    let mut config = Config::default();
+    config.web = web;
 let config_store = ConfigStore::new_test(config, std::path::PathBuf::from("/tmp/polaris_test"));
     let config_store_arc = Arc::new(Mutex::new(config_store));
     Arc::new(AppState {
@@ -181,7 +195,7 @@ async fn auth_middleware_accepts_valid_token() {
 }
 
 #[tokio::test]
-async fn auth_middleware_skips_verify_endpoint() {
+async fn auth_middleware_protects_verify_endpoint() {
     let app = test_app();
     let req = Request::builder()
         .method(Method::GET)
@@ -189,20 +203,21 @@ async fn auth_middleware_skips_verify_endpoint() {
         .body(Body::empty())
         .unwrap();
     let res = app.oneshot(req).await.unwrap();
-    assert_ne!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn auth_middleware_skips_token_exchange() {
     let app = test_app();
+    // 不携带 Authorization Bearer 头，携带合法 raw token 仍可进入 /api/auth/token 并返回 200
     let req = Request::builder()
         .method(Method::POST)
         .uri("/api/auth/token")
         .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(r#"{"token":"any"}"#))
+        .body(Body::from(format!(r#"{{"token":"{}"}}"#, TEST_TOKEN)))
         .unwrap();
     let res = app.oneshot(req).await.unwrap();
-    assert_ne!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(res.status(), StatusCode::OK);
 }
 
 // ============================================================================
@@ -229,8 +244,6 @@ async fn auth_verify_valid_token() {
 #[tokio::test]
 async fn auth_verify_invalid_token() {
     let app = test_app();
-    // The verify endpoint skips auth middleware; it simply returns valid=true
-    // because if we reach it, the request is allowed through.
     let req = Request::builder()
         .method(Method::GET)
         .uri("/api/auth/verify")
@@ -238,12 +251,7 @@ async fn auth_verify_invalid_token() {
         .body(Body::empty())
         .unwrap();
     let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-
-    let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    // verify endpoint always returns valid when token is configured (no header validation)
-    assert_eq!(json["valid"], true);
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -255,18 +263,31 @@ async fn auth_verify_no_token() {
         .body(Body::empty())
         .unwrap();
     let res = app.oneshot(req).await.unwrap();
-    // verify endpoint is auth-skipped, so it returns 200 regardless
-    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
 
-    let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(json["valid"], true);
+#[tokio::test]
+async fn auth_verify_open_when_no_token_configured() {
+    for token in [None, Some(String::new())] {
+        let app = create_router(create_test_state_with_token(token));
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/auth/verify")
+            .body(Body::empty())
+            .unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["valid"], true);
+    }
 }
 
 #[tokio::test]
 async fn auth_token_exchange_valid() {
     let app = test_app();
-    // Send the raw token; the handler should accept it and return its MD5.
+    // Send the raw token; W0-D2 returns SHA-256 as primary `token` (+ `tokenSha256` & legacy `tokenMd5`).
     let req = Request::builder()
         .method(Method::POST)
         .uri("/api/auth/token")
@@ -279,8 +300,9 @@ async fn auth_token_exchange_valid() {
     let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["valid"], true);
-    // The handler returns the MD5 of the configured token.
-    assert_eq!(json["token"], md5_of(TEST_TOKEN));
+    assert_eq!(json["token"], sha256_of(TEST_TOKEN));
+    assert_eq!(json["tokenSha256"], sha256_of(TEST_TOKEN));
+    assert_eq!(json["tokenMd5"], md5_of(TEST_TOKEN));
 }
 
 #[tokio::test]
@@ -306,7 +328,11 @@ async fn auth_token_exchange_missing_field() {
         .body(Body::from(r#"{}"#))
         .unwrap();
     let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    // Axum 0.8 Json extractor returns 422 Unprocessable Entity on missing fields
+    assert!(
+        res.status() == StatusCode::UNPROCESSABLE_ENTITY
+            || res.status() == StatusCode::BAD_REQUEST
+    );
 }
 
 #[tokio::test]
@@ -327,7 +353,7 @@ async fn auth_regenerate_requires_valid_token() {
 #[tokio::test]
 async fn auth_token_exchange_accepts_md5() {
     let app = test_app();
-    // Send the MD5 of the token directly — should also be accepted.
+    // Send the MD5 of the token directly — accepted for transition compatibility.
     let token_md5 = md5_of(TEST_TOKEN);
     let req = Request::builder()
         .method(Method::POST)
@@ -341,7 +367,102 @@ async fn auth_token_exchange_accepts_md5() {
     let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["valid"], true);
-    assert_eq!(json["token"], md5_of(TEST_TOKEN));
+    assert_eq!(json["token"], sha256_of(TEST_TOKEN));
+    assert_eq!(json["tokenMd5"], md5_of(TEST_TOKEN));
+}
+
+#[tokio::test]
+async fn auth_verify_accepts_sha256_token() {
+    let app = test_app();
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/auth/verify")
+        .header(AUTHORIZATION, format!("Bearer {}", sha256_of(TEST_TOKEN)))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_ticket_requires_bearer_and_is_single_use() {
+    let state = create_test_state();
+
+    // 1. 无 Bearer 请求 /api/auth/ticket → 401
+    let res_unauth = create_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/ticket")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. 带 SHA-256 Bearer 换取 ws 一次性 ticket → 200
+    let res_ok = create_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/ticket")
+                .header(AUTHORIZATION, format!("Bearer {}", sha256_of(TEST_TOKEN)))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"scope":"ws"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_ok.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(res_ok.into_body(), 1024).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let ticket = json["ticket"].as_str().expect("ticket string");
+    assert_eq!(ticket.len(), 64);
+    assert_eq!(json["expiresIn"], super::auth::TICKET_TTL_SECS);
+
+    // 3. 首次消费有效；二次重放被拒
+    assert!(super::auth::consume_ticket(ticket, super::auth::TicketScope::Ws));
+    assert!(!super::auth::consume_ticket(ticket, super::auth::TicketScope::Ws));
+}
+
+#[tokio::test]
+async fn auth_cors_allowed_origins_whitelist_enforced() {
+    let app = create_router(create_test_state_with_web(WebConfig {
+        enabled: true,
+        host: "127.0.0.1".to_string(),
+        port: 9830,
+        token: Some(TEST_TOKEN.to_string()),
+        allowed_origins: vec!["https://allowed.example.com/".to_string()],
+    }));
+
+    // 白名单内 Origin 获得 ACAO 头
+    let req_allowed = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/api/auth/verify")
+        .header("origin", "https://allowed.example.com")
+        .header("access-control-request-method", "GET")
+        .body(Body::empty())
+        .unwrap();
+    let res_allowed = app.clone().oneshot(req_allowed).await.unwrap();
+    assert_eq!(
+        res_allowed
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://allowed.example.com")
+    );
+
+    // 白名单外 Origin 不下发 ACAO 头
+    let req_blocked = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/api/auth/verify")
+        .header("origin", "https://evil.example.com")
+        .header("access-control-request-method", "GET")
+        .body(Body::empty())
+        .unwrap();
+    let res_blocked = app.oneshot(req_blocked).await.unwrap();
+    assert!(res_blocked.headers().get("access-control-allow-origin").is_none());
 }
 
 // ============================================================================

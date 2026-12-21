@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createHttpTransport } from './httpTransport';
-import { storeTokenMd5 } from './auth';
+import { storeTokenMd5, sha256Hex } from './auth';
 
 describe('createHttpTransport', () => {
   const originalFetch = globalThis.fetch;
@@ -172,5 +172,20 @@ describe('createHttpTransport', () => {
     expect(localStorage.getItem('polaris_web_token_md5')).toBe('');
   });
 
-  
+  it('computes standard NIST SHA-256 hex digest with and without crypto.subtle', async () => {
+    const expected = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+    expect(await sha256Hex('abc')).toBe(expected);
+
+    // 模拟局域网 HTTP+IP 非安全上下文（crypto.subtle 不可用），验证纯 JS 兜底输出完全一致
+    const origCrypto = globalThis.crypto;
+    Object.defineProperty(globalThis, 'crypto', { value: {}, configurable: true });
+    try {
+      expect(await sha256Hex('abc')).toBe(expected);
+      expect(await sha256Hex('')).toBe(
+        'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      );
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', { value: origCrypto, configurable: true });
+    }
+  });
 });

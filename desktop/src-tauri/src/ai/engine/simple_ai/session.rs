@@ -1,5 +1,7 @@
 /*! Simple AI 会话状态 */
 
+use std::time::Instant;
+
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -18,6 +20,8 @@ pub(super) struct SimpleAISession {
     pub(super) abort_rx: watch::Receiver<bool>,
     /// 是否正在运行
     pub(super) is_running: bool,
+    /// 最近访问/活跃时间（W0-D3：供内存空闲 TTL 与 LRU 容量淘汰使用）
+    pub(super) last_accessed_at: Instant,
     /// 会话级文件状态缓存：read_file 登记，写工具 read-before-write + mtime 校验。
     /// 存于会话而非 run_chat_loop 局部，保证 continue / 子 agent 共享同一份登记。
     /// 用 Arc 便于 start/continue 时无锁 clone 后跨 await 使用。
@@ -42,9 +46,32 @@ impl SimpleAISession {
             abort_tx,
             abort_rx,
             is_running: false,
+            last_accessed_at: Instant::now(),
             file_states: std::sync::Arc::new(FileStateRegistry::new()),
             turn_lock: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             run_done_rx: None,
         }
+    }
+
+    /// 刷新活跃时间戳（启动、续聊、结束落盘时调用）
+    pub(super) fn touch(&mut self) {
+        self.last_accessed_at = Instant::now();
+    }
+
+    /// 判定会话当前是否可安全从内存淘汰：
+    /// 必须非运行中、无人持有 `turn_lock`、且上一轮收尾信号已置位（防误删排队续聊会话）。
+    pub(super) fn is_evictable(&self) -> bool {
+        if self.is_running {
+            return false;
+        }
+        if self.turn_lock.try_lock().is_err() {
+            return false;
+        }
+        if let Some(ref rx) = self.run_done_rx {
+            if !*rx.borrow() {
+                return false;
+            }
+        }
+        true
     }
 }

@@ -278,8 +278,10 @@ export interface WebConfig {
   host: string;
   /** 监听端口 */
   port: number;
-  /** 认证 token（自动生成） */
+  /** 认证 token */
   token?: string;
+  /** 可选 CORS Origin 白名单（留空时兼容 ngrok / Tailscale 跨 Origin 访问） */
+  allowedOrigins?: string[];
 }
 
 /** 派发队员预设：角色 → 引擎/供应商/模型/职责提示词 */

@@ -139,13 +139,67 @@ fn parse_session_counter(session_id: &str) -> Option<u64> {
     last.parse::<u64>().ok()
 }
 
-/// 将会话（消息历史 + 工作目录）落盘，供进程重启后恢复。
+/// 将会话（消息历史 + 工作目录）落盘，供进程重启或内存淘汰后懒恢复。
 /// 同步 IO 且仅在每轮结束时调用一次，量级很小，不做异步化。
 fn persist_session_to_disk(sid: &str, work_dir: &str, messages: &[Value]) {
     use crate::services::data_root;
     let root = data_root::data_root().root().to_path_buf();
     let record = store::SessionRecord::from_memory(sid, work_dir, messages);
     store::save_session(&root, &record);
+}
+
+/// 内存会话默认空闲 TTL（2 小时）；每轮结束已落盘，续聊时按需从磁盘懒恢复。
+const SESSION_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+/// 内存会话驻留上限（超限时优先按 LRU 淘汰可安全回收的空闲会话）。
+const SESSION_MAX_RESIDENT: usize = 50;
+
+/// 回收超过空闲 TTL 或超出驻留上限的空闲会话（W0-D3）：
+/// 仅淘汰 `is_evictable()` 的会话（非运行中、未持 `turn_lock`、上一轮已收尾），
+/// 避免驱逐活跃或排队中的会话；被淘汰会话已落盘，下次 `continue_session` 无缝懒恢复。
+fn evict_idle_sessions(
+    sessions: &mut HashMap<String, SimpleAISession>,
+    now: std::time::Instant,
+    ttl: std::time::Duration,
+    max_entries: usize,
+) -> usize {
+    let mut removed = 0usize;
+
+    // 1. 先按空闲 TTL 淘汰过期且可回收的会话
+    let expired: Vec<String> = sessions
+        .iter()
+        .filter(|(_, s)| s.is_evictable() && now.saturating_duration_since(s.last_accessed_at) >= ttl)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in expired {
+        if sessions.remove(&k).is_some() {
+            removed += 1;
+        }
+    }
+
+    // 2. 若仍超过驻留上限，按最久未访问顺序（LRU）淘汰可回收会话
+    if sessions.len() > max_entries {
+        let mut candidates: Vec<(String, std::time::Instant)> = sessions
+            .iter()
+            .filter(|(_, s)| s.is_evictable())
+            .map(|(k, s)| (k.clone(), s.last_accessed_at))
+            .collect();
+        candidates.sort_by_key(|(_, ts)| *ts);
+        let overflow = sessions.len().saturating_sub(max_entries);
+        for (k, _) in candidates.into_iter().take(overflow) {
+            if sessions.remove(&k).is_some() {
+                removed += 1;
+            }
+        }
+    }
+
+    if removed > 0 {
+        tracing::info!(
+            "[SimpleAI] 已从内存淘汰 {} 个空闲会话（当前驻留={}，续聊可从磁盘懒恢复）",
+            removed,
+            sessions.len()
+        );
+    }
+    removed
 }
 
 // ============================================================================
@@ -367,6 +421,22 @@ impl AIEngine for SimpleAIEngine {
         // 1. 保证「插入会话」先于「run_chat_loop」执行，消除 continue_session 读不到会话的竞态；
         // 2. 循环结束后必须把累积的 messages 回写 session.messages，否则后续 continue_session
         //    读到空历史 → 模型丢失系统提示词与首轮上下文（即「会话失忆」根因）。
+        // W0-D3 根因修复：在 tokio::spawn 之前同步尝试把新会话插入 sessions map，
+        // 消除「start_session 刚返回 session_id 立即点击停止 → interrupt() 找不到会话」的竞态；
+        // 仅在极端并发锁竞争瞬间回退到 spawn 开头插入（不调用 blocking_lock 避免阻塞 tokio 线程）。
+        let mut pending_insert = Some(session);
+        if let Ok(mut guard) = self.sessions.try_lock() {
+            evict_idle_sessions(
+                &mut guard,
+                std::time::Instant::now(),
+                SESSION_IDLE_TTL,
+                SESSION_MAX_RESIDENT,
+            );
+            if let Some(s) = pending_insert.take() {
+                guard.insert(session_id.clone(), s);
+            }
+        }
+
         let sessions = Arc::clone(&self.sessions);
         let sid = session_id.clone();
         let cb: Arc<dyn Fn(AIEvent) + Send + Sync> = options.event_callback.clone();
@@ -385,7 +455,16 @@ impl AIEngine for SimpleAIEngine {
         let supervisor_done_tx = done_tx.clone();
         let handle = tokio::spawn(async move {
             tracing::info!("[SimpleAI] 后台任务启动, session={}", sid);
-            sessions.lock().await.insert(sid.clone(), session);
+            if let Some(s) = pending_insert.take() {
+                let mut guard = sessions.lock().await;
+                evict_idle_sessions(
+                    &mut guard,
+                    std::time::Instant::now(),
+                    SESSION_IDLE_TTL,
+                    SESSION_MAX_RESIDENT,
+                );
+                guard.insert(sid.clone(), s);
+            }
 
             // 轮次互斥：新会话无旧轮、锁即刻获得；保持与 continue 同构的
             // 「持锁贯穿整个 run」纪律，防止 continue 在插入与运行之间挤入。
@@ -414,7 +493,14 @@ impl AIEngine for SimpleAIEngine {
                 if let Some(s) = guard.get_mut(&sid) {
                     s.messages = messages;
                     s.is_running = false;
+                    s.touch();
                 }
+                evict_idle_sessions(
+                    &mut guard,
+                    std::time::Instant::now(),
+                    SESSION_IDLE_TTL,
+                    SESSION_MAX_RESIDENT,
+                );
             }
             match result {
                 Ok(()) => {
@@ -537,7 +623,14 @@ impl AIEngine for SimpleAIEngine {
         // 思考努力级别：continue 也透传（保持会话内 effort 一致）。
         let effort = options.effort.clone();
 
-        tokio::spawn(async move {
+        let supervisor_sessions = Arc::clone(&self.sessions);
+        let supervisor_cb = cb.clone();
+        let supervisor_sid = sid.clone();
+        let supervisor_done_slot: Arc<std::sync::Mutex<Option<watch::Sender<bool>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let task_done_slot = Arc::clone(&supervisor_done_slot);
+
+        let handle = tokio::spawn(async move {
             tracing::info!("[SimpleAI] continue_session 后台任务启动, session={}", sid);
 
             // v11.3.0 按需懒恢复：若内存 sessions 中未命中（如进程重启后首次续聊），
@@ -609,6 +702,7 @@ impl AIEngine for SimpleAIEngine {
                 let mut guard = sessions.lock().await;
                 if let Some(session) = guard.get_mut(&sid) {
                     session.is_running = true;
+                    session.touch();
                     // 替换整个 watch channel 而非 send(false) 重置 latch。
                     //
                     // watch::channel 的 changed() 基于版本号判断（shared_version > last_seen）,
@@ -624,6 +718,9 @@ impl AIEngine for SimpleAIEngine {
                     // 本轮收尾信号：epilogue 置位，供下一次 continue 等待。
                     let (done_tx, done_rx) = watch::channel(false);
                     session.run_done_rx = Some(done_rx);
+                    if let Ok(mut slot) = task_done_slot.lock() {
+                        *slot = Some(done_tx.clone());
+                    }
                     (
                         session.messages.clone(),
                         task_rx,
@@ -669,20 +766,29 @@ impl AIEngine for SimpleAIEngine {
             )
             .await;
 
-            // 更新会话历史
+            // 更新会话历史并触发空闲会话淘汰
             persist_session_to_disk(&sid, &work_dir, &existing_messages);
             {
                 let mut guard = sessions.lock().await;
                 if let Some(session) = guard.get_mut(&sid) {
                     session.messages = existing_messages;
                     session.is_running = false;
+                    session.touch();
                 }
+                evict_idle_sessions(
+                    &mut guard,
+                    std::time::Instant::now(),
+                    SESSION_IDLE_TTL,
+                    SESSION_MAX_RESIDENT,
+                );
             }
 
             match result {
                 Ok(()) => {
                     tracing::info!("[SimpleAI] continue 完成, session={}", sid);
-                    cb(AIEvent::SessionEnd(SessionEndEvent::new(&sid)));
+                    cb(AIEvent::SessionEnd(
+                        SessionEndEvent::new(&sid).with_reason(SessionEndReason::Completed),
+                    ));
                     if let Some(ref c) = on_complete {
                         c(0);
                     }
@@ -690,7 +796,9 @@ impl AIEngine for SimpleAIEngine {
                 // 用户主动中断：优雅结束，不当作错误（不发红色 ErrorEvent）。
                 Err(AppError::Interrupted) => {
                     tracing::info!("[SimpleAI] continue 被用户中断, session={}", sid);
-                    cb(AIEvent::SessionEnd(SessionEndEvent::new(&sid)));
+                    cb(AIEvent::SessionEnd(
+                        SessionEndEvent::new(&sid).with_reason(SessionEndReason::Aborted),
+                    ));
                     if let Some(ref c) = on_complete {
                         c(0);
                     }
@@ -698,7 +806,9 @@ impl AIEngine for SimpleAIEngine {
                 Err(e) => {
                     tracing::error!("[SimpleAI] continue 失败, session={}, error={}", sid, e);
                     cb(AIEvent::Error(ErrorEvent::new(&sid, e.to_string())));
-                    cb(AIEvent::SessionEnd(SessionEndEvent::new(&sid)));
+                    cb(AIEvent::SessionEnd(
+                        SessionEndEvent::new(&sid).with_reason(SessionEndReason::Error),
+                    ));
                     if let Some(ref c) = on_complete {
                         c(0);
                     }
@@ -707,6 +817,30 @@ impl AIEngine for SimpleAIEngine {
             // 本轮收尾信号：在收尾事件发出后置位（同 start_session），唤醒
             // 等待本会话空闲的下一个 continue。
             let _ = done_tx.send(true);
+        });
+
+        // W0-D3 对齐 start_session 的 panic 监督：continue 任务 panic 时复位 is_running 并补发终态
+        tokio::spawn(async move {
+            if let Err(join_err) = handle.await {
+                if join_err.is_panic() {
+                    let msg = format!("SimpleAI continue 后台任务 panic: {}", join_err);
+                    tracing::error!("[SimpleAI] {}, session={}", msg, supervisor_sid);
+                    supervisor_cb(AIEvent::Error(ErrorEvent::new(&supervisor_sid, msg)));
+                    supervisor_cb(AIEvent::SessionEnd(
+                        SessionEndEvent::new(&supervisor_sid).with_reason(SessionEndReason::Error),
+                    ));
+                    let mut guard = supervisor_sessions.lock().await;
+                    if let Some(s) = guard.get_mut(&supervisor_sid) {
+                        s.is_running = false;
+                        s.touch();
+                    }
+                    if let Ok(mut slot) = supervisor_done_slot.lock() {
+                        if let Some(tx) = slot.take() {
+                            let _ = tx.send(true);
+                        }
+                    }
+                }
+            }
         });
 
         Ok(())
@@ -762,5 +896,68 @@ impl AIEngine for SimpleAIEngine {
 
     fn update_config(&mut self, new_config: Config) {
         self.config = new_config;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn evict_idle_sessions_respects_ttl_lru_and_active_guards() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let mut sessions = HashMap::new();
+
+        // 1. 过期空闲会话 → 应被 TTL 淘汰
+        let mut s_expired = SimpleAISession::new(".".into());
+        s_expired.last_accessed_at = now - Duration::from_secs(120);
+        sessions.insert("expired".into(), s_expired);
+
+        // 2. 过期但正在运行中 → 不可淘汰
+        let mut s_running = SimpleAISession::new(".".into());
+        s_running.is_running = true;
+        s_running.last_accessed_at = now - Duration::from_secs(300);
+        sessions.insert("running".into(), s_running);
+
+        // 3. 未过期但持有 turn_lock → 不可淘汰
+        let mut s_locked = SimpleAISession::new(".".into());
+        s_locked.last_accessed_at = now - Duration::from_secs(30);
+        let turn_lock_ref = s_locked.turn_lock.clone();
+        let _held = turn_lock_ref.try_lock().expect("lock free");
+        sessions.insert("locked".into(), s_locked);
+
+        // 4. 两个未过期空闲会话（old_idle 与 fresh_idle），总容量上限设为 3
+        let mut s_old_idle = SimpleAISession::new(".".into());
+        s_old_idle.last_accessed_at = now - Duration::from_secs(20);
+        sessions.insert("old_idle".into(), s_old_idle);
+
+        let mut s_fresh_idle = SimpleAISession::new(".".into());
+        s_fresh_idle.last_accessed_at = now - Duration::from_secs(5);
+        sessions.insert("fresh_idle".into(), s_fresh_idle);
+
+        let removed = evict_idle_sessions(&mut sessions, now, ttl, 3);
+        assert_eq!(removed, 2);
+        assert!(!sessions.contains_key("expired"), "过期空闲会话应被淘汰");
+        assert!(!sessions.contains_key("old_idle"), "超容量最旧空闲会话应按 LRU 淘汰");
+        assert!(sessions.contains_key("running"), "运行中会话不得被淘汰");
+        assert!(sessions.contains_key("locked"), "持 turn_lock 会话不得被淘汰");
+        assert!(sessions.contains_key("fresh_idle"), "最新空闲会话应保留");
+    }
+
+    #[test]
+    fn evict_skips_session_whose_run_done_is_still_false() {
+        let now = Instant::now();
+        let mut sessions = HashMap::new();
+        let mut s = SimpleAISession::new(".".into());
+        let (_tx, rx) = watch::channel(false);
+        s.run_done_rx = Some(rx);
+        s.last_accessed_at = now - Duration::from_secs(3600);
+        sessions.insert("pending_done".into(), s);
+
+        let removed = evict_idle_sessions(&mut sessions, now, Duration::from_secs(1), 0);
+        assert_eq!(removed, 0);
+        assert!(sessions.contains_key("pending_done"));
     }
 }

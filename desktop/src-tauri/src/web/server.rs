@@ -99,17 +99,18 @@ const DEV_DISCOVERY_FILE: &str = "server.json";
 /// - 进程退出时删除文件（cleanup_dev_discovery_file）
 #[cfg(debug_assertions)]
 fn write_dev_discovery_file(state: &Arc<AppState>, port: u16) {
-    // token md5：后端 config 是什么 token，前端就用什么 token 的 md5，天然一致。
-    let token_md5 = state
+    // token 摘要：后端 config 是什么 token，前端就用什么 token 的 SHA-256（同时保留 tokenMd5 兼容旧前端）。
+    let raw_token = state
         .clone_config_web()
         .ok()
-        .and_then(|c| c.web.token)
-        .filter(|t| !t.is_empty())
-        .map(|t| format!("{:x}", md5::compute(t.as_bytes())));
+        .and_then(|c| super::auth::normalize_configured_token(c.web.token));
+    let token_sha256 = raw_token.as_deref().map(super::auth::sha256_hex);
+    let token_md5 = raw_token.as_deref().map(super::auth::md5_hex);
 
     let url = format!("http://localhost:{}", port);
     let payload = serde_json::json!({
         "url": url,
+        "tokenSha256": token_sha256,
         "tokenMd5": token_md5,
         "generatedAt": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

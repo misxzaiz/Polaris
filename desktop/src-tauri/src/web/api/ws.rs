@@ -8,6 +8,7 @@ use serde::Deserialize;
 use tokio::sync::broadcast;
 
 use crate::AppState;
+use super::super::auth as web_auth;
 
 /// Server sends a WebSocket ping frame every this interval.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
@@ -16,8 +17,9 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize, Debug)]
 pub(crate) struct WsAuthParams {
-    /// Optional Bearer token (MD5) passed as query parameter for WebSocket auth.
-    /// Browser WebSocket API doesn't support custom headers, so token is passed via URL.
+    /// 推荐：通过 `POST /api/auth/ticket` 换取的 30s 一次性短效票据（用后即焚）。
+    ticket: Option<String>,
+    /// 兼容过渡：旧客户端 query 传入的凭据摘要（SHA-256 或旧 MD5）。
     token: Option<String>,
 }
 
@@ -44,22 +46,20 @@ const MAX_FRAME_SIZE: usize = 1024 * 1024;
 /// Maximum allowed total WebSocket message size (4 MB).
 const MAX_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 
-/// Compute the lowercase hex MD5 of a string (reused from middleware).
-fn md5_hex(input: &str) -> String {
-    format!("{:x}", md5::compute(input.as_bytes()))
-}
-
-/// Validate WebSocket token from query parameter against config.web.token.
-/// Returns Ok(()) if no token is configured (open mode) or if the token matches.
-/// Returns Err(status) if authentication fails.
+/// Validate WebSocket auth params against `config.web.token`.
+///
+/// 鉴权顺序（W0-D2）：
+/// 1. 开放模式（`config.web.token` 为 `None` 或空串 `Some("")`）放行（修复此前未归一化空串的漂移）；
+/// 2. 优先消费一次性 `?ticket=`（30s TTL、用后即焚）；
+/// 3. 未传 ticket 时兼容回退 `?token=`（经 `web::auth::verify_bearer_credential` 验 SHA-256/MD5）。
 fn validate_ws_token(query: &WsAuthParams, state: &AppState) -> Result<(), u16> {
     let required = match state.clone_config_web().map(|c| c.web.token) {
         Ok(token_opt) => token_opt,
         Err(_) => return Err(500),
     };
 
-    // No token configured — open mode
-    let Some(raw_token) = required else {
+    // No token configured (None or empty string) — open mode
+    let Some(raw_token) = web_auth::normalize_configured_token(required) else {
         // 批 7（审计 1.9 完整形态前的缓解）：开放模式每次连接告警——部署在
         // 0.0.0.0 且无 token 时，局域网内任意设备可订阅全部 chat-event 明文。
         // 不在此处强制拒绝（会破坏现有局域网使用），以告警提示配置 token；
@@ -75,16 +75,22 @@ fn validate_ws_token(query: &WsAuthParams, state: &AppState) -> Result<(), u16> 
         return Ok(());
     };
 
-    // Token is configured — validate
-    let expected_md5 = md5_hex(&raw_token);
+    // 1. 优先消费一次性 ticket（传了 ticket 但无效/已过期/已重放时直接拒绝，不回退）
+    if let Some(ticket) = query.ticket.as_deref().filter(|t| !t.is_empty()) {
+        return if web_auth::consume_ticket(ticket, web_auth::TicketScope::Ws) {
+            Ok(())
+        } else {
+            Err(401)
+        };
+    }
 
+    // 2. 过渡期兼容 ?token=<sha256_or_md5>
     let provided = match &query.token {
         Some(t) if !t.is_empty() => t,
         _ => return Err(401),
     };
 
-    // Constant-time comparison
-    if subtle::ConstantTimeEq::ct_eq(provided.as_bytes(), expected_md5.as_bytes()).into() {
+    if web_auth::verify_bearer_credential(provided, &raw_token) {
         Ok(())
     } else {
         Err(401)
