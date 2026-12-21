@@ -110,7 +110,7 @@ npm run test:e2e:android # Android 端到端测试（模拟器或 adb 真机，-
 npm run apk                                      # 输出 release/polaris-phone-<version>.apk
 npm run apk -- --skip-web                        # 仅重打原生壳（跳过前端 build）
 npm run apk -- --online                          # 强制联网拉取 Gradle 依赖（默认离线优先）
-adb install -r release/polaris-phone-12.0.0.apk
+adb install -r release/polaris-phone-12.0.1.apk
 ```
 
 默认产物使用调试签名（仅调试包开启 WebView 调试端口）。如需正式分发或长期升级，请在 `android/app/build.gradle` 中配置你自己的签名密钥库（切勿将密钥库与签名密码提交到版本库）。
