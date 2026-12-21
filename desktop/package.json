@@ -70,7 +70,7 @@
     "katex": "^0.18.1",
     "lucide-react": "^0.562.0",
     "marked": "^17.0.1",
-    "mermaid": "^11.12.2",
+    "mermaid": "^13.0.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-i18next": "^15.4.1",
