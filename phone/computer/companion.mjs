@@ -1003,7 +1003,11 @@ async function main() {
   process.on('SIGTERM', stop);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+const isDirectRun =
+  (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) ||
+  (Boolean(process.env.PM2_HOME) && process.env.pm_exec_path && import.meta.url === pathToFileURL(path.resolve(process.env.pm_exec_path)).href);
+
+if (isDirectRun) {
   main().catch((e) => {
     console.error(`启动失败：${e.message}`);
     process.exit(1);
