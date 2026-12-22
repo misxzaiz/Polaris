@@ -30,6 +30,7 @@ import {
 } from '../core/plugins.ts';
 import {
   createComputerClient,
+  pairWithCode,
   validateComputerAddress,
   type ComputerClient,
   type ComputerInfo,
@@ -5958,10 +5959,64 @@ export class AppController {
         this.store.set({ inbox: d, page: 'chat', drawerOpen: false });
       }
     } else if (e.type === 'computer-pair') {
-      const d = (e.data ?? {}) as { host?: string; token?: string };
-      if (d.host && d.token) {
+      const d = (e.data ?? {}) as { host?: string; token?: string; code?: string; type?: string };
+      if (d.host && d.code && this.bridge) {
+        const bridge = this.bridge;
+        const baseUrl = /^https?:\/\//i.test(d.host) ? d.host : `http://${d.host}`;
+        void pairWithCode(baseUrl, d.code, (req) => bridge.relay(req))
+          .then((res) => {
+            const cur = this.state.settings.computer;
+            const hostId = res.deviceId || `host-${Date.now().toString(36)}`;
+            const profile = {
+              id: hostId,
+              name: res.info?.name || baseUrl,
+              hostType: res.hostType,
+              baseUrl,
+              token: res.token,
+              apiBase: res.apiBase,
+              askFirst: cur.askFirst,
+              workspaces: {},
+              defaultWorkspace: '',
+              allowPhoneLink: false,
+            };
+            const hosts = [...(cur.hosts ?? []).filter((h) => h.baseUrl !== baseUrl), profile];
+            this.updateSettings({
+              computer: {
+                ...cur,
+                baseUrl,
+                token: res.token,
+                hostType: res.hostType,
+                apiBase: res.apiBase,
+                name: profile.name,
+                hosts,
+                activeHostId: hostId,
+              },
+            });
+            this.toast(`配对成功：${profile.name}`, 'info');
+            void this.refreshCaps();
+          })
+          .catch((err) => {
+            this.toast(`配对失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+          });
+      } else if (d.host && d.token) {
+        const baseUrl = /^https?:\/\//i.test(d.host) ? d.host : `http://${d.host}`;
+        const cur = this.state.settings.computer;
+        const hostId = `host-${Date.now().toString(36)}`;
+        const profile = {
+          id: hostId,
+          name: cur.name || baseUrl,
+          hostType: 'companion' as const,
+          baseUrl,
+          token: d.token,
+          apiBase: '/api',
+          askFirst: cur.askFirst,
+          workspaces: cur.workspaces,
+          defaultWorkspace: cur.defaultWorkspace,
+          allowPhoneLink: false,
+        };
+        const hosts = [...(cur.hosts ?? []).filter((h) => h.baseUrl !== baseUrl), profile];
         this.updateSettings({
-          computer: { ...this.state.settings.computer, baseUrl: /^https?:\/\//i.test(d.host) ? d.host : `http://${d.host}`, token: d.token },
+          computer: { ...cur, baseUrl, token: d.token, hosts, activeHostId: hostId },
         });
         this.toast('已从链接填入电脑地址和令牌，点「测试连接」确认', 'info');
         void this.refreshCaps();

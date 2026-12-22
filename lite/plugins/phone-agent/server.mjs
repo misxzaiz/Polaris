@@ -210,10 +210,11 @@ export function createServerPart(options = {}) {
       return res.end(JSON.stringify({ ok: true }));
     }
 
-    // 门禁：会话 cookie 或本地回环 Bearer 临时凭证（agent-runner 的 phone 工具
-    // loopback 调用走 Bearer，与 agent-bash/fs/preview 等工具端点同一纪律）
+    // 门禁：会话 cookie、本地回环 Bearer 临时凭证、或 Polaris Link Bearer/30s Ticket（W2-L1）
     const bearer = String(req.headers.authorization ?? '');
-    const bearerOk = bearer.startsWith('Bearer ') && verifyTempToken(bearer.slice(7));
+    const linkSvc = options.registry?.getService?.('polaris-link');
+    const linkAuth = linkSvc?.verifyRequest?.(req, 'sse');
+    const bearerOk = (bearer.startsWith('Bearer ') && verifyTempToken(bearer.slice(7))) || Boolean(linkAuth);
     const session = getSession?.(req);
     if (!session && !bearerOk) {
       // 观测：被拒的请求记审计。2026-12-06 补字段——过去 573 条 401 只记 path+ua，

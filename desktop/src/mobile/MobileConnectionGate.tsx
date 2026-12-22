@@ -4,7 +4,7 @@ import { X, Camera } from 'lucide-react';
 import {
   getServerUrl,
   getTokenMd5,
-  md5Hex,
+  sha256Hex,
   storeServerUrl,
   storeTokenMd5,
   getServerHistory,
@@ -95,7 +95,7 @@ export function MobileConnectionGate({ children }: MobileConnectionGateProps) {
 
     storeServerUrl(nextUrl);
     if (tokenInput.trim()) {
-      storeTokenMd5(await md5Hex(tokenInput.trim()));
+      storeTokenMd5(await sha256Hex(tokenInput.trim()));
     }
     rebuildTransport();
     await checkConnection();
@@ -144,11 +144,15 @@ export function MobileConnectionGate({ children }: MobileConnectionGateProps) {
           setServerInput(serverUrl);
           if (token) {
             setTokenInput(token);
-            // 自动触发连接
-            storeServerUrl(serverUrl);
-            md5Hex(token).then(md5 => storeTokenMd5(md5));
-            rebuildTransport();
-            void checkConnection();
+            // W2-X2 根因修复：必须 await 摘要计算并落盘后再 rebuildTransport/checkConnection，
+            // 否则扫码首次连接会带旧/空 token 触发 401 竞态。
+            void (async () => {
+              storeServerUrl(serverUrl);
+              const digest = await sha256Hex(token);
+              storeTokenMd5(digest);
+              rebuildTransport();
+              await checkConnection();
+            })();
           } else {
             // 无 Token，只填 URL，用户手动输入
             setError('已填入服务地址，如需 Token 请手动输入后连接');

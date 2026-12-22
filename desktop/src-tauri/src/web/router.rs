@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use axum::http::{HeaderValue, Method};
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -152,6 +152,26 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/auth/verify", get(api::auth::handle_verify_token))
         .route("/auth/token", post(api::auth::handle_token_exchange))
         .route("/auth/ticket", post(api::auth::handle_issue_ticket))
+        // Polaris Link v1（配对 + Companion v0.2 兼容层 + 反向手机信令，W2-D1）
+        .route("/link/pair-code", post(api::link::handle_create_pair_code))
+        .route("/link/pair", post(api::link::handle_pair_exchange))
+        .route("/link/ticket", post(api::auth::handle_issue_ticket))
+        .route("/link/devices", get(api::link::handle_list_devices))
+        .route("/link/devices/{id}", delete(api::link::handle_revoke_device))
+        .route("/companion/ping", get(api::link::handle_companion_ping))
+        .route("/companion/context", get(api::link::handle_companion_context))
+        .route("/companion/fs/list", get(api::link::handle_companion_fs_list))
+        .route("/companion/fs/read", get(api::link::handle_companion_fs_read))
+        .route("/companion/fs/write", post(api::link::handle_companion_fs_write))
+        .route("/companion/fs/edit", post(api::link::handle_companion_fs_edit))
+        .route("/companion/exec", post(api::link::handle_companion_exec))
+        .route("/companion/git", post(api::link::handle_companion_git))
+        .route("/phone-link/hello", get(api::link::handle_phone_hello))
+        .route("/phone-link/consent", post(api::link::handle_phone_consent))
+        .route("/phone-link/register", post(api::link::handle_phone_register))
+        .route("/phone-link/poll", get(api::link::handle_phone_poll))
+        .route("/phone-link/result", post(api::link::handle_phone_result))
+        .route("/phone-link/command", post(api::link::handle_phone_command))
         // Health
         .route("/health", get(api::health::handle_health))
         // File preview static serving (media preview in Web mode)

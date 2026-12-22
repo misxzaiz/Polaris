@@ -374,12 +374,25 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
                 return;
             }
             String host = data.getQueryParameter("h");
+            String code = data.getQueryParameter("code");
             String token = data.getQueryParameter("t");
-            if (host == null || host.trim().isEmpty() || token == null || token.trim().isEmpty()) {
+            String hostType = data.getQueryParameter("type");
+            boolean hasHost = host != null && !host.trim().isEmpty();
+            boolean hasCode = code != null && !code.trim().isEmpty();
+            boolean hasToken = token != null && !token.trim().isEmpty();
+            if (!hasHost || (!hasCode && !hasToken)) {
                 toast("配对链接不完整，请在电脑上重新生成");
                 return;
             }
-            events.emit(Events.COMPUTER_PAIR, json("host", host.trim(), "token", token.trim()));
+            if (hasCode) {
+                events.emit(Events.COMPUTER_PAIR, json(
+                        "host", host.trim(),
+                        "code", code.trim(),
+                        "type", hostType != null ? hostType.trim() : ""
+                ));
+            } else {
+                events.emit(Events.COMPUTER_PAIR, json("host", host.trim(), "token", token.trim()));
+            }
         }
     }
 

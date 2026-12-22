@@ -169,9 +169,8 @@ async function loadMobileServerConfig(): Promise<void> {
     const serverUrl = config?.serverUrl || config?.server_url || '';
     if (serverUrl) {
       localStorage.setItem('polaris_server_url', serverUrl);
-      if (config.token) {
-        localStorage.setItem('polaris_web_token_md5', config.token);
-      }
+      // W2-X2：后端 token 被清空时同步清空本地旧 token，防陈旧凭据残留
+      localStorage.setItem('polaris_web_token_md5', config.token ?? '');
       rebuildHttpTransport();
       log.info(`Mobile server config loaded: ${serverUrl}`);
     }

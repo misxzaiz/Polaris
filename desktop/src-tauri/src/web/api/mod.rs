@@ -4,6 +4,7 @@ pub mod files;
 // 见 plans/git-panel-p0-spec.md。
 pub mod health;
 pub mod ipc;
+pub mod link;
 pub mod settings;
 pub mod ws;
 

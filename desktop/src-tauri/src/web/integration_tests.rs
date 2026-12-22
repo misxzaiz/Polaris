@@ -427,6 +427,98 @@ async fn auth_ticket_requires_bearer_and_is_single_use() {
 }
 
 #[tokio::test]
+async fn polaris_link_pair_and_companion_ping_roundtrip() {
+    let state = create_test_state();
+
+    // 1. 管理员生成 6 位配对码
+    let res_code = create_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/link/pair-code")
+                .header(AUTHORIZATION, format!("Bearer {}", sha256_of(TEST_TOKEN)))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_code.status(), StatusCode::OK);
+    let body_code = axum::body::to_bytes(res_code.into_body(), 1024).await.unwrap();
+    let json_code: serde_json::Value = serde_json::from_slice(&body_code).unwrap();
+    let code = json_code["code"].as_str().expect("6-digit pair code");
+    assert_eq!(code.len(), 6);
+
+    // 2. 免鉴权用 6 位码换发 Link Bearer
+    let res_pair = create_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/link/pair")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"code":"{}","deviceName":"UnitPhone","platform":"android"}}"#, code)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_pair.status(), StatusCode::OK);
+    assert_eq!(
+        res_pair.headers().get("x-polaris-companion").and_then(|v| v.to_str().ok()),
+        Some("0.2.0")
+    );
+    let body_pair = axum::body::to_bytes(res_pair.into_body(), 4096).await.unwrap();
+    let json_pair: serde_json::Value = serde_json::from_slice(&body_pair).unwrap();
+    let link_token = json_pair["token"].as_str().expect("link token");
+    let device_id = json_pair["deviceId"].as_str().expect("device id");
+    assert_eq!(link_token.len(), 64);
+
+    // 3. 配对码重放被拒 401
+    let res_replay = create_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/link/pair")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"code":"{}"}}"#, code)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_replay.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. 持 Link Bearer 调用 /api/companion/ping 成功并带 X-Polaris-Companion 头
+    let res_ping = create_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/companion/ping")
+                .header(AUTHORIZATION, format!("Bearer {}", link_token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_ping.status(), StatusCode::OK);
+    assert_eq!(
+        res_ping.headers().get("x-polaris-companion").and_then(|v| v.to_str().ok()),
+        Some("0.2.0")
+    );
+
+    // 5. 吊销测试设备，保持本机数据目录干净
+    let res_del = create_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(format!("/api/link/devices/{}", device_id))
+                .header(AUTHORIZATION, format!("Bearer {}", sha256_of(TEST_TOKEN)))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_del.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn auth_cors_allowed_origins_whitelist_enforced() {
     let app = create_router(create_test_state_with_web(WebConfig {
         enabled: true,

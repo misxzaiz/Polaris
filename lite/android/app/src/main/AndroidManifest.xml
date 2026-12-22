@@ -35,21 +35,7 @@
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
 
-        <!-- 无障碍读屏服务（0.4.4 一期 MVP，2026-12-06）：系统级组件，
-             用户在设置-无障碍里开一次授权后长期有效。只读不点
-             （配置见 res/xml/accessibility_service_config.xml，未声明手势能力）。 -->
-        <service
-            android:name=".PolarisAccessService"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
-        </service>
+        <!-- W2-X2：无障碍自动化能力已统一收敛至独立原生壳 phone/，此处不再注册重复的 PolarisAccessService -->
     </application>
 
     <!-- Permissions -->

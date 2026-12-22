@@ -88,9 +88,31 @@ export interface Provider {
   enabled: boolean;
 }
 
+export type HostKind = 'desktop' | 'lite' | 'companion';
+
+/** 单台已配对主机档案（W2-P1：多主机管理） */
+export interface HostProfile {
+  id: string;
+  name: string;
+  hostType: HostKind;
+  baseUrl: string;
+  token: string;
+  /** Companion 路径前缀：独立 companion.mjs 为 '/api'，Desktop/Lite 适配层为 '/api/companion' */
+  apiBase?: string;
+  askFirst: boolean;
+  workspaces: Record<string, string>;
+  defaultWorkspace: string;
+  /** 是否显式授权该主机上的 AI 反向调用本机手机能力（默认关闭，须用户手动开启） */
+  allowPhoneLink?: boolean;
+}
+
 export interface ComputerConfig {
   baseUrl: string;
   token: string;
+  /** 主机类型（兼容旧单主机配置，缺省按 companion 处理） */
+  hostType?: HostKind;
+  /** Companion API 前缀（'/api' 或 '/api/companion'） */
+  apiBase?: string;
   /** 在电脑上执行命令或写文件之前先询问用户 */
   askFirst: boolean;
   /** 备注名（电脑端上报的名称，连接成功后自动填） */
@@ -99,6 +121,12 @@ export interface ComputerConfig {
   workspaces: Record<string, string>;
   /** 默认工作区别名；computer_exec 不带 cwd 时用它 */
   defaultWorkspace: string;
+  /** W2-P1：多主机列表（可同时保存 Desktop / Lite / Companion 并切换） */
+  hosts?: HostProfile[];
+  /** 当前激活主机 id */
+  activeHostId?: string;
+  /** 当前主机是否允许反向调用手机能力（默认 false） */
+  allowPhoneLink?: boolean;
 }
 
 export type PromptMode = 'full' | 'compact' | 'bare';
@@ -697,7 +725,19 @@ export const DEFAULT_SETTINGS: Settings = {
   contextChars: 80_000,
   requestTimeoutSec: 0,
   caps: {},
-  computer: { baseUrl: '', token: '', askFirst: true, name: '', workspaces: {}, defaultWorkspace: '' },
+  computer: {
+    baseUrl: '',
+    token: '',
+    hostType: 'companion',
+    apiBase: '/api',
+    askFirst: true,
+    name: '',
+    workspaces: {},
+    defaultWorkspace: '',
+    hosts: [],
+    activeHostId: '',
+    allowPhoneLink: false,
+  },
   autonomyMode: 'balanced',
   longRun: false,
   enterToSend: true,
@@ -1419,14 +1459,105 @@ export function normalizeSettings(raw: unknown): Settings {
     contextChars: Math.round(clamp(num(r.contextChars, 80_000), 8_000, 1_000_000)),
     requestTimeoutSec: Math.round(clamp(num(r.requestTimeoutSec, 0), 0, 86_400)),
     caps,
-    computer: {
-      baseUrl: str(c.baseUrl).trim(),
-      token: sstr(c.token).trim(),
-      askFirst: bool(c.askFirst, true),
-      name: str(c.name),
-      workspaces,
-      defaultWorkspace: normalizeDefaultWorkspace(c.defaultWorkspace, workspaces),
-    },
+    computer: (() => {
+      const baseUrl = str(c.baseUrl).trim();
+      const token = sstr(c.token).trim();
+      const askFirst = bool(c.askFirst, true);
+      const name = str(c.name);
+      const defaultWorkspace = normalizeDefaultWorkspace(c.defaultWorkspace, workspaces);
+      const hostTypeRaw = str(c.hostType);
+      const hostType: HostKind = hostTypeRaw === 'desktop' || hostTypeRaw === 'lite' ? hostTypeRaw : 'companion';
+      const apiBase = str(c.apiBase).trim() || (hostType === 'companion' ? '/api' : '/api/companion');
+      const allowPhoneLink = bool(c.allowPhoneLink, false);
+
+      const rawHosts = Array.isArray(c.hosts) ? c.hosts : [];
+      const hosts: HostProfile[] = [];
+      const seenIds = new Set<string>();
+      for (const item of rawHosts) {
+        const h = rec(item);
+        const id = str(h.id).trim();
+        const hUrl = str(h.baseUrl).trim();
+        if (!id || !hUrl || seenIds.has(id)) continue;
+        seenIds.add(id);
+        const hTypeRaw = str(h.hostType);
+        const hType: HostKind = hTypeRaw === 'desktop' || hTypeRaw === 'lite' ? hTypeRaw : 'companion';
+        const hWs: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rec(h.workspaces))) {
+          if (k.trim() && typeof v === 'string' && v.trim()) hWs[k.trim()] = v.trim();
+        }
+        hosts.push({
+          id,
+          name: str(h.name) || hUrl,
+          hostType: hType,
+          baseUrl: hUrl,
+          token: sstr(h.token).trim(),
+          apiBase: str(h.apiBase).trim() || (hType === 'companion' ? '/api' : '/api/companion'),
+          askFirst: bool(h.askFirst, true),
+          workspaces: hWs,
+          defaultWorkspace: normalizeDefaultWorkspace(h.defaultWorkspace, hWs),
+          allowPhoneLink: bool(h.allowPhoneLink, false),
+        });
+      }
+      // 向下兼容旧单主机配置：若尚未迁移到 hosts[] 但已有 baseUrl，自动生成默认主机档案
+      if (hosts.length === 0 && baseUrl) {
+        hosts.push({
+          id: 'host-default',
+          name: name || baseUrl,
+          hostType,
+          baseUrl,
+          token,
+          apiBase,
+          askFirst,
+          workspaces,
+          defaultWorkspace,
+          allowPhoneLink,
+        });
+      }
+      const reqActive = str(c.activeHostId).trim();
+      const activeIdx = hosts.findIndex((h) => h.id === reqActive);
+      const activeHost = activeIdx >= 0 ? hosts[activeIdx] : hosts[0];
+      // 若调用方直接 patch 顶层 computer.{baseUrl,token,askFirst,...}（例如旧设置页/测试），
+      // 以顶层字段为准并同步回写 activeHost，不让旧 hosts[] 条目反过来吞掉本次更新。
+      const effBaseUrl = baseUrl || activeHost?.baseUrl || '';
+      const effToken = typeof c.token === 'string' ? token : (activeHost?.token ?? token);
+      const effAskFirst = typeof c.askFirst === 'boolean' ? askFirst : (activeHost?.askFirst ?? askFirst);
+      const effName = name || activeHost?.name || '';
+      const effWorkspaces = Object.keys(workspaces).length > 0 ? workspaces : (activeHost?.workspaces ?? workspaces);
+      const effDefaultWs = normalizeDefaultWorkspace(c.defaultWorkspace ?? activeHost?.defaultWorkspace, effWorkspaces);
+      const effHostType = hostTypeRaw === 'desktop' || hostTypeRaw === 'lite' || hostTypeRaw === 'companion'
+        ? (hostTypeRaw as HostKind)
+        : (activeHost?.hostType ?? hostType);
+      const effApiBase = str(c.apiBase).trim() || activeHost?.apiBase || (effHostType === 'companion' ? '/api' : '/api/companion');
+      const effAllowPhoneLink = typeof c.allowPhoneLink === 'boolean' ? allowPhoneLink : (activeHost?.allowPhoneLink ?? false);
+      if (activeHost) {
+        const idx = activeIdx >= 0 ? activeIdx : 0;
+        hosts[idx] = {
+          ...activeHost,
+          baseUrl: effBaseUrl,
+          token: effToken,
+          askFirst: effAskFirst,
+          name: effName || effBaseUrl,
+          workspaces: effWorkspaces,
+          defaultWorkspace: effDefaultWs,
+          hostType: effHostType,
+          apiBase: effApiBase,
+          allowPhoneLink: effAllowPhoneLink,
+        };
+      }
+      return {
+        baseUrl: effBaseUrl,
+        token: effToken,
+        hostType: effHostType,
+        apiBase: effApiBase,
+        askFirst: effAskFirst,
+        name: effName,
+        workspaces: effWorkspaces,
+        defaultWorkspace: effDefaultWs,
+        hosts,
+        activeHostId: activeHost?.id ?? '',
+        allowPhoneLink: effAllowPhoneLink,
+      };
+    })(),
     autonomyMode,
     longRun: bool(r.longRun, false),
     enterToSend: bool(r.enterToSend, true),

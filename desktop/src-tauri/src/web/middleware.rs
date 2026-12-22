@@ -61,7 +61,13 @@ fn is_auth_skipped_path(path: &str) -> bool {
     // 它同时支持 Authorization header 与 ?token= query 两种形态。
     // 这里跳过是为了让 <img>/<video> 的 query token 能进入 handler
     //（img/video 无法携带自定义 header）。
-    if path.starts_with("/files/") || path.starts_with("/api/files/") {
+    if path.starts_with("/files/")
+        || path.starts_with("/api/files/")
+        || path.starts_with("/companion/")
+        || path.starts_with("/api/companion/")
+        || path.starts_with("/phone-link/")
+        || path.starts_with("/api/phone-link/")
+    {
         return true;
     }
 
@@ -78,6 +84,8 @@ fn is_auth_skipped_path(path: &str) -> bool {
             | "/ws"
             | "/api/auth/token"
             | "/auth/token"
+            | "/api/link/pair"
+            | "/link/pair"
     )
 }
 

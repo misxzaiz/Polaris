@@ -280,17 +280,71 @@ function parseShotMeta(res: Response): ScreenshotMeta {
   };
 }
 
+export interface PairWithCodeResult {
+  ok: true;
+  token: string;
+  deviceId?: string;
+  hostType: 'desktop' | 'lite' | 'companion';
+  apiBase: string;
+  info?: ComputerInfo;
+}
+
+/**
+ * Polaris Link v1 安全配对：用 6 位一次性配对码换发持久高熵 Bearer（W2-P1）。
+ * 优先请求 `/api/link/pair`（Desktop / Lite），404 时自动回退独立 companion 的 `/api/pair`。
+ */
+export async function pairWithCode(
+  baseUrl: string,
+  code: string,
+  relay: RelayFn,
+  deviceName = 'Polaris Phone',
+): Promise<PairWithCodeResult> {
+  const cleanUrl = baseUrl.trim().replace(/\/+$/, '');
+  const cleanCode = code.trim();
+  if (!cleanUrl || !cleanCode) {
+    throw new ComputerError('bad-request', '请填写主机地址与 6 位配对码');
+  }
+  const tryEndpoint = async (endpoint: string) =>
+    relay({
+      url: `${cleanUrl}${endpoint}`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: cleanCode, deviceName, platform: 'android' }),
+      timeoutMs: 10_000,
+    });
+
+  let res = await tryEndpoint('/api/link/pair');
+  if (res.status === 404) {
+    res = await tryEndpoint('/api/pair');
+  }
+  const j = (await res.json().catch(() => null)) as
+    | { ok?: boolean; token?: string; deviceId?: string; hostType?: string; apiBase?: string; info?: ComputerInfo; error?: string }
+    | null;
+  if (!res.ok || !j?.ok || !j.token) {
+    if (res.status === 401) throw new ComputerError('auth', j?.error || '配对码无效或已过期');
+    if (res.status === 429) throw new ComputerError('forbidden', j?.error || '尝试过于频繁，请稍后重试');
+    throw new ComputerError('http', j?.error || `配对失败（HTTP ${res.status}）`);
+  }
+  const hostType = j.hostType === 'desktop' || j.hostType === 'lite' ? j.hostType : 'companion';
+  const apiBase = j.apiBase || (hostType === 'companion' ? '/api' : '/api/companion');
+  return { ok: true, token: j.token, deviceId: j.deviceId, hostType, apiBase, info: j.info };
+}
+
 export function createComputerClient(getConfig: ComputerConfigGetter, relay: RelayFn): ComputerClient {
   async function request(
     path: string,
     init: { method?: string; body?: unknown; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<Response> {
-    const cfg = getConfig();
+    const cfg = getConfig() as { baseUrl?: string; token?: string; apiBase?: string; hostType?: string } | null;
     if (!cfg?.baseUrl) throw new ComputerError('no-config', `还没有连接电脑。${USER_ERROR_HINT}`);
+    const apiBase = (cfg.apiBase || (cfg.hostType === 'desktop' || cfg.hostType === 'lite' ? '/api/companion' : '/api')).replace(/\/+$/, '');
+    const routedPath = path.startsWith('/api/') && apiBase !== '/api'
+      ? `${apiBase}${path.slice(4)}`
+      : path;
     let res: Response;
     try {
       res = await relay({
-        url: joinUrl(cfg.baseUrl, path),
+        url: joinUrl(cfg.baseUrl, routedPath),
         method: init.method ?? 'GET',
         headers: {
           Authorization: `Bearer ${cfg.token}`,

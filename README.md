@@ -14,6 +14,8 @@ Polaris 针对不同使用场景提供三种独立构建、各自自治的形态
 | **Polaris Lite** | [`lite/`](lite/) | `v0.4.8` | **零业务微核轻量 Web 工作台**：核心零业务、一切皆插件（UI + Server 双入口），无需 Rust/桌面壳，浏览器即开即用，手机与电脑端均友好，适合轻量化自托管与快速扩展 | Node.js 22+ + React 18 + Vite + SQLite | [Lite 文档](lite/README.md) |
 | **Polaris Phone** | [`phone/`](phone/) | `v11.6.0` | **本地优先独立 Android AI 助手**：约 1 MB 纯 Java 原生壳，无需电脑与自建后端，直连 OpenAI / Anthropic 协议，内置 13 个离线工作台面板与 Phone Use 手机自动化，支持可选配对电脑伴生服务 | Pure Java Android + React 18 + Vite 5 + Node Companion | [Phone 文档](phone/README.md) |
 
+> **移动端与三端联动策略**：**Polaris Phone (`phone/`)** 是唯一主力原生 Android 客户端（`lite/` 保留 PWA 给 iOS/临时浏览器，`desktop/polaris-mobile` 已归档仅作兼容保留）；三端通过 [**Polaris Link v1**](docs/polaris-link-v1.md)（6 位一次性配对码 + Companion v0.2 兼容层 + 反向手机信令）双向互通。
+
 ---
 
 ## 仓库目录结构

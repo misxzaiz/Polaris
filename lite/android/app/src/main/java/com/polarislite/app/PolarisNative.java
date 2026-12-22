@@ -389,15 +389,8 @@ public class PolarisNative {
         // ---- 原生定位（0.4.3）：不依赖 WebView 授权链，详见 getLocationNative ----
         handlers.put("location", args -> getLocationNative());
 
-        // ---- 无障碍读屏（0.4.4 一期）：读任意应用界面元素树，首验=时钟闹钟列表 ----
-        handlers.put("screen.read", args -> {
-            PolarisAccessService svc = PolarisAccessService.getInstance();
-            if (svc == null) {
-                return err("no-service", "无障碍读屏服务未开启（请到系统设置-无障碍打开 Polaris Lite 的服务）");
-            }
-            int maxNodes = args.optInt("maxNodes", 1200);
-            return svc.dumpScreen(maxNodes);
-        });
+        // ---- W2-X2：无障碍能力统一收敛至独立原生壳 Polaris Phone，避免 lite/android 重复维护与节点泄漏 ----
+        handlers.put("screen.read", args -> err("moved-to-phone", "无障碍能力已统一收敛至 Polaris Phone 原生客户端，请通过 Polaris Link 配对使用"));
 
         // ---- app-doctor 二期（2026-12-07）：原生日志推送到网页排障管道 ----
         // JS 层经 dispatch('log.push', {kind, level, msg, data}) 把原生侧事件
