@@ -199,25 +199,32 @@ impl PluginService {
 
     /// 列出插件
     ///
-    /// 调用 `claude plugin list --json [--available]`
+    /// 优先调用 `claude plugin list --json [--available]`；
+    /// W4-DP5：当本机未安装 `claude` CLI 或执行失败时，降级为原生文件系统扫描
+    /// （对齐 Lite `zcode-compat`，直接扫描 `~/.claude/plugins` 与 `~/.zcode/plugins`），不再强依赖 CLI。
     pub fn list_plugins(&self, available: bool) -> Result<PluginListResult> {
         let mut args = vec!["plugin", "list", "--json"];
         if available {
             args.push("--available");
         }
 
-        let output = self.execute_claude(&args)?;
+        let output = match self.execute_claude(&args) {
+            Ok(out) => out,
+            Err(err) => {
+                tracing::info!(
+                    "[PluginService] Claude CLI 不可用，降级为原生文件系统扩展发现: {}",
+                    err
+                );
+                return Ok(Self::discover_native_compat_plugins(available));
+            }
+        };
 
         // 解析 JSON 输出
-        // CLI 返回格式：
-        // - 不带 --available: 直接返回已安装插件数组
-        // - 带 --available: 返回 { installed: [...], available: [...] }
         if available {
             let result: PluginListResult = serde_json::from_str(&output)
                 .map_err(|e| AppError::ProcessError(format!("解析插件列表失败: {}", e)))?;
             Ok(result)
         } else {
-            // 直接是已安装插件数组
             let installed: Vec<crate::models::plugin::InstalledPlugin> =
                 serde_json::from_str(&output).map_err(|e| {
                     AppError::ProcessError(format!("解析已安装插件列表失败: {}", e))
@@ -226,6 +233,69 @@ impl PluginService {
                 installed,
                 available: None,
             })
+        }
+    }
+
+    /// 原生文件系统扫描兼容扩展目录（W4-DP5：无需 `claude` CLI 在 PATH 中即可发现插件）
+    fn discover_native_compat_plugins(include_available: bool) -> PluginListResult {
+        let mut installed = Vec::new();
+        let mut roots = Vec::new();
+        if let Some(home) = dirs::home_dir() {
+            roots.push(("user", home.join(".claude").join("plugins")));
+            roots.push(("user", home.join(".zcode").join("plugins")));
+            roots.push(("user", home.join(".agents").join("plugins")));
+        }
+        for (scope, root) in roots {
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            for ent in entries.flatten() {
+                let dir = ent.path();
+                if !dir.is_dir() {
+                    continue;
+                }
+                let manifest_path = [
+                    dir.join(".claude-plugin").join("plugin.json"),
+                    dir.join(".zcode-plugin").join("plugin.json"),
+                    dir.join("plugin.json"),
+                ]
+                .into_iter()
+                .find(|p| p.is_file());
+                let Some(mp) = manifest_path else {
+                    continue;
+                };
+                let Ok(raw) = std::fs::read_to_string(&mp) else {
+                    continue;
+                };
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                    continue;
+                };
+                let id = val
+                    .get("id")
+                    .or_else(|| val.get("name"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| ent.file_name().to_string_lossy().to_string());
+                let version = val
+                    .get("version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("0.0.0")
+                    .to_string();
+                installed.push(crate::models::plugin::InstalledPlugin {
+                    id,
+                    version,
+                    scope: scope.to_string(),
+                    enabled: true,
+                    install_path: dir.to_string_lossy().to_string(),
+                    installed_at: None,
+                    last_updated: None,
+                    mcp_servers: None,
+                });
+            }
+        }
+        PluginListResult {
+            installed,
+            available: if include_available { Some(Vec::new()) } else { None },
         }
     }
 

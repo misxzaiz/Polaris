@@ -10,23 +10,42 @@ import { readFileBinaryText } from '@/services/tauri/fileService'
 import { rewriteReactImports } from './reactImportRewrite'
 
 let shimUrl: string | null = null
+let reactDomShimUrl: string | null = null
 
 async function ensureReactShim(): Promise<string> {
   if (shimUrl) return shimUrl
 
+  // W4-DP1：补齐 useReducer / useContext / createContext / useLayoutEffect / useId /
+  // useSyncExternalStore / useTransition / useDeferredValue / useImperativeHandle / Suspense 等全量常用 API，
+  // 根治外部插件使用 useReducer / createContext 时因 shim 缺导出而崩溃的痛点。
   const shimCode = `
     const R = window.__POLARIS_HOST_REACT__;
     const J = window.__POLARIS_HOST_REACT_JSX__;
     if (!R) throw new Error('Host React not found on window.__POLARIS_HOST_REACT__');
     export const useState = R.useState;
     export const useEffect = R.useEffect;
+    export const useLayoutEffect = R.useLayoutEffect;
     export const useCallback = R.useCallback;
     export const useMemo = R.useMemo;
     export const useRef = R.useRef;
+    export const useReducer = R.useReducer;
+    export const useContext = R.useContext;
+    export const createContext = R.createContext;
+    export const useId = R.useId;
+    export const useSyncExternalStore = R.useSyncExternalStore;
+    export const useTransition = R.useTransition;
+    export const useDeferredValue = R.useDeferredValue;
+    export const useImperativeHandle = R.useImperativeHandle;
     export const memo = R.memo;
+    export const lazy = R.lazy;
+    export const Suspense = R.Suspense;
     export const createElement = R.createElement;
+    export const cloneElement = R.cloneElement;
+    export const isValidElement = R.isValidElement;
+    export const Children = R.Children;
     export const Fragment = R.Fragment;
     export const Component = R.Component;
+    export const PureComponent = R.PureComponent;
     export const forwardRef = R.forwardRef;
     export default R;
     export const jsx = J.jsx;
@@ -38,19 +57,32 @@ async function ensureReactShim(): Promise<string> {
   return shimUrl
 }
 
+async function ensureReactDomShim(): Promise<string> {
+  if (reactDomShimUrl) return reactDomShimUrl
+
+  const domShimCode = `
+    const D = window.__POLARIS_HOST_REACT_DOM__ || {};
+    const C = window.__POLARIS_HOST_REACT_DOM_CLIENT__ || {};
+    export const createPortal = D.createPortal;
+    export const flushSync = D.flushSync;
+    export const createRoot = C.createRoot;
+    export const hydrateRoot = C.hydrateRoot;
+    export default Object.assign({}, D, C);
+  `
+  const blob = new Blob([domShimCode], { type: 'application/javascript' })
+  reactDomShimUrl = URL.createObjectURL(blob)
+  return reactDomShimUrl
+}
+
 /**
- * 从磁盘文件加载一个 ES module。宿主 React import 会被重写为 shim。
+ * 从磁盘文件加载一个 ES module。宿主 React / ReactDOM import 会被重写为 shim。
  */
 export async function loadModuleFromFile(filePath: string): Promise<Record<string, unknown>> {
-  // 面板/卡片 bundle 常含大 vendor（如 exceljs ~950KB），get_file_content 的
-  // 1MB 文本限制会误杀合法 bundle（gezhi panel.js 1.45MB 即中招）。改用二进制
-  // 接口（download_file_binary，50MB 上限）读取，绕过文本限制。
   const code = await readFileBinaryText(filePath)
-  const reactShimUrl = await ensureReactShim()
+  const [reactShim, domShim] = await Promise.all([ensureReactShim(), ensureReactDomShim()])
 
-  // 上下文感知重写：字符串/模板字面量里的代码模板（如 plugin-forge 脚手架）
-  // 不能被改写——裸正则会把模板文本也改掉，注入的 blob URL 破坏 bundle 语法
-  const patchedCode = rewriteReactImports(code, reactShimUrl)
+  // 上下文感知重写：字符串/模板字面量里的代码模板不能被改写
+  const patchedCode = rewriteReactImports(code, reactShim, domShim)
 
   const blob = new Blob([patchedCode], { type: 'application/javascript' })
   const blobUrl = URL.createObjectURL(blob)

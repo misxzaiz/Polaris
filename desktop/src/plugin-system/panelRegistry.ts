@@ -1,42 +1,31 @@
 import type { PluginPanelComponent, PluginPanelLoader } from './types'
+import { PluginContributionMap } from './contributionRegistry'
 import { createLogger } from '@/utils/logger'
 
 const log = createLogger('PluginPanelRegistry')
 
-interface PanelEntry {
-  pluginId: string
-  loader: PluginPanelLoader
-}
-
 class PluginPanelRegistry {
-  private panels = new Map<string, PanelEntry>()
+  private panels = new PluginContributionMap<PluginPanelLoader>()
   private cache = new Map<string, PluginPanelComponent>()
 
   register(panelType: string, pluginId: string, loader: PluginPanelLoader): void {
-    if (this.panels.has(panelType)) {
-      log.warn(`Panel type "${panelType}" already registered by ${this.panels.get(panelType)?.pluginId}, overriding with ${pluginId}`)
+    const prev = this.panels.get(panelType)
+    if (prev && prev.pluginId !== pluginId) {
+      log.warn(`Panel type "${panelType}" already registered by ${prev.pluginId}, overriding with ${pluginId}`)
     }
-    this.panels.set(panelType, { pluginId, loader })
+    this.panels.register(panelType, pluginId, loader)
     this.cache.delete(panelType)
     log.debug(`Registered panel: ${panelType} (plugin: ${pluginId})`)
   }
 
   unregister(panelType: string): void {
-    this.panels.delete(panelType)
+    this.panels.unregister(panelType)
     this.cache.delete(panelType)
   }
 
   unregisterAll(pluginId: string): void {
-    for (const [panelType, entry] of this.panels) {
-      if (entry.pluginId === pluginId) {
-        this.panels.delete(panelType)
-        this.cache.delete(panelType)
-        // [诊断] 临时：追踪面板注册被清除（切回应用时若触发 replaceInstalled 会先清空）
-        try {
-           
-          console.warn(`[PanelTrace] pluginPanelRegistry.unregisterAll: ${pluginId} cleared panel "${panelType}" @`, new Error().stack?.split('\n').slice(2, 6).join(' | '))
-        } catch { /* ignore */ }
-      }
+    for (const panelType of this.panels.unregisterByPlugin(pluginId)) {
+      this.cache.delete(panelType)
     }
   }
 
@@ -49,7 +38,7 @@ class PluginPanelRegistry {
   }
 
   listPanelTypes(): string[] {
-    return Array.from(this.panels.keys())
+    return this.panels.keys()
   }
 
   async load(panelType: string): Promise<PluginPanelComponent> {
@@ -61,7 +50,7 @@ class PluginPanelRegistry {
       throw new Error(`No panel registered for type: ${panelType}`)
     }
 
-    const mod = await entry.loader()
+    const mod = await entry.value()
     const component = mod.default
     if (!component) {
       throw new Error(`Panel module for "${panelType}" does not export a default component`)
@@ -73,7 +62,7 @@ class PluginPanelRegistry {
 
   resolveEntryPath(panelType: string): string | null {
     const entry = this.panels.get(panelType)
-    return entry?.loader ? panelType : null
+    return entry?.value ? panelType : null
   }
 }
 

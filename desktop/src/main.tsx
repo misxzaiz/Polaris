@@ -1,5 +1,6 @@
 import React from "react";
 import { useEffect } from 'react';
+import * as ReactDOMCompat from "react-dom";
 import ReactDOM from "react-dom/client";
 import * as ReactJSXRuntime from "react/jsx-runtime";
 import App from "./App";
@@ -15,8 +16,10 @@ import { createHostThemeApi } from '@/plugin-system/themeHostApi';
 import { eventBus } from '@/services/eventBus';
 import { initPluginToolUsageObserver } from '@/services/pluginToolUsageObserver';
 
-// 暴露宿主 React 给外部插件面板使用
+// 暴露宿主 React / ReactDOM 给外部插件面板使用（W4-DP1：补齐 react-dom + 统一门面 __POLARIS_HOST__）
 ;(window as any).__POLARIS_HOST_REACT__ = React;
+;(window as any).__POLARIS_HOST_REACT_DOM__ = ReactDOMCompat;
+;(window as any).__POLARIS_HOST_REACT_DOM_CLIENT__ = ReactDOM;
 ;(window as any).__POLARIS_HOST_REACT_JSX__ = ReactJSXRuntime;
 
 // ============================================================================
@@ -137,6 +140,25 @@ if ('__TAURI_INTERNALS__' in globalThis) {
 // 不旁路 localStorage / 直写 CSS 变量（结构化数据回传由本 API 承担，弥补
 // cap.ui.theme forward-only 无数据返回的缺口）。
 ;(window as any).__POLARIS_THEME_API__ = createHostThemeApi();
+
+// W4-DP1：强类型统一宿主门面（收口全部 9 个历史全局，同时保留旧全局别名 100% 向后兼容）
+;(window as any).__POLARIS_HOST__ = {
+  version: '2.0',
+  react: React,
+  reactDom: ReactDOMCompat,
+  reactDomClient: ReactDOM,
+  reactJsx: ReactJSXRuntime,
+  invoke: (window as any).__POLARIS_HOST_INVOKE__,
+  listen: (window as any).__POLARIS_HOST_LISTEN__,
+  workspace: (window as any).__POLARIS_WORKSPACE_API__,
+  theme: (window as any).__POLARIS_THEME_API__,
+  get sendToChat() {
+    return (window as any).__POLARIS_SEND_TO_CHAT__;
+  },
+  get petOverlay() {
+    return (window as any).__POLARIS_PET_OVERLAY__;
+  },
+};
 
 // 暴露当前工作区路径给外部插件面板（wheel：监听 workspace-changed 事件，
 // 初始取 localStorage 兜底。外部插件如 polaris-git 可据此自动初始化。）

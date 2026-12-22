@@ -10,6 +10,7 @@
 
 import type { ComponentType } from 'react'
 import type { Tab } from '@/stores/tabStore'
+import { PluginContributionMap } from './contributionRegistry'
 import { createLogger } from '@/utils/logger'
 
 const log = createLogger('PluginTabRendererRegistry')
@@ -25,29 +26,20 @@ export interface PluginTabRendererProps {
 
 export type PluginTabRenderer = ComponentType<PluginTabRendererProps>
 
-interface TabRendererEntry {
-  pluginId: string
-  renderer: PluginTabRenderer
-}
-
 class PluginTabRendererRegistry {
-  private renderers = new Map<string, TabRendererEntry>()
+  private renderers = new PluginContributionMap<PluginTabRenderer>()
 
   register(tabType: string, pluginId: string, renderer: PluginTabRenderer): void {
-    this.renderers.set(tabType, { pluginId, renderer })
+    this.renderers.register(tabType, pluginId, renderer)
     log.debug(`Registered tab renderer: ${tabType} (plugin: ${pluginId})`)
   }
 
   unregister(tabType: string): void {
-    this.renderers.delete(tabType)
+    this.renderers.unregister(tabType)
   }
 
   unregisterAll(pluginId: string): void {
-    for (const [tabType, entry] of this.renderers) {
-      if (entry.pluginId === pluginId) {
-        this.renderers.delete(tabType)
-      }
-    }
+    this.renderers.unregisterByPlugin(pluginId)
   }
 
   has(tabType: string): boolean {
@@ -55,11 +47,11 @@ class PluginTabRendererRegistry {
   }
 
   get(tabType: string): PluginTabRenderer | undefined {
-    return this.renderers.get(tabType)?.renderer
+    return this.renderers.get(tabType)?.value
   }
 
   listTabTypes(): string[] {
-    return Array.from(this.renderers.keys())
+    return this.renderers.keys()
   }
 }
 

@@ -7,6 +7,7 @@
  */
 
 import type { ComponentType } from 'react'
+import { PluginContributionMap } from './contributionRegistry'
 import { createLogger } from '@/utils/logger'
 
 const log = createLogger('FileExplorerToolbarSlot')
@@ -18,43 +19,32 @@ export interface FileExplorerToolbarItemProps {
 
 export type FileExplorerToolbarItemComponent = ComponentType<FileExplorerToolbarItemProps>
 
-interface ToolbarItemEntry {
-  pluginId: string
-  component: FileExplorerToolbarItemComponent
-  order: number
-}
-
 class FileExplorerToolbarSlot {
-  private items = new Map<string, ToolbarItemEntry>()
+  private items = new PluginContributionMap<FileExplorerToolbarItemComponent>()
 
-  /**
-   * 注册工具栏注入项。同一 itemId 重复注册覆盖旧值。
-   */
   register(itemId: string, pluginId: string, component: FileExplorerToolbarItemComponent, order = 100): void {
-    this.items.set(itemId, { pluginId, component, order })
+    this.items.register(itemId, pluginId, component, { order })
     log.debug(`Registered file explorer toolbar item: ${itemId} (plugin: ${pluginId})`)
   }
 
   unregister(itemId: string): void {
-    this.items.delete(itemId)
+    this.items.unregister(itemId)
   }
 
   unregisterAll(pluginId: string): void {
-    for (const [itemId, entry] of this.items) {
-      if (entry.pluginId === pluginId) {
-        this.items.delete(itemId)
-      }
-    }
+    this.items.unregisterByPlugin(pluginId)
   }
 
   listItems(): { itemId: string; component: FileExplorerToolbarItemComponent; order: number }[] {
-    return Array.from(this.items.entries())
-      .map(([itemId, entry]) => ({ itemId, ...entry }))
-      .sort((a, b) => a.order - b.order)
+    return this.items.listOrdered().map((e) => ({
+      itemId: e.id,
+      component: e.value,
+      order: e.order,
+    }))
   }
 
   hasItems(): boolean {
-    return this.items.size > 0
+    return this.items.size() > 0
   }
 }
 

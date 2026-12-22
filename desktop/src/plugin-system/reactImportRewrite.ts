@@ -83,14 +83,18 @@ function skipRegexLiteral(code: string, start: number): number {
   return start + 1
 }
 
-const FROM_RE = /^from\s*(['"])react(\/jsx-runtime)?\1/
-const REQUIRE_RE = /^require\(\s*(['"])react(\/jsx-runtime)?\1\s*\)/
+const FROM_RE = /^from\s*(['"])react(\/jsx-runtime|-dom(?:\/client)?)?\1/
+const REQUIRE_RE = /^require\(\s*(['"])react(\/jsx-runtime|-dom(?:\/client)?)?\1\s*\)/
 
 /**
- * 重写代码上下文中的 react / react/jsx-runtime 引用为 shimUrl。
+ * 重写代码上下文中的 react / react/jsx-runtime / react-dom / react-dom/client 引用为 shimUrl（W4-DP1）。
  * 字符串、模板字面量、注释、正则字面量内的同名文本原样保留。
  */
-export function rewriteReactImports(code: string, shimUrl: string): string {
+export function rewriteReactImports(
+  code: string,
+  shimUrl: string,
+  reactDomShimUrl?: string,
+): string {
   let out = ''
   let i = 0
   const n = code.length
@@ -122,16 +126,20 @@ export function rewriteReactImports(code: string, shimUrl: string): string {
       i = end
       continue
     }
-    const rest = code.slice(i, i + 80)
+    const rest = code.slice(i, i + 96)
     const fm = FROM_RE.exec(rest)
     if (fm) {
-      out += `from ${fm[1]}${shimUrl}${fm[1]}`
+      const isDom = typeof fm[2] === 'string' && fm[2].startsWith('-dom')
+      const target = isDom && reactDomShimUrl ? reactDomShimUrl : shimUrl
+      out += `from ${fm[1]}${target}${fm[1]}`
       i += fm[0].length
       continue
     }
     const rm = REQUIRE_RE.exec(rest)
     if (rm) {
-      out += `require(${rm[1]}${shimUrl}${rm[1]})`
+      const isDom = typeof rm[2] === 'string' && rm[2].startsWith('-dom')
+      const target = isDom && reactDomShimUrl ? reactDomShimUrl : shimUrl
+      out += `require(${rm[1]}${target}${rm[1]})`
       i += rm[0].length
       continue
     }
