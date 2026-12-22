@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Polaris Lite</title>
+  <style>
+    body { margin: 0; height: 100vh; display: grid; place-items: center; font-family: system-ui, sans-serif; background: #101418; color: #d5dbe3; }
+    .box { text-align: center; max-width: 480px; padding: 24px; }
+    h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; }
+    p.sub { color: #8a94a3; font-size: 13px; margin: 0 0 28px; }
+    .cards { display: grid; gap: 12px; }
+    .card { display: block; text-align: left; padding: 16px 18px; border: 1px solid #2a3340; border-radius: 10px; background: #171d24; cursor: pointer; transition: border-color .15s; }
+    .card:hover { border-color: #4f8cff; }
+    .card .t { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+    .card .d { font-size: 12.5px; color: #8a94a3; line-height: 1.5; }
+    .remote-row { display: none; gap: 8px; margin-top: 16px; }
+    .remote-row input { flex: 1; padding: 10px 12px; border: 1px solid #2a3340; border-radius: 8px; background: #10161c; color: #d5dbe3; font-size: 14px; outline: none; }
+    .remote-row input:focus { border-color: #4f8cff; }
+    .remote-row button { padding: 10px 18px; border: none; border-radius: 8px; background: #4f8cff; color: #fff; font-size: 14px; cursor: pointer; }
+    .status { margin-top: 24px; font-size: 13px; color: #8a94a3; display: none; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #4f8cff; animation: pulse 1.2s ease-in-out infinite; margin-right: 6px; vertical-align: 1px; }
+    @keyframes pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
+    .error { color: #e5735f; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Polaris Lite</h1>
+    <p class="sub">选择启动方式</p>
+    <div class="cards" id="cards">
+      <a class="card" id="btn-local" href="#">
+        <div class="t">本机启动</div>
+        <div class="d">在这台电脑上运行完整宿主（会话与数据保存在本机）</div>
+      </a>
+      <a class="card" id="btn-remote" href="#">
+        <div class="t">连接远程主机</div>
+        <div class="d">连接另一台电脑上已运行的 Polaris Lite / Hub</div>
+      </a>
+    </div>
+    <div class="remote-row" id="preset-row">
+      <select id="preset" title="插件预设">
+        <option value="full">全量插件</option>
+        <option value="standard" selected>标准插件</option>
+        <option value="minimal">最小（仅对话）</option>
+      </select>
+      <button id="btn-start">启动</button>
+    </div>
+    <div class="remote-row" id="remote-row">
+      <input id="remote-url" type="text" placeholder="http://192.168.1.100:9826" spellcheck="false">
+      <button id="btn-connect">连接</button>
+    </div>
+    <div class="status" id="status"><span class="dot"></span><span id="status-text">正在启动本机宿主…</span></div>
+  </div>
+  <script>
+    // 与壳的交互协议：withGlobalTauri 注入的 __TAURI_INTERNALS__.invoke('shell_choose')。
+    // 本页也独立可用（浏览器直开时仅 UI 展示，choose 返回壳不可用提示）。
+    const shell = {
+      async choose(mode, remoteUrl, preset) {
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (!invoke) return { error: '壳桥不可用（非 Tauri 环境）' };
+        try { return await invoke('shell_choose', { mode, url: remoteUrl ?? null, preset: preset ?? null }); }
+        catch (e) { return { error: String(e) }; }
+      },
+    };
+
+    document.getElementById('btn-local').addEventListener('click', async (e) => {
+      e.preventDefault();
+      document.getElementById('preset-row').style.display = 'flex';
+    });
+    document.getElementById('btn-start').addEventListener('click', () => {
+      const preset = document.getElementById('preset').value;
+      choose('local', null, preset);
+    });
+    document.getElementById('btn-remote').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.getElementById('remote-row').style.display = 'flex';
+      document.getElementById('remote-url').focus();
+    });
+    document.getElementById('btn-connect').addEventListener('click', () => {
+      const url = document.getElementById('remote-url').value.trim();
+      if (!/^https?:\/\/.+/.test(url)) { alert('请输入 http(s):// 开头的完整地址'); return; }
+      choose('remote', url);
+    });
+
+    async function choose(mode, remoteUrl, preset) {
+      const result = await shell.choose(mode, remoteUrl, preset);
+      if (result?.error) {
+        showStatus(result.error, true);
+        return;
+      }
+      showStatus(mode === 'local' ? '正在启动本机宿主…' : '正在连接…');
+      document.getElementById('cards').style.display = 'none';
+      document.getElementById('preset-row').style.display = 'none';
+      document.getElementById('remote-row').style.display = 'none';
+    }
+
+    function showStatus(text, isError) {
+      const el = document.getElementById('status');
+      el.style.display = 'block';
+      document.getElementById('status-text').textContent = text;
+      el.classList.toggle('error', !!isError);
+      if (!isError) el.querySelector('.dot')?.style.setProperty('display', '');
+    }
+  </script>
+</body>
+</html>

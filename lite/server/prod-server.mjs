@@ -155,6 +155,9 @@ const isMain = !inTest && ((process.argv[1] && resolve(process.argv[1]) === reso
   || !!process.env.PM2_HOME);
 if (isMain) {
   const port = Number(process.env.PORT ?? 9825);
+  // 桌面侧车档（lite/desktop 壳拉起）经 HOST 显式钉回环；缺省不传 host 保持
+  // 旧行为（绑所有网卡）——9826 生产实例与 PM2 部署零影响。
+  const host = process.env.HOST || undefined;
   // 进程级异常留痕（默认行为也是崩，这里只是把死因写进 stdout 日志便于排查——
   // 万次压测中出现过无日志蒸发，Windows 下只能靠事件日志追）。
   process.on('uncaughtException', (err) => {
@@ -168,5 +171,5 @@ if (isMain) {
     // 上游策略默认不限制（http/私网均可）；PLITE_UPSTREAM_STRICT=1 恢复旧白名单模式。
     policyOptions: { strict: process.env.PLITE_UPSTREAM_STRICT === '1' },
   });
-  _srv.listen(port, () => console.log(`[polaris-lite] prod server on http://127.0.0.1:${port}`));
+  _srv.listen(port, host, () => console.log(`[polaris-lite] prod server on http://${host ?? '0.0.0.0'}:${port}`));
 }

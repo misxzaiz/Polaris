@@ -1,0 +1,34 @@
+[package]
+name = "polaris-lite-desktop"
+version = "0.5.0"
+description = "Polaris Lite 桌面壳 — Tauri 薄壳拉起本机 Lite 宿主"
+authors = ["Polaris"]
+edition = "2021"
+rust-version = "1.75"
+license = "MIT"
+
+[dependencies]
+tauri = { version = "2.0", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 回环健康检查（reqwest 同 desktop 依赖选型：rustls 纯 Rust TLS，无系统 OpenSSL）
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time"] }
+
+# Job Object（KILL_ON_JOB_CLOSE）：壳被强杀时内核连带杀光 node 进程树（Windows-only 保底）
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

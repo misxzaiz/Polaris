@@ -25,7 +25,13 @@ export function createServerPart(options = {}) {
   // 以本文件位置定位仓库根（plugins/plugin-manager/server.mjs → 仓库根在两级之上）。
   // dataDir 指向 .polaris-lite[-dev]（仓库子目录），从它向上推会算错层级，不可用。
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-  // registry.json 有两份：
+  // dataDir 权威副本（桌面侧车档用）：安装目录（便携包所在处）可能只读，且是应用
+  // 资源而非用户数据——启停状态属用户数据，权威落 dataDir，repo 双份退化为兼容镜像。
+  const dataDirRegistry = options.dataDir
+    ? resolve(options.dataDir, 'plugins', 'registry.json')
+    : null;
+  // registry.json 有三份（桌面档）：
+  // - <dataDir>/plugins/registry.json：**权威**（用户数据目录，永远可写）；
   // - public/plugins/registry.json：build-plugins.mjs 的产物源（gitignore）；
   // - dist/plugins/registry.json：vite build 从 public/ 拷贝的静态服务副本。
   // dev（vite middleware）与 prod（node server）都从 dist/ 提供静态文件——
@@ -36,28 +42,42 @@ export function createServerPart(options = {}) {
   const hardOff = process.env.PLITE_PLUGIN_ADMIN === '0';
 
   function readRegistry() {
-    for (const f of [registryFile, registrySrcFile]) {
-      if (!existsSync(f)) continue;
-      try {
-        const parsed = JSON.parse(readFileSync(f, 'utf8'));
-        if (parsed && Array.isArray(parsed.plugins)) return { file: f, data: parsed };
-      } catch { /* 下一份 */ }
+    // 读取顺序：dataDir 权威 → dist（服务实况）→ public（产物源）。
+    for (const f of [dataDirRegistry, registryFile, registrySrcFile]) {
+      if (f && existsSync(f)) {
+        try {
+          const parsed = JSON.parse(readFileSync(f, 'utf8'));
+          if (parsed && Array.isArray(parsed.plugins)) return { file: f, data: parsed };
+        } catch { /* 下一份 */ }
+      }
     }
     return null;
   }
 
   function writeRegistry(next) {
-    for (const f of [registryFile, registrySrcFile]) {
-      mkdirSync(dirname(f), { recursive: true });
-      const tmp = `${f}.tmp`;
-      writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-      renameSync(tmp, f);
+    // dataDir 权威 + repo 双份兼容镜像（dev/浏览器直连形态仍读 repo 双份）。
+    // dataDir 写失败（只读 fs 等）不阻断 repo 双写——桌面档才依赖 dataDir 语义。
+    const targets = [registryFile, registrySrcFile];
+    if (dataDirRegistry) targets.unshift(dataDirRegistry);
+    for (const f of targets) {
+      try {
+        mkdirSync(dirname(f), { recursive: true });
+        const tmp = `${f}.tmp`;
+        writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+        renameSync(tmp, f);
+      } catch (e) {
+        if (f === dataDirRegistry) continue; // 权威份失败继续写镜像；镜像失败才抛（既有契约）
+        throw e;
+      }
     }
   }
 
   /** 产物内容 hash（与 build-plugins.mjs 的版本号算法一致）：bundle 变了 URL 才变 */
   function currentVersion(pluginId) {
-    for (const base of [dirname(registryFile), dirname(registrySrcFile)]) {
+    const bases = [dataDirRegistry, registryFile, registrySrcFile]
+      .filter(Boolean)
+      .map((f) => dirname(f));
+    for (const base of bases) {
       try {
         const bundle = resolve(base, pluginId, 'plugin.js');
         if (existsSync(bundle)) return createHash('sha256').update(readFileSync(bundle)).digest('hex').slice(0, 8);

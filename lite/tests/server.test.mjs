@@ -7,10 +7,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { createServer, request } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { tmpdir, networkInterfaces } from 'node:os';
+import { join, resolve } from 'node:path';
 import { createProdServer } from '../server/prod-server.mjs';
 
 function tempRoot() {
@@ -572,4 +573,64 @@ test('临时凭证：吊销后立即失效，list 只返回在效摘要', async 
   const anon = client();
   const denied = await anon.send('/api/auth/temp-credential/list');
   assert.equal(denied.status, 401);
+});
+
+// ── 桌面侧车档：HOST env 绑定（lite/desktop 壳拉起时钉回环）─────────────
+// 直接跑 prod-server.mjs 的 isMain 分支测不到（测试进程带 NODE_TEST_CONTEXT），
+// 这里用子进程实测：HOST=127.0.0.1 时 listen 只绑回环、外部地址连不上。
+test('桌面侧车档：HOST=127.0.0.1 时仅绑回环地址', async (t) => {
+  const { root, dataDir } = tempRoot();
+  // prod-server.mjs 的 dist = resolve(process.cwd(), 'dist')，cwd 必须是仓库根才能
+  // 解析到真实 dist（与桌面壳 D2 定案一致：cwd 敏感，显式设为包根）。
+  const liteRoot = resolve(import.meta.dirname, '..');
+  // prod-server 打日志用的是 env PORT 而非实际监听口，故不能 PORT=0——
+  // 先在父进程探测一个空闲端口（占住→关掉→交给子进程，竞态窗口极小）。
+  const port = await new Promise((resolvePort) => {
+    const probe = createServer();
+    probe.listen(0, '127.0.0.1', () => {
+      const { port: p } = probe.address();
+      probe.close(() => resolvePort(p));
+    });
+  });
+  const proc = spawn(process.execPath, [join(liteRoot, 'server', 'prod-server.mjs')], {
+    cwd: liteRoot,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      PLITE_DATA_DIR: dataDir,
+      NODE_TEST_CONTEXT: '',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => { try { proc.kill(); } catch { /* 已退出 */ } });
+
+  // 从 stdout 确认启动完成（prod server on http://127.0.0.1:<port>）
+  await new Promise((resolveReady, reject) => {
+    const timer = setTimeout(() => reject(new Error('server 未在 5s 内启动')), 5000);
+    proc.stdout.on('data', (chunk) => {
+      if (String(chunk).includes(`prod server on http://127.0.0.1:${port}`)) {
+        clearTimeout(timer);
+        resolveReady();
+      }
+    });
+    proc.on('exit', () => { clearTimeout(timer); reject(new Error('server 进程提前退出')); });
+  });
+
+  // 回环可达
+  const local = await fetch(`http://127.0.0.1:${port}/healthz`);
+  assert.equal(local.status, 200);
+  // 绑回环时 hostname（本机局域网 IP）不可达（连接被拒/超时视为通过）
+  const lanIP = Object.values(networkInterfaces()).flat()
+    .filter((ni) => ni && ni.family === 'IPv4' && !ni.internal)
+    .map((ni) => ni.address)[0];
+  if (lanIP) {
+    let refused = false;
+    try {
+      await fetch(`http://${lanIP}:${port}/healthz`, { signal: AbortSignal.timeout(2000) });
+    } catch {
+      refused = true; // ECONNREFUSED / timeout 都算「未绑该地址」
+    }
+    assert.equal(refused, true, `HOST=127.0.0.1 下不应监听局域网地址 ${lanIP}`);
+  }
 });

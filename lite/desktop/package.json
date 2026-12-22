@@ -1,0 +1,13 @@
+{
+  "name": "polaris-lite-desktop",
+  "version": "0.5.0",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build:win": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "identifier": "default",
+  "description": "Polaris Lite 桌面壳：向导页经 shell_choose 提交模式选择（唯一 invoke 面）",
+  "webviews": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

@@ -5,12 +5,15 @@ on:
     branches: [main]
     paths:
       - 'lite/**'
+      # 桌面壳（Rust/Tauri）由 ci-lite-desktop.yml 单独把关；纯壳改动不重复触发 Node CI
+      - '!lite/desktop/**'
       - 'packages/**'
       - '.github/workflows/ci-lite.yml'
   pull_request:
     branches: [main]
     paths:
       - 'lite/**'
+      - '!lite/desktop/**'
       - 'packages/**'
       - '.github/workflows/ci-lite.yml'
 

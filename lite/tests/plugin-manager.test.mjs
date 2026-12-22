@@ -135,7 +135,57 @@ test('plugin-admin：未知 id 404；非法参数 400；不存在的端点 404',
 
   const bad = await call('/api/plugin-admin/set-enabled', { id: 'cron-agent', enabled: 'yes' });
   assert.equal(bad.status, 400);
-
   const nf = await call('/api/plugin-admin/nope');
   assert.equal(nf.status, 404);
+});
+
+// ── 桌面侧车档：dataDir registry 优先级 ────────────────────────────────
+// 写盘三写（dataDir 权威 + repo 双份镜像）；读取 dataDir 优先。
+// 验证方式：临时 dataDir 放一份「cron-agent 禁用」的 registry，list 必须以它为准；
+// 再 set-enabled 翻转，dataDir 份必须被更新。
+test('plugin-admin：dataDir registry 优先——读取以 dataDir 为准，写盘三写', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'plite-datadir-'));
+  const dataRegistry = join(dataDir, 'plugins', 'registry.json');
+  // repo 份原样保存（结束后恢复）
+  const repoPublic = 'public/plugins/registry.json';
+  const original = readFileSync(repoPublic, 'utf8');
+  try {
+    // dataDir 份：cron-agent 禁用（与 repo 份相反的状态）
+    const repoParsed = JSON.parse(original);
+    mkdirSync(join(dataDir, 'plugins'), { recursive: true });
+    writeFileSync(dataRegistry, JSON.stringify({
+      plugins: repoParsed.plugins.map((p) => p.id === 'cron-agent' ? { ...p, enabled: false } : p),
+    }, null, 2));
+
+    const mw = createServerPart({ getSession: () => ({ user: { name: 'tester' } }), dataDir });
+    const call = async (path, body) => {
+      const chunks = body === undefined ? [] : [Buffer.from(JSON.stringify(body))];
+      const req = {
+        url: path, method: body === undefined ? 'GET' : 'POST', headers: {},
+        on(ev, cb) { if (ev === 'data' && chunks.length) cb(chunks.shift()); if (ev === 'end') cb(); return req; },
+      };
+      const res = { code: 0, headers: {}, body: '', writeHead(c, h) { this.code = c; Object.assign(this.headers, h ?? {}); return this; }, end(b) { this.body = b ?? ''; } };
+      await mw(req, res, () => {});
+      let json = null;
+      try { json = JSON.parse(res.body); } catch { /* 非 JSON */ }
+      return { status: res.code, json };
+    };
+
+    // 读取优先级：dataDir 份的 cron-agent=false 必须胜出
+    const listed = await call('/api/plugin-admin/list');
+    assert.equal(listed.status, 200);
+    const cron = listed.json.plugins.find((p) => p.id === 'cron-agent');
+    assert.equal(cron.enabled, false, 'dataDir 份应优先于 repo 份');
+
+    // 写盘：翻转后三份都应更新（dataDir 权威 + repo public 镜像）
+    const flip = await call('/api/plugin-admin/set-enabled', { id: 'cron-agent', enabled: true });
+    assert.equal(flip.status, 200);
+    assert.equal(flip.json.changed, true);
+    const afterData = JSON.parse(readFileSync(dataRegistry, 'utf8')).plugins.find((p) => p.id === 'cron-agent');
+    assert.equal(afterData.enabled, true, 'dataDir 权威份应更新');
+    const afterRepo = JSON.parse(readFileSync(repoPublic, 'utf8')).plugins.find((p) => p.id === 'cron-agent');
+    assert.equal(afterRepo.enabled, true, 'repo public 镜像份应同步');
+  } finally {
+    writeFileSync(repoPublic, original);
+  }
 });

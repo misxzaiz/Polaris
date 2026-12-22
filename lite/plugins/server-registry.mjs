@@ -129,10 +129,15 @@ export function mergeRuntimeEnabled(basePlugins, registryPlugins) {
  *
  *  放在本文件而不是 server/host.mjs：这是「清单」的职责（前端清单、server 清单、
  *  运行时开关都在 plugins/ 下），宿主只做装配。读不到时返回 null → 用构建期默认值。
+ *
+ *  dataDir 优先（桌面侧车档）：安装目录可能只读，权威启停状态在 <dataDir>/plugins/registry.json
+ *  （plugin-manager 双写的那份）；repo 双份退化为兼容镜像。dataDir 缺省时行为与现状一致。
  */
-export function readRuntimePlugins(repoRoot) {
-  for (const rel of ['dist/plugins/registry.json', 'public/plugins/registry.json']) {
-    const file = resolvePath(repoRoot, rel);
+export function readRuntimePlugins(repoRoot, dataDir) {
+  const rels = dataDir
+    ? [resolvePath(dataDir, 'plugins', 'registry.json'), resolvePath(repoRoot, 'dist/plugins/registry.json'), resolvePath(repoRoot, 'public/plugins/registry.json')]
+    : [resolvePath(repoRoot, 'dist/plugins/registry.json'), resolvePath(repoRoot, 'public/plugins/registry.json')];
+  for (const file of rels) {
     if (!existsSync(file)) continue;
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8'));

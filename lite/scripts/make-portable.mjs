@@ -95,6 +95,14 @@ for (const id of ids) {
   for (const f of new Set(['server.mjs', ...siblings, ...(SERVER_EXTRA[id] ?? [])])) {
     if (existsSync(join(dir, f))) cp(join(dir, f), `plugins/${id}/${f}`);
   }
+  // server 半边 import './lib/core.mjs'（video-player / study-buddy 实证）：lib/ 目录
+  // 的 .mjs/.cjs 整目录收（漏收 = 便携包启动即 MODULE_NOT_FOUND，2026-12-22 桌面档烟测）。
+  const libDir = join(dir, 'lib');
+  if (existsSync(libDir)) {
+    for (const f of readdirSync(libDir)) {
+      if (/\.(mjs|cjs)$/.test(f)) cp(join(libDir, f), `plugins/${id}/lib/${f}`);
+    }
+  }
 }
 
 // ── 3b. 跨插件引用依赖（server 半边运行时 require/import ../<id>/xxx，但该插件未在
@@ -134,6 +142,84 @@ for (const p of ['docs', 'types', 'scripts']) {
 }
 cp(join(repoRoot, 'package.json'), 'package.json');
 cp(join(repoRoot, 'package-lock.json'), 'package-lock.json');
+
+// ── 4'''a. monorepo 共享包（@polaris/ai-core / chat-ui / map-engine …）。
+// server 半边与插件 lib 以相对路径 import ../../packages/<pkg>/src/*.mjs
+// （例：provider-store.mjs → ai-core/provider-keys；html-preview → chat-ui/templates；
+//  locate-map → map-engine/geo）。漏收的表现 = 便携包启动即 ERR_MODULE_NOT_FOUND
+// 指向仓库根 packages/（2026-12-22 桌面档烟测实证）。共享包是纯源码（.mjs + .d.mts
+// + package.json），按被引用的子树整目录收，不做文件级闭包（包内相对 import 不可穷举）。
+const PACKAGES_USED = new Set();
+for (const srcFiles of [readdirSync(join(repoRoot, 'server')).filter((f) => f.endsWith('.mjs')).map((f) => join(repoRoot, 'server', f))]) {
+  for (const f of srcFiles) {
+    const src = readFileSync(f, 'utf8');
+    for (const m of src.matchAll(/\.\.\/\.\.\/packages\/([A-Za-z0-9_-]+)\//g)) PACKAGES_USED.add(m[1]);
+  }
+}
+// server 半边与插件顶层/一级 lib 里再扫一遍（../.. 数量随嵌套层级变化，用通配捕获）
+const scanRoots = [
+  join(repoRoot, 'plugins'),
+  join(repoRoot, 'server'),
+];
+for (const root of scanRoots) {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const candidates = entry.isFile() ? [join(root, entry.name)] : [];
+    if (entry.isDirectory()) {
+      // 插件目录与 lib/ 子目录各扫一层（locate-map/lib 在两级）
+      for (const sub of readdirSync(join(root, entry.name), { withFileTypes: true })) {
+        if (sub.isFile() && /\.(mjs|cjs)$/.test(sub.name)) candidates.push(join(root, entry.name, sub.name));
+        if (sub.isDirectory() && sub.name === 'lib') {
+          for (const f of readdirSync(join(root, entry.name, sub.name))) {
+            if (/\.(mjs|cjs)$/.test(f)) candidates.push(join(root, entry.name, sub.name, f));
+          }
+        }
+      }
+    }
+    for (const f of candidates) {
+      if (!/\.(mjs|cjs)$/.test(f)) continue;
+      const src = readFileSync(f, 'utf8');
+      for (const m of src.matchAll(/(?:\.\.\/)+packages\/([A-Za-z0-9_-]+)\//g)) PACKAGES_USED.add(m[1]);
+    }
+  }
+}
+for (const pkg of PACKAGES_USED) {
+  // packages 在 monorepo 仓库根（lite 的上一级），不在 lite 内——
+  // server/provider-store.mjs 的 ../../packages/ 即从 lite/server 出发指向仓库根。
+  const src = join(repoRoot, '..', 'packages', pkg);
+  if (!existsSync(src)) throw new Error(`引用的共享包不存在：packages/${pkg}（仓库根 = ${join(repoRoot, '..')}）`);
+  cp(src, `packages/${pkg}`);
+  console.log(`[portable] 共享包收包：packages/${pkg}`);
+}
+
+// 路径深度修正：源码里 ../../packages/…（lite/server → 仓库根 packages）在包内
+// 变成 ../packages/…（portable/server → portable/packages）。同理插件侧
+// ../../../packages → ../../packages。只改写实际收包文件的 import 语句，
+// 逐份替换并保留原语义（../../… 每深一层就多去掉一个 ../）。
+function rewritePackagesImports(fileAbs) {
+  let src = readFileSync(fileAbs, 'utf8');
+  const before = src;
+  // 匹配 (from ')(../..)(/packages/…) 形态，逐层收敛到包内正确相对深度
+  src = src.replace(/(\.\.\/)+packages\//g, (m) => {
+    const ups = m.match(/\.\.\//g).length;
+    return '../'.repeat(ups - 1) + 'packages/';
+  });
+  if (src !== before) writeFileSync(fileAbs, src, 'utf8');
+}
+for (const f of readdirSync(join(outDir, 'server')).filter((x) => x.endsWith('.mjs'))) {
+  rewritePackagesImports(join(outDir, 'server', f));
+}
+for (const entry of readdirSync(join(outDir, 'plugins'), { withFileTypes: true })) {
+  if (!entry.isDirectory()) continue;
+  const top = readdirSync(join(outDir, 'plugins', entry.name), { withFileTypes: true });
+  for (const f of top.filter((x) => x.isFile() && /\.(mjs|cjs)$/.test(x.name))) {
+    rewritePackagesImports(join(outDir, 'plugins', entry.name, f.name));
+  }
+  for (const d of top.filter((x) => x.isDirectory())) {
+    for (const f of readdirSync(join(outDir, 'plugins', entry.name, d.name))) {
+      if (/\.(mjs|cjs)$/.test(f)) rewritePackagesImports(join(outDir, 'plugins', entry.name, d.name, f));
+    }
+  }
+}
 
 // ── 4''. 便携包自更新 worker（R4）：只带这一个脚本，不拖整个 scripts/
 // 依赖仅 node 内置模块，可独立拷；随包才能让 /api/deploy/run 在便携包上找到它。
@@ -204,6 +290,26 @@ writeFileSync(join(outDir, 'README.md'), `# polaris-lite 便携包 v${ver}
 // ── 6. APK（存在则附带）─────────────────────────────────────────────────
 const apk = join(repoRoot, `plite-${ver}-release.apk`);
 if (existsSync(apk)) cp(apk, `plite-${ver}-release.apk`);
+
+// ── 6b. 随包 Node 运行时（桌面档；--with-node 或 env 指定）──────────────
+// lite/desktop 壳在打包形态用 portable/runtime/node.exe 拉起宿主（不依赖用户装 Node）。
+// 幂等：runtime/node.exe 已存在则跳过（rmSync 重建 outDir 会连带删掉，故每次重建后需重放）。
+const wantNode = args.includes('--with-node') || process.env.PLITE_PORTABLE_NODE === '1';
+const nodeExe = join(outDir, 'runtime', 'node.exe');
+if (wantNode) {
+  mkdirSync(join(outDir, 'runtime'), { recursive: true });
+  if (process.env.PLITE_NODE_EXE) {
+    cpSync(resolve(process.env.PLITE_NODE_EXE), nodeExe);
+    console.log('[portable] Node 运行时：复制本地（PLITE_NODE_EXE）');
+  } else if (existsSync(nodeExe)) {
+    console.log('[portable] Node 运行时：已存在，跳过');
+  } else {
+    // 钉版本：与本仓 engines (>=22.13) 对齐的 LTS；升级须同步 lite/package.json engines。
+    const NODE_VERSION = '22.22.0';
+    execFileSync('curl', ['-fL', '-o', nodeExe, `https://nodejs.org/dist/v${NODE_VERSION}/win-x64/node.exe`], { stdio: 'inherit' });
+    console.log(`[portable] Node 运行时：已下载 v${NODE_VERSION} (win-x64)`);
+  }
+}
 
 // ── 体积统计 ────────────────────────────────────────────────────────────
 function dirSize(p) {

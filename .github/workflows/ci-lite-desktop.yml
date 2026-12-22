@@ -1,0 +1,94 @@
+name: CI (Lite Desktop)
+
+# Polaris Lite 桌面壳（lite/desktop/，Tauri 2 薄壳）的独立门槛。
+# 与 ci-lite.yml 分离的原因：壳是 Rust/Tauri 工程，需要 Rust 工具链与 Windows 环境
+# （Job Object 清理逻辑在 #[cfg(windows)] 下，Linux clippy 覆盖不到）。
+# ci-lite.yml 的路径过滤已排除 lite/desktop/**，纯壳改动不重复触发 Node CI；
+# lite/server、lite/plugins、lite/scripts 的改动仍由 ci-lite.yml 覆盖。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lite/desktop/**'
+      - '.github/workflows/ci-lite-desktop.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'lite/desktop/**'
+      - '.github/workflows/ci-lite-desktop.yml'
+
+jobs:
+  rust-gate:
+    name: Rust Gate (Lite Desktop shell)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './lite/desktop/src-tauri -> target'
+
+      # 对齐主仓 Rust Gate 口径（AGENTS.md §八）：-D warnings，不豁免 clippy 规则。
+      # tauri-build 的 resources 校验会检查 ../../polaris-lite-portable/ 是否存在，
+      # 门槛阶段建空占位目录即可（真实产物由 tauri-build job 的 beforeBuildCommand 生成）。
+      - name: Clippy (blocking)
+        working-directory: lite/desktop/src-tauri
+        run: |
+          New-Item -ItemType Directory -Force -Path ../../polaris-lite-portable | Out-Null
+          cargo clippy -- -D warnings
+
+  tauri-build:
+    name: Build MSI installer (Lite Desktop)
+    runs-on: windows-latest
+    needs: rust-gate
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: lite/package-lock.json
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './lite/desktop/src-tauri -> target'
+
+      - name: Install Lite dependencies
+        working-directory: lite
+        run: npm ci
+
+      # build-dist.mjs：npm run build → make-portable --with-node → resources 就位
+      - name: Build portable host (before Tauri build)
+        working-directory: lite/desktop
+        run: node build-dist.mjs
+
+      - name: Build Tauri app
+        working-directory: lite/desktop
+        run: |
+          npm ci
+          npx tauri build
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: polaris-lite-desktop-msi
+          path: lite/desktop/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          retention-days: 14

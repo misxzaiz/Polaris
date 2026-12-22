@@ -25,6 +25,10 @@ polaris-web/
 /desktop/src-tauri/gen/schemas/
 /desktop/src-tauri/dist-web/
 
+# Tauri (Lite Desktop shell)
+/lite/desktop/src-tauri/target/
+/lite/desktop/src-tauri/gen/schemas/
+
 # Scratch / debugging notes (local-only)
 temp/
 

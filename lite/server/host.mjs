@@ -36,12 +36,22 @@ export function createHost({ dataDir = '.polaris-lite', secureCookies = false, p
   const providers = createProvidersApi({ store, policy, getSession: auth.getSession });
   const relay = createRelayMiddleware({ store, policy, getSession: auth.getSession });
 
+  // 桌面侧车档按实例追加 dataDir 权威 registry 过滤：安装目录可能只读，启停状态
+  // 在 <dataDir>/plugins/registry.json（plugin-manager 双写的那份）。dataDir 份
+  // 缺失时零过滤（与现状一致）。模块级装配只看 repo 双份——repo 开发态行为不变。
+  const dataDirPlugins = readRuntimePlugins(REPO_ROOT, dataDir);
+  let parts = SERVER_PARTS;
+  if (dataDirPlugins) {
+    const enabledById = new Map(dataDirPlugins.map((p) => [p.id, p.enabled !== false]));
+    parts = SERVER_PARTS.filter((p) => enabledById.get(p.id) !== false);
+  }
+
   // 服务端适配器注册表（引擎/工具插件在各自 createServerPart 里注册；agent-runner 查表调用）。
   // 宿主只持有这个通用容器，不认识任何具体引擎/工具 id。
   const registry = createServerAdapterRegistry();
 
   // 领域中间件全部来自插件注册表的 server 半边；宿主按清单顺序装配，不认识任何领域语义。
-  const pluginMiddlewares = SERVER_PARTS.map(({ id, createServerPart }) => {
+  const pluginMiddlewares = parts.map(({ id, createServerPart }) => {
     const mw = createServerPart({ dataDir, getSession: auth.getSession, store, policy, registry, verifyTempToken: auth.verifyTempToken, tempTokens: auth.tempTokens });
     if (typeof mw !== 'function') throw new Error(`服务端插件 ${id} 的 createServerPart 未返回中间件函数`);
     return mw;
@@ -50,5 +60,5 @@ export function createHost({ dataDir = '.polaris-lite', secureCookies = false, p
   /** 顺序敏感的中间件链（connect 风格：每个 handler 自行决定是否 next） */
   const middlewares = [auth.middleware, providers, relay, ...pluginMiddlewares];
 
-  return { store, policy, auth, middlewares, registry, serverPlugins: SERVER_PARTS.map((p) => p.id) };
+  return { store, policy, auth, middlewares, registry, serverPlugins: parts.map((p) => p.id) };
 }

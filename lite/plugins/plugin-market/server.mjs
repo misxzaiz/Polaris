@@ -51,6 +51,10 @@ export function createServerPart(options = {}) {
   const repoRoot = options.repoRoot ?? resolve(here, '..', '..');
   const publicRegistry = join(repoRoot, 'public', 'plugins', 'registry.json');
   const distRegistry = join(repoRoot, 'dist', 'plugins', 'registry.json');
+  // 桌面侧车档：dataDir 份 registry 是权威（plugin-manager 三写的那份；安装目录可能只读）。
+  // registry 的唯一 HTTP 出口在本插件的 /plugins/registry.json handler（中间件链先于
+  // 宿主静态层），在这里做 dataDir 优先，前端与 prod-server 静态层都零改动。
+  const dataDirRegistry = join(dataDir, 'plugins', 'registry.json');
   // grants 双写（与 registry 双写同路径约定）：宿主启动 fetch /grants.json（vite build 快照
   // 进 dist，sync-dist 同步 public→dist）。商城安装的外部插件若只进 registry 不进 grants，
   // 宿主会弹「未在 grants.json 登记，已按 manifest 自声明放行」的启动告警条（BootNotices）。
@@ -100,6 +104,11 @@ export function createServerPart(options = {}) {
     } catch {
       return null;
     }
+  }
+
+  /** 读当前生效 registry：dataDir 权威份优先，缺省回退 repo 双份（与 plugin-manager 一致）。 */
+  function readRegistryAny() {
+    return readRegistry(dataDirRegistry) ?? readRegistry(publicRegistry) ?? readRegistry(distRegistry);
   }
 
   function writeRegistry(data) {
@@ -246,7 +255,7 @@ export function createServerPart(options = {}) {
 
   /** 落盘 + registry 双写（dir/http 两类源共用尾段） */
   function finalizeInstall({ id, entry, manifest, bundle, style }) {
-    const reg = readRegistry(publicRegistry) ?? readRegistry(distRegistry);
+    const reg = readRegistryAny();
     if (builtinIdConflicts(reg, id)) {
       return { error: `插件 id 与已注册插件冲突：${id}` };
     }
@@ -300,7 +309,7 @@ export function createServerPart(options = {}) {
     }
     if (manifest.id !== id) return { error: `plugin.json id(${manifest.id}) 与安装请求(${id}) 不符` };
     // 禁止覆盖内置插件 id（与 build:plugins 清单冲突；/ext-plugins 残留条目视为覆盖更新放行）
-    const reg = readRegistry(publicRegistry) ?? readRegistry(distRegistry);
+    const reg = readRegistryAny();
     if (builtinIdConflicts(reg, id)) {
       return { error: `插件 id 与已注册插件冲突：${id}` };
     }
@@ -332,7 +341,7 @@ export function createServerPart(options = {}) {
   async function listAll(auth = {}) {
     const { session, bearerOk, bearer, req } = auth;
     const sources = loadSources();
-    const reg = readRegistry(publicRegistry) ?? readRegistry(distRegistry);
+    const reg = readRegistryAny();
     const items = [];
     const warns = [];
     for (const source of sources) {
@@ -442,7 +451,7 @@ export function createServerPart(options = {}) {
     if (!/^[a-z0-9][a-z0-9._-]*$/.test(id)) return { error: '插件 id 不合法' };
     const dest = join(extPluginsDir, id);
     if (!existsSync(dest)) return { error: `未安装：${id}` };
-    const reg = readRegistry(publicRegistry) ?? readRegistry(distRegistry);
+    const reg = readRegistryAny();
     if (reg) {
       reg.plugins = (reg.plugins ?? []).filter((p) => !p || p.id !== id);
       writeRegistry(reg);
@@ -482,7 +491,8 @@ export function createServerPart(options = {}) {
     // 「已安装但 tab 消失」的加载/安装态解耦问题从根上消除。免鉴权（与静态 registry 同级公开清单）。
     if (pathname === '/plugins/registry.json') {
       const merged = { plugins: [] };
-      for (const f of [distRegistry, publicRegistry]) {
+      // dataDir 权威份优先（桌面档启停状态）；缺省时与旧行为一致（dist → public）。
+      for (const f of [dataDirRegistry, distRegistry, publicRegistry]) {
         try {
           const base = JSON.parse(readFileSync(f, 'utf8'));
           if (Array.isArray(base.plugins) && base.plugins.length) { merged.plugins = base.plugins; break; }
