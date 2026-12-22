@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - 'phone/**'
+      - 'packages/**'
       - '.github/workflows/ci-phone.yml'
   pull_request:
     branches: [main]
     paths:
       - 'phone/**'
+      - 'packages/**'
       - '.github/workflows/ci-phone.yml'
 
 jobs:

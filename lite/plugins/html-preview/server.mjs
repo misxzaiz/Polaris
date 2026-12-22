@@ -19,6 +19,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { renderPanelTemplateHtml } from '../../../packages/chat-ui/src/templates.mjs';
 
 const PREVIEW_LIMIT = 200;
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
@@ -132,12 +133,15 @@ export function createServerPart(options = {}) {
     };
 
     try {
-      // ---- POST /api/preview/render：扫描 → 落盘 → 引用返回（不回 HTML） ----
+      // ---- POST /api/preview/render：扫描 → 落盘 → 引用返回（支持纯数据 templateId 零 eval 模板编译，W3-X2） ----
       if (pathname === '/api/preview/render') {
         if (req.method !== 'POST') { res.writeHead(405); return res.end(); }
         const body = JSON.parse((await readBody()) || '{}');
-        const html = typeof body.html === 'string' ? body.html : '';
-        if (!html.trim()) return sendJson(400, { error: '缺少 html' });
+        const templateId = typeof body.templateId === 'string' ? body.templateId.trim() : '';
+        const html = templateId
+          ? renderPanelTemplateHtml(templateId, body.templateData && typeof body.templateData === 'object' ? body.templateData : { title: body.title })
+          : (typeof body.html === 'string' ? body.html : '');
+        if (!html.trim()) return sendJson(400, { error: '缺少 html 或 templateId' });
         const bytes = Buffer.byteLength(html, 'utf8');
         if (bytes > MAX_HTML_BYTES) {
           return sendJson(400, { error: `HTML 过大（${bytes} bytes > ${MAX_HTML_BYTES}），请精简` });

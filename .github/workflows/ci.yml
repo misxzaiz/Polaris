@@ -5,12 +5,14 @@ on:
     branches: [main]
     paths:
       - 'desktop/**'
+      - 'packages/**'
       - '.github/workflows/ci.yml'
       - 'commitlint.config.mjs'
   pull_request:
     branches: [main]
     paths:
       - 'desktop/**'
+      - 'packages/**'
       - '.github/workflows/ci.yml'
       - 'commitlint.config.mjs'
 

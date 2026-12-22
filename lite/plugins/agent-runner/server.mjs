@@ -1849,9 +1849,10 @@ ${goal.text.trim().slice(0, 400)}
     const [pathname] = (req.url ?? '').split('?');
     if (!pathname.startsWith('/api/agent/')) return next?.();
 
-    // 登录门禁
+    // 登录门禁：会话 cookie 或 Polaris Link Bearer/Ticket（W3-X6 活会话跨端观看与审批）
+    const linkAuth = options.registry?.getService?.('polaris-link')?.verifyRequest?.(req, 'sse');
     const session = getSession?.(req);
-    if (!session) return send(res, 401, { error: 'unauthorized', code: 'SESSION_REQUIRED' });
+    if (!session && !linkAuth) return send(res, 401, { error: 'unauthorized', code: 'SESSION_REQUIRED' });
 
     // ---- POST /api/agent/attachments/persist：直连兜底落盘（chat-lite 回落通道专用） ----
     // runner 拒发（体超限/并发满/暂不可达）时，前端在回落直连前把附件落盘收件箱，

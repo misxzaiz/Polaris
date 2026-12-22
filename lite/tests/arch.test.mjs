@@ -76,7 +76,9 @@ test('插件不得依赖宿主实现或其它插件', () => {
     const ownPlugin = file.split('/')[1];
     for (const spec of specifiers(readFileSync(resolve(root, file), 'utf8'))) {
       // 宿主实现泄漏：别名 @/、显式 src/、以及跳出 plugins/ 的两级相对路径
-      if (/^@\//.test(spec) || /(^|\/)src\//.test(spec) || spec.startsWith('../../')) {
+      // W3-X0 豁免：允许引用仓库级共享纯源码包 `packages/`（如 ../../../packages/ai-core/...）
+      const isSharedPackage = /^(\.\.\/)+packages\//.test(spec);
+      if (!isSharedPackage && (/^@\//.test(spec) || /(^|\/)src\//.test(spec) || spec.startsWith('../../'))) {
         violations.push(`${file} → ${spec}（引用了宿主实现）`);
         continue;
       }
@@ -120,6 +122,7 @@ test('插件只允许依赖声明过的外部包', () => {
       /(^|\/)(server-registry|plugin-list|build-plugins)\.mjs$/.test(file);
     for (const spec of specifiers(readFileSync(resolve(root, file), 'utf8'))) {
       if (spec.startsWith('.') || spec.startsWith('/')) continue; // 自身相对/绝对
+      if (spec.startsWith('@polaris/')) continue; // 仓库内零依赖共享包
       if (isNodeSide && spec.startsWith('node:')) continue;
       if (isNodeSide && SERVER_ALLOWED.has(spec)) continue;
       const pkg = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0];

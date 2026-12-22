@@ -40,7 +40,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { randomUUID, randomBytes } from 'node:crypto';
+import { createHash, randomUUID, randomBytes } from 'node:crypto';
 
 const MAX_SESSION_BYTES = 4 * 1024 * 1024; // 单会话 4MB（附件 base64 大图可能到 MB 级）
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -929,13 +929,67 @@ export function createServerPart(options = {}) {
   return async function chatStoreApi(req, res, next) {
     if (hardOff) return next?.();
     const [pathname] = (req.url ?? '').split('?');
-    if (!pathname.startsWith('/api/chat/sessions')) return next?.();
+    const isBlob = pathname === '/api/blob' || pathname.startsWith('/api/blob/');
+    if (!pathname.startsWith('/api/chat/sessions') && !isBlob) return next?.();
 
-    // 会话 cookie 硬门禁
+    // 门禁：会话 cookie 或 Polaris Link Bearer/Ticket（W3-X5 支持跨端会话与媒体懒拉）
+    const linkAuth = options.registry?.getService?.('polaris-link')?.verifyRequest?.(req, 'any');
     const session = getSession?.(req);
-    if (!session) {
+    if (!session && !linkAuth) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ error: 'unauthorized', code: 'SESSION_REQUIRED' }));
+    }
+
+    // W3-X5：内容寻址附件存储（POST /api/blob → { hash }，GET /api/blob/:hash → 二进制懒拉）
+    if (isBlob) {
+      const blobDir = resolve(dataDir, 'blobs');
+      const HASH_RE = /^[a-f0-9]{64}$/;
+      if (pathname === '/api/blob' && req.method === 'POST') {
+        const chunks = [];
+        let total = 0;
+        let overflow = false;
+        await new Promise((r) => {
+          req.on('data', (c) => {
+            if (overflow) return;
+            total += c.length;
+            if (total > 12 * 1024 * 1024) { overflow = true; return; }
+            chunks.push(c);
+          });
+          req.on('end', r);
+        });
+        if (overflow) {
+          res.writeHead(413, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: 'Blob too large (max 12MB)' }));
+        }
+        const buf = Buffer.concat(chunks);
+        const hash = createHash('sha256').update(buf).digest('hex');
+        mkdirSync(blobDir, { recursive: true });
+        const target = resolve(blobDir, hash);
+        if (!existsSync(target)) {
+          const tmp = `${target}.tmp.${process.pid}`;
+          writeFileSync(tmp, buf);
+          renameSync(tmp, target);
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        return res.end(JSON.stringify({ ok: true, hash, bytes: buf.length }));
+      }
+      if (pathname.startsWith('/api/blob/') && req.method === 'GET') {
+        const hash = pathname.slice('/api/blob/'.length);
+        if (!HASH_RE.test(hash)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: 'Invalid blob hash' }));
+        }
+        const target = resolve(blobDir, hash);
+        if (!existsSync(target)) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ error: 'Blob not found' }));
+        }
+        const buf = readFileSync(target);
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, max-age=31536000, immutable' });
+        return res.end(buf);
+      }
+      res.writeHead(405);
+      return res.end();
     }
 
     const sendJson = (code, obj) => {

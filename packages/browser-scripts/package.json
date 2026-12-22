@@ -1,0 +1,6 @@
+{
+  "name": "@polaris/browser-scripts",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module"
+}

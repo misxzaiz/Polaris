@@ -42,8 +42,10 @@ jobs:
           VERSION="${GITHUB_REF_NAME#lite-v}"
           [ -n "$VERSION" ] || VERSION="$(node -p "require('./package.json').version")"
           ARCHIVE="polaris-lite-${VERSION}-portable.tar.gz"
+          # 携带仓库根共享包 ../packages（打包在归档同级或 lite 旁，保证便携包运行期可解析）
           tar czf "../${ARCHIVE}" \
-            dist/ server/ plugins/ public/ scripts/ package.json package-lock.json README.md
+            dist/ server/ plugins/ public/ scripts/ package.json package-lock.json README.md \
+            -C .. packages/
           echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
 
       # 精简发布说明：简介 + 快速启动，提交记录折叠（scripts/release-notes.sh）

@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { normalizeProviderKeys, normalizeFailoverStatusCodes } from '../../packages/ai-core/src/provider-keys.mjs';
 
 export function maskKey(key) {
   if (!key) return '';
@@ -71,21 +72,27 @@ function normalize(input, prev) {
         .filter((m) => m.id)
     : [];
   const apiKey = typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : (prev?.apiKey ?? '');
-  // 供应商自定义请求头（非密钥；如 Anthropic 的 anthropic-version、某些网关的租户头）。
-  // 这类「某个上游要什么头」是**业务知识**，因此留在供应商配置里，而不是写进中继代码。
+  const rawKeys = Array.isArray(input.keys) ? input.keys : (Array.isArray(prev?.keys) ? prev.keys : undefined);
+  const keys = rawKeys ? normalizeProviderKeys({ apiKey, keys: rawKeys }) : undefined;
+  const activeKeyId = typeof input.activeKeyId === 'string' ? input.activeKeyId.trim() : (prev?.activeKeyId ?? undefined);
+  const rawFailover = input.failover && typeof input.failover === 'object' ? input.failover : prev?.failover;
+  const failover = rawFailover
+    ? { enabled: rawFailover.enabled !== false, statusCodes: normalizeFailoverStatusCodes(rawFailover.statusCodes) }
+    : undefined;
   const headers = normalizeHeaders(input.headers ?? prev?.headers);
   return {
     id: String(input.id ?? prev?.id ?? `prov-${randomBytes(4).toString('hex')}`),
     name: String(input.name ?? prev?.name ?? '未命名供应商').trim() || '未命名供应商',
     baseURL,
-    apiKey,
+    apiKey: apiKey || keys?.find((k) => k.enabled !== false)?.key || '',
+    ...(keys ? { keys } : {}),
+    ...(activeKeyId ? { activeKeyId } : {}),
+    ...(failover ? { failover } : {}),
     headers,
     models,
     activeModel: String(input.activeModel ?? prev?.activeModel ?? models[0]?.id ?? ''),
     enabled: input.enabled !== false,
     isDefault: input.isDefault === true,
-    // 上游出口代理（如 http://127.0.0.1:7897）：某些中转站直连 TLS 握手失败，
-    // 需经本地代理隧道。中继据此选择 ProxyAgent。
     proxy: typeof input.proxy === 'string' && input.proxy.trim()
       ? input.proxy.trim()
       : (typeof prev?.proxy === 'string' ? prev.proxy : undefined),
@@ -141,7 +148,9 @@ export function createProviderStore({ dataDir = '.polaris-lite' } = {}) {
     /** 上游出口代理（如 http://127.0.0.1:7897），中继据此走 ProxyAgent */
     proxy: c.proxy ?? undefined,
     keyMasked: maskKey(c.apiKey),
-    hasKey: !!c.apiKey,
+    hasKey: !!(c.apiKey || (Array.isArray(c.keys) && c.keys.some((k) => k.enabled !== false && k.key))),
+    ...(Array.isArray(c.keys) ? { keysCount: c.keys.length } : {}),
+    ...(c.failover ? { failover: c.failover } : {}),
     models: c.models ?? [],
     activeModel: c.activeModel ?? '',
     enabled: c.enabled !== false,

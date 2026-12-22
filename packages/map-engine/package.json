@@ -1,0 +1,12 @@
+{
+  "name": "@polaris/map-engine",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    "./geo": {
+      "types": "./src/geo.d.mts",
+      "default": "./src/geo.mjs"
+    }
+  }
+}

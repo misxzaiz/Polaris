@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - 'lite/**'
+      - 'packages/**'
       - '.github/workflows/ci-lite.yml'
   pull_request:
     branches: [main]
     paths:
       - 'lite/**'
+      - 'packages/**'
       - '.github/workflows/ci-lite.yml'
 
 jobs:

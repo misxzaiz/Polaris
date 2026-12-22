@@ -1,0 +1,24 @@
+{
+  "name": "@polaris/ai-core",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    "./provider-keys": {
+      "types": "./src/provider-keys.d.mts",
+      "default": "./src/provider-keys.mjs"
+    },
+    "./memory": {
+      "types": "./src/memory.d.mts",
+      "default": "./src/memory.mjs"
+    },
+    "./sync-protocol": {
+      "types": "./src/sync-protocol.d.mts",
+      "default": "./src/sync-protocol.mjs"
+    },
+    "./live-client": {
+      "types": "./src/live-client.d.mts",
+      "default": "./src/live-client.mjs"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@polaris/chat-ui",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    "./templates": {
+      "types": "./src/templates.d.mts",
+      "default": "./src/templates.mjs"
+    }
+  }
+}

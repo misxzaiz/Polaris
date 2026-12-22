@@ -12,42 +12,12 @@
  * skill 用 wprd 免费通道、插件卡走服务端代理 /api/locate/tiles?x&y&z&layer）。
  */
 
-// ── 1. 坐标换算：精确 WGS84 <-> GCJ02 ─────────────────────────
-const A = 6378245, EE = 0.00669342162296594323;
-function tLat(x, y) {
-  let r = -100 + 2 * x + 3 * y + .2 * y * y + .1 * x * y + .2 * Math.sqrt(Math.abs(x));
-  r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
-  r += (20 * Math.sin(y * Math.PI) + 40 * Math.sin(y / 3 * Math.PI)) * 2 / 3;
-  r += (160 * Math.sin(y / 12 * Math.PI) + 320 * Math.sin(y * Math.PI / 30)) * 2 / 3;
-  return r;
-}
-function tLng(x, y) {
-  let r = 300 + x + 2 * y + .1 * x * x + .1 * x * y + .1 * Math.sqrt(Math.abs(x));
-  r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
-  r += (20 * Math.sin(x * Math.PI) + 40 * Math.sin(x / 3 * Math.PI)) * 2 / 3;
-  r += (150 * Math.sin(x / 12 * Math.PI) + 300 * Math.sin(x / 30 * Math.PI)) * 2 / 3;
-  return r;
-}
-function outCN(lng, lat) {
-  return lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271;
-}
-/** WGS84 → GCJ02（中国境外原样返回）。入参 [lng, lat]，返回 [lng, lat] */
-export function w2g(lng, lat) {
-  if (outCN(lng, lat)) return [lng, lat];
-  let dl = tLat(lng - 105, lat - 35), dn = tLng(lng - 105, lat - 35);
-  const rl = lat / 180 * Math.PI;
-  const m = 1 - EE * Math.sin(rl) * Math.sin(rl);
-  const sm = Math.sqrt(m);
-  dl = dl * 180 / ((A * (1 - EE)) / (m * sm) * Math.PI);
-  dn = dn * 180 / (A / sm * Math.cos(rl) * Math.PI);
-  return [lng + dn, lat + dl];
-}
-/** GCJ02 → WGS84（一次迭代近似，误差 < 1m） */
-export function g2w(lng, lat) {
-  const g = w2g(lng, lat);
-  return [lng * 2 - g[0], lat * 2 - g[1]];
-}
-export const geo = { w2g, g2w };
+import { outCN as _outCN, w2g as _w2g, g2w as _g2w, haversineMeters } from '../../../../packages/map-engine/src/geo.mjs';
+
+// ── 1. 坐标换算：共享 @polaris/map-engine 精确 WGS84 <-> GCJ02（W3-X3） ──
+export const w2g = _w2g;
+export const g2w = _g2w;
+export const geo = { w2g, g2w, outCN: _outCN, haversineMeters };
 
 // ── 2. Web Mercator ─────────────────────────────────────────
 export function lng2x(lng, z) { return (lng + 180) / 360 * Math.pow(2, z); }
@@ -247,7 +217,8 @@ export function createMapEngine(opts = {}) {
           ln.style.width = Math.hypot(dx, dy) + 'px';
           ln.style.transform = 'rotate(' + Math.atan2(dy, dx) + 'rad)';
           frag.appendChild(ln);
-          const seg = haver(prev[2], prev[3], p[1], p[0]); total += seg;
+          // W3-X3 根因修复：haver 签名为 (lat1, lon1, lat2, lon2)，旧代码反传为 (lng1, lat1, lat2, lng2)
+          const seg = haversineMeters(prev[3], prev[2], p[1], p[0]); total += seg;
           const mid = document.createElement('div'); mid.className = 'lm-mdist';
           mid.textContent = fmtDist(seg);
           mid.style.left = (prev[0] + dx / 2) + 'px'; mid.style.top = (prev[1] + dy / 2) + 'px';

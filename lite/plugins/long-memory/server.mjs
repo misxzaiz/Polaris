@@ -28,6 +28,8 @@
  * PLITE_LONG_MEMORY=0 一键禁用整插件：路由放行、service 返回 null、工具返回禁用错误。
  */
 
+import { filterSyncableMemories, mergeMemorySets } from '../../../packages/ai-core/src/memory.mjs';
+
 const NS = 'long-memory';
 const MAX_ITEMS = 200;               // 条目上限（防膨胀；超限先清过期 event 再拒绝）
 const DEFAULT_INJECT_LIMIT = 12000;  // 注入段总字符上限（v2.1 由 2000 放宽，2026-11-29 分析）
@@ -765,11 +767,14 @@ export function createServerPart(options = {}) {
   return async function longMemoryApi(req, res, next) {
     if (hardOff) return next?.();
     const [pathname] = (req.url ?? '').split('?');
-    if (!pathname.startsWith('/api/long-memory/')) return next?.();
+    // 路由匹配：管理接口 /api/long-memory/* + 跨端增量记忆同步 /api/sync/memory（W3-X4）
+    const isSyncMemory = pathname === '/api/sync/memory';
+    if (!pathname.startsWith('/api/long-memory/') && !isSyncMemory) return next?.();
 
-    // 会话 cookie 硬门禁（对齐 kv-store）
+    // 门禁：会话 cookie 或 Polaris Link Bearer（支持 Phone 跨端增量同步）
+    const linkAuth = registry?.getService?.('polaris-link')?.verifyRequest?.(req, 'any');
     const session = getSession?.(req);
-    if (!session) {
+    if (!session && !linkAuth) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ error: 'unauthorized', code: 'SESSION_REQUIRED' }));
     }
@@ -788,6 +793,24 @@ export function createServerPart(options = {}) {
       const k = kv();
       if (!k) return sendJson(503, { error: 'kv-store 未装配' });
       const url = new URL(req.url, 'http://x');
+
+      // W3-X4：跨端记忆增量同步（GET/POST /api/sync/memory），硬红线 kind==='secret' 绝不出端
+      if (isSyncMemory && req.method === 'GET') {
+        const since = Number(url.searchParams.get('since') ?? 0) || 0;
+        const items = filterSyncableMemories(itemsOf(k)).filter((it) => !since || it.updatedAt > since);
+        return sendJson(200, { ok: true, serverTime: Date.now(), items });
+      }
+      if (isSyncMemory && req.method === 'POST') {
+        const body = JSON.parse((await readBody()) || '{}');
+        const remote = Array.isArray(body.items) ? body.items : [];
+        const localAll = itemsOf(k);
+        const merged = mergeMemorySets(localAll, remote);
+        for (const it of merged) {
+          if (it.kind === 'secret') continue;
+          k.set(NS, `item.${it.id}`, it);
+        }
+        return sendJson(200, { ok: true, serverTime: Date.now(), items: filterSyncableMemories(merged) });
+      }
 
       // GET /api/long-memory/settings → 开关 + 注入体检
       if (pathname === '/api/long-memory/settings' && req.method === 'GET') {
