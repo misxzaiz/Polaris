@@ -12,7 +12,7 @@ import { GitBranchPlus } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { getHandoffEligibility } from '@/services/sessionHandoff'
 import { getEngineDisplayName } from '@/utils/engineDisplay'
-import { getEngineRegistry } from '@/ai-runtime'
+import { useEngineMetadataStore } from '@/stores/engineMetadataStore'
 import type { EngineId } from '@/types'
 
 /**
@@ -45,9 +45,11 @@ export function SessionTabContextMenu({
   const { t } = useTranslation('chat')
   const menuRef = useRef<HTMLDivElement>(null)
 
-  // 从 registry 动态读取已注册引擎（registry 未就绪时回退全量，避免菜单空）
+  const engineMetadataList = useEngineMetadataStore((s) => s.metadatas)
+
+  // 从后端权威引擎元数据动态读取已注册引擎（未就绪时回退默认列表，避免菜单空）
   const engineOptions = useMemo<EngineId[]>(() => {
-    const registered = new Set(getEngineRegistry().list().map(d => d.id))
+    const registered = new Set(engineMetadataList.map((d) => d.id))
     const preferredOrder = ['claude-code', 'simple-ai'] as EngineId[]
     // 已知引擎按偏好顺序，其余（插件引擎）追加到末尾
     const known = preferredOrder.filter(id => registered.has(id))
@@ -56,7 +58,7 @@ export function SessionTabContextMenu({
       : []
     const combined = known.length > 0 ? [...known, ...plugin] : preferredOrder
     return combined
-  }, [])
+  }, [engineMetadataList])
 
   useEffect(() => {
     if (!visible) return

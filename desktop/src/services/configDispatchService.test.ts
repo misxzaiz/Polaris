@@ -19,16 +19,16 @@ const FAKE_CONFIG = {
   workspaces: [],
 };
 
-describe('configDispatchService tauri branch', () => {
+describe('configDispatchService unified router_dispatch (W5-D2)', () => {
   beforeEach(() => {
     invokeMock.mockReset();
   });
 
-  it('configPatchTop: 裸 Config 返回时原样透传，不抛错', async () => {
-    invokeMock.mockResolvedValue(FAKE_CONFIG);
+  it('configPatchTop: 桌面与 Web 统一走 router_dispatch(cap.config) 解包 result', async () => {
+    invokeMock.mockResolvedValue({ ok: true, result: FAKE_CONFIG, error: null });
     const saved = await configPatchTop({ performance: { fileWatcher: true } });
     expect(saved).toEqual(FAKE_CONFIG);
-    expect(invokeMock).toHaveBeenCalledWith('config_patch_via_bus', {
+    expect(invokeMock).toHaveBeenCalledWith('router_dispatch', {
       req: {
         target: 'cap.config',
         payload: { action: 'patch', patch: { performance: { fileWatcher: true } } },
@@ -36,11 +36,11 @@ describe('configDispatchService tauri branch', () => {
     });
   });
 
-  it('configPatch: 裸 Config 返回时原样透传，不抛错', async () => {
-    invokeMock.mockResolvedValue(FAKE_CONFIG);
+  it('configPatch: 桌面与 Web 统一走 router_dispatch(cap.config) 解包 result', async () => {
+    invokeMock.mockResolvedValue({ ok: true, result: FAKE_CONFIG, error: null });
     const saved = await configPatch('performance', { fileWatcher: true });
     expect(saved).toEqual(FAKE_CONFIG);
-    expect(invokeMock).toHaveBeenCalledWith('config_patch_via_bus', {
+    expect(invokeMock).toHaveBeenCalledWith('router_dispatch', {
       req: {
         target: 'cap.config',
         payload: { action: 'patch', section: 'performance', value: { fileWatcher: true } },

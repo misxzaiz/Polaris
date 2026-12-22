@@ -4,7 +4,7 @@
  * 负责分支管理：创建、删除、切换、合并、变基等操作
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { BranchSlice } from './types'
 import { parseGitError } from './types'
 import type { BranchState } from './types'
@@ -32,7 +32,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
     }
 
     try {
-      const branches = await invoke<import('@/types/git').GitBranch[]>('git_get_branches', {
+      const branches = await callGitCap<import('@/types/git').GitBranch[]>('get_branches', {
         workspacePath,
       })
 
@@ -48,7 +48,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_create_branch', {
+      await callGitCap('create_branch', {
         workspacePath,
         name,
         checkout,
@@ -71,7 +71,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_delete_branch', {
+      await callGitCap('delete_branch', {
         workspacePath,
         name,
         force,
@@ -92,7 +92,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_rename_branch', {
+      await callGitCap('rename_branch', {
         workspacePath,
         oldName,
         newName,
@@ -114,7 +114,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_checkout_branch', {
+      await callGitCap('checkout_branch', {
         workspacePath,
         name,
       })
@@ -135,7 +135,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<GitMergeResult>('git_merge_branch', {
+      const result = await callGitCap<GitMergeResult>('merge_branch', {
         workspacePath,
         sourceBranch,
         noFF,
@@ -158,7 +158,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<GitRebaseResult>('git_rebase_branch', {
+      const result = await callGitCap<GitRebaseResult>('rebase_branch', {
         workspacePath,
         sourceBranch,
       })
@@ -177,7 +177,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
 
   // 面板化 Interactive Rebase：拉取预览计划（只读，只 guard 不改仓库）
   async planInteractiveRebase(workspacePath: string, baseCommitish: string) {
-    return invoke<GitRebasePlan>('git_plan_interactive_rebase', {
+    return callGitCap<GitRebasePlan>('plan_interactive_rebase', {
       workspacePath,
       baseCommitish,
     })
@@ -192,7 +192,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
   ) {
     set({ isLoading: true, error: null })
     try {
-      const result = await invoke<GitRebaseResult>('git_start_interactive_rebase', {
+      const result = await callGitCap<GitRebaseResult>('start_interactive_rebase', {
         workspacePath,
         baseCommitish,
         todos,
@@ -210,7 +210,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
 
   // P3 AI-8：fixup!/squash! 整理建议（只读，纯本地；建议序列可直接喂 startInteractiveRebase）
   async suggestRebaseTodos(workspacePath: string, baseCommitish: string) {
-    return invoke<GitRebaseSuggestion>('git_suggest_rebase_todos', {
+    return callGitCap<GitRebaseSuggestion>('suggest_rebase_todos', {
       workspacePath,
       baseCommitish,
     })
@@ -221,7 +221,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_rebase_abort', {
+      await callGitCap('rebase_abort', {
         workspacePath,
       })
 
@@ -240,7 +240,7 @@ export const createBranchSlice: BranchSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<GitRebaseResult>('git_rebase_continue', {
+      const result = await callGitCap<GitRebaseResult>('rebase_continue', {
         workspacePath,
       })
 

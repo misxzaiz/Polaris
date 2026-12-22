@@ -1,8 +1,4 @@
 /**
- * 核心层统一导出
- *
- * 统一使用 Engine 架构（Agent 层已于 U7 移除）
+ * 核心层统一导出（W5-D4：旧前端 engine-bootstrap 已下线，引擎元数据统一由 useEngineMetadataStore 持有）
  */
-
-// Bootstrap (Engine 注册与初始化)
-export * from './engine-bootstrap'
+export {}

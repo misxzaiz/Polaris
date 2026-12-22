@@ -90,17 +90,7 @@ export async function configGetFull(): Promise<Config> {
  */
 export async function configPatchTop(patch: Record<string, unknown>): Promise<Config> {
   try {
-    // 桌面：config_patch_via_bus（补 emit 热切换广播）。该命令返回裸 Config
-    // （Rust `Result<Config>`），不是 router_dispatch 的 {ok,result,error} 信封。
-    if (currentMode === 'tauri') {
-      return await invoke<Config>('config_patch_via_bus', {
-        req: {
-          target: 'cap.config',
-          payload: { action: 'patch', patch },
-        },
-      })
-    }
-    // Web：router_dispatch（现状，无 emit）
+    // W5-D2：桌面与 Web 统一走 router_dispatch(cap.config)，副作用由后端 router_dispatch 统一收口
     const res = await dispatchConfig('patch', { patch })
     return res as unknown as Config
   } catch (e) {
@@ -114,16 +104,6 @@ export async function configPatch(
   value: Record<string, unknown>,
 ): Promise<Config> {
   try {
-    // 桌面：config_patch_via_bus（补 emit 热切换广播）。同上，返回裸 Config。
-    if (currentMode === 'tauri') {
-      return await invoke<Config>('config_patch_via_bus', {
-        req: {
-          target: 'cap.config',
-          payload: { action: 'patch', section, value },
-        },
-      })
-    }
-    // Web：router_dispatch（现状，无 emit）
     const res = await dispatchConfig('patch', { section, value })
     return res as unknown as Config
   } catch (e) {

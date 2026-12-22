@@ -21,7 +21,6 @@ import { createHttpTransport } from './httpTransport';
 import type { ConnectionStatus } from './httpTransport';
 import type { TransportAdapter } from './types';
 import { getServerUrl } from './auth';
-import { parseReplyError } from './replyError';
 
 // PR-2a C1：结构化错误类型对同模块消费者再导出（消费方 `from '@/services/transport'` 可达）
 export type { GitErrorDetail, ReplyErrorDetail } from './replyError';
@@ -265,41 +264,10 @@ export const disconnect = (): void => { transport.disconnect?.(); };
  * 读类动作无限并发；写类动作由 PR-2a 队列收口（当前后端直调，行为同旧命令层）。
  * Sunset：PR-2a 起 slices 逐个显式 callGitCap 后移除本拦截。
  */
-const GIT_CAP_PREFIX = 'git_'
-
-interface CapDispatchResponse {
-  msgId: string
-  ok: boolean
-  result: unknown
-  error: string | null
-  /** PR-2a C1：结构化错误元数据（cap.git 分类；旧后端无该字段） */
-  errorDetail?: import('./replyError').ReplyErrorDetail | null
-  trace: string
-}
-
-async function invokeGitCap<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const action = cmd.slice(GIT_CAP_PREFIX.length)
-  const res = await transport.invoke<CapDispatchResponse>('router_dispatch', {
-    req: {
-      target: 'cap.git',
-      payload: { action, ...(args ?? {}) },
-    },
-  })
-  if (!res || typeof res !== 'object') {
-    throw new Error(`cap.git ${action}:empty response`)
-  }
-  if (!res.ok) {
-    // 错误串格式（后端整形）："message (details)"，对齐 parseGitError 呈现习惯；
-    // errorDetail（若后端给出）随 GitCapError 结构化携带（PR-2a C1）。
-    throw parseReplyError(res.error || `cap.git ${action} failed`, res.errorDetail)
-  }
-  return res.result as T
-}
-
+// W5-D4：已全面迁移全部 18 个 Git 前端文件改用显式 `callGitCap`（@/services/gitCap），
+// 移除此处隐式 `cmd.startsWith('git_')` 魔法拦截器。
 export const invoke = <T>(cmd: string, args?: Record<string, unknown>): Promise<T> =>
-  cmd.startsWith(GIT_CAP_PREFIX)
-    ? invokeGitCap<T>(cmd, args)
-    : transport.invoke<T>(cmd, args);
+  transport.invoke<T>(cmd, args);
 
 /**
  * 统一 listen — 监听后端事件

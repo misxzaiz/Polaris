@@ -8,7 +8,7 @@
  * 所有函数纯异步、无 zustand 依赖，供 CM6 ViewPlugin 直接调用。
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import { computeDiff, type FileDiff } from '@/services/diffService'
 import type {
   GitBlameLine,
@@ -72,7 +72,7 @@ export async function getWorkspaceGitStatus(workspacePath: string): Promise<GitR
   }
 
   try {
-    const status = await invoke<GitRepositoryStatus>('git_get_status', { workspacePath })
+    const status = await callGitCap<GitRepositoryStatus>('get_status', { workspacePath })
     workspaceStatusCache.set(workspacePath, status)
     statusCacheTimestamps.set(workspacePath, now)
     return status
@@ -128,11 +128,11 @@ export async function getFileGitState(
   if (worktreeLevel !== 'unchanged' || indexLevel !== 'unchanged') {
     const [wtEntry, idxEntry] = await Promise.all([
       worktreeLevel !== 'unchanged'
-        ? invoke<GitDiffEntry>('git_get_worktree_file_diff', { workspacePath, filePath: relPath })
+        ? callGitCap<GitDiffEntry>('get_worktree_file_diff', { workspacePath, filePath: relPath })
             .catch(() => null)
         : Promise.resolve(null),
       indexLevel !== 'unchanged'
-        ? invoke<GitDiffEntry>('git_get_index_file_diff', { workspacePath, filePath: relPath })
+        ? callGitCap<GitDiffEntry>('get_index_file_diff', { workspacePath, filePath: relPath })
             .catch(() => null)
         : Promise.resolve(null),
     ])
@@ -178,7 +178,7 @@ export async function getFileBlame(filePath: string, workspacePath: string): Pro
 
   const relPath = relativeToWorkspace(filePath, workspacePath) ?? filePath
   try {
-    const result = await invoke<GitBlameResult>('git_blame_file', {
+    const result = await callGitCap<GitBlameResult>('blame_file', {
       workspacePath,
       filePath: relPath,
     })

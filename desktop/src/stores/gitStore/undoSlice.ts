@@ -11,7 +11,7 @@
  * 数据域按 wsPath 分片（对齐 P1.5 sharded 约定），双面板/多仓互不覆盖。
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { UndoSlice } from './types'
 import { parseGitError } from './types'
 import type {
@@ -32,7 +32,7 @@ export const createUndoSlice: UndoSlice = (set, get) => ({
   // 列出某 workspace 的全部撤销快照（倒序按时间）
   async listUndoSnapshots(workspacePath: string) {
     try {
-      const snapshots = await invoke<UndoSnapshotMeta[]>('git_undo_list', {
+      const snapshots = await callGitCap<UndoSnapshotMeta[]>('undo_list', {
         workspacePath,
       })
       // P1.5 分片：keyed 写 + 旧镜像域保留
@@ -57,7 +57,7 @@ export const createUndoSlice: UndoSlice = (set, get) => ({
   ): Promise<UndoRestoreOutcome> {
     set({ isLoading: true, error: null })
     try {
-      const outcome = await invoke<UndoRestoreOutcome>('git_undo_restore', {
+      const outcome = await callGitCap<UndoRestoreOutcome>('undo_restore', {
         workspacePath,
         snapshotRef,
       })
@@ -79,7 +79,7 @@ export const createUndoSlice: UndoSlice = (set, get) => ({
   async dropUndoSnapshot(workspacePath: string, snapshotRef: string) {
     set({ isLoading: true, error: null })
     try {
-      await invoke('git_undo_drop', {
+      await callGitCap('undo_drop', {
         workspacePath,
         snapshotRef,
       })

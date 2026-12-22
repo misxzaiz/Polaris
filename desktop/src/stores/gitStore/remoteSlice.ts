@@ -4,7 +4,7 @@
  * 负责远程仓库管理：添加、删除、推送、拉取等操作
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { RemoteSlice } from './types'
 import { parseGitError } from './types'
 import type { RemoteState } from './types'
@@ -32,7 +32,7 @@ export const createRemoteSlice: RemoteSlice = (set, get) => ({
     }
 
     try {
-      const remotes = await invoke<GitRemote[]>('git_get_remotes', {
+      const remotes = await callGitCap<GitRemote[]>('get_remotes', {
         workspacePath,
       })
 
@@ -48,7 +48,7 @@ export const createRemoteSlice: RemoteSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const remote = await invoke<GitRemote>('git_add_remote', {
+      const remote = await callGitCap<GitRemote>('add_remote', {
         workspacePath,
         name,
         url,
@@ -70,7 +70,7 @@ export const createRemoteSlice: RemoteSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_remove_remote', {
+      await callGitCap('remove_remote', {
         workspacePath,
         name,
       })
@@ -104,7 +104,7 @@ export const createRemoteSlice: RemoteSlice = (set, get) => ({
 
       if (setUpstream) {
         // 推送并设置上游分支
-        await invoke('git_push_set_upstream', {
+        await callGitCap('push_set_upstream', {
           workspacePath,
           branchName,
           remoteName,
@@ -112,7 +112,7 @@ export const createRemoteSlice: RemoteSlice = (set, get) => ({
         })
       } else {
         // 普通推送（P1：leaseSha 仅在显式提供时附加 —— 保持旧 5 键 payload 契约不被改写）
-        await invoke('git_push_branch', {
+        await callGitCap('push_branch', {
           workspacePath,
           branchName,
           remoteName,
@@ -170,7 +170,7 @@ export const createRemoteSlice: RemoteSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const summary = await invoke<string>('git_fetch', {
+      const summary = await callGitCap<string>('fetch', {
         workspacePath,
         remoteName: remoteName || null,
         prune,
@@ -195,7 +195,7 @@ export const createRemoteSlice: RemoteSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<GitPullResult>('git_pull', {
+      const result = await callGitCap<GitPullResult>('pull', {
         workspacePath,
         remoteName,
         branchName: branchName || null,
@@ -212,6 +212,6 @@ export const createRemoteSlice: RemoteSlice = (set, get) => ({
 
   // 检测 Git Host (异步)
   async detectHostAsync(remoteUrl: string): Promise<GitHostType> {
-    return await invoke<GitHostType>('git_detect_host', { remoteUrl })
+    return await callGitCap<GitHostType>('detect_host', { remoteUrl })
   },
 })

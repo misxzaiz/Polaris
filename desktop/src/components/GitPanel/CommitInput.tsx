@@ -16,7 +16,7 @@ import { useConfigStore, useViewStore } from '@/stores'
 import { useToastStore } from '@/stores/toastStore'
 import { useGitActiveWorkspace } from './useGitActiveWorkspace'
 import { useGitRepoStatus } from './useGitRepoStatus'
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import { sessionStoreManager } from '@/stores/conversationStore/sessionStoreManager'
 import { openCommitMessageChat, useCommitMessageSuggestion } from '@/services/commitMessageChat'
 import { normalizeEngineId, getEngineFullName } from '@/utils/engineDisplay'
@@ -189,7 +189,7 @@ export function CommitInput({ hasChanges: _hasChanges, selectedFiles, workspaceP
         }
       } else {
         // 无选中文件时取全部暂存变更
-        diffs = await invoke<GitDiffEntry[]>('git_get_index_diff', {
+        diffs = await callGitCap<GitDiffEntry[]>('get_index_diff', {
           workspacePath: effectiveWorkspacePath,
         })
       }

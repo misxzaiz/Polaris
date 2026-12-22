@@ -117,72 +117,12 @@ use tauri::{Emitter, Manager};
 // Tauri Commands
 // ============================================================================
 
-/// 经 RouterBus 走 cap.config 的配置补丁保存（第八步 A2：桌面参数经总线 + 全量副作用）。
-///
-/// 与 `update_config_patch`（直写 ConfigStore）的区别：
-/// - 走 `state.router.dispatch` 总线：权限 gate + 审计 + 白名单 schema + 深层合并
-/// - 成功后补全量副作用链（cascade → refresh → emit），与旧命令对齐
-///
-/// 入参 `req.target` 应恒为 `cap.config`（payload 需含 `action=patch` / `section` / `value`）。
-/// 桌面主窗口 Source=Bootstrap（`resolve_ipc_source` 按 webview label 判定），不受远程限制。
-#[cfg(feature = "tauri-app")]
-#[tauri::command]
-async fn config_patch_via_bus(
-    req: crate::commands::router::RouterDispatchRequest,
-    app_handle: tauri::AppHandle,
-    webview: tauri::Webview,
-    state: tauri::State<'_, AppState>,
-) -> Result<Config> {
-    use crate::contracts::Router as _; // dispatch
-    use crate::commands::router::resolve_ipc_source;
-
-    let env = crate::contracts::Envelope {
-        id: crate::contracts::MsgId(format!("cbus-{}", uuid::Uuid::new_v4())),
-        // Source 由传输层（Tauri IPC 通道）注入，前端不可自填；主窗口 → Bootstrap
-        source: resolve_ipc_source(webview.label()),
-        target: crate::contracts::CapabilityId(req.target),
-        payload: req.payload,
-        trace: crate::contracts::TraceId(format!("trace-{}", uuid::Uuid::new_v4())),
-    };
-    let reply = state
-        .router
-        .dispatch(env)
-        .map_err(error::AppError::Unknown)?;
-
-    let saved = reply
-        .result
-        .map_err(error::AppError::Unknown)?;
-
-    // 反序列化完整 Config（与旧命令返回对齐），成功则触发副作用链
-    let saved_config: Config =
-        serde_json::from_value(saved.clone()).map_err(|e| error::AppError::Unknown(e.to_string()))?;
-
-    refresh_engine_configs(&state, saved_config.clone()).await;
-    emit_config_changed(&app_handle, &saved_config).await;
-
-    Ok(saved_config)
-}
-
-/// 配置保存后将激活的 ModelProfile 凭证级联写入 agent 原生配置文件。
-///
-/// 仅处理当前激活的 Profile（`active: true` 且 target_engine 适用于 Claude Code）。
-/// 级联失败不中断保存流程（仅记录警告日志），因为级联本质是便利功能：
-/// 即使写入失败，下次会话启动时仍会通过 settings overlay 注入环境变量。
-///
-/// 实现委托 `ModelProfileService::cascade_active_profile_to_claude`（services 层，
-/// 桌面/Web 跨模式共用），避免 cap.config `on_patch` 与旧命令双份重复漂移。
-#[cfg(feature = "tauri-app")]
-#[allow(dead_code)]
-fn cascade_active_model_profile(config: &Config) {
-    crate::services::ModelProfileService::cascade_active_profile_to_claude(config)
-}
-
 /// 把最新配置同步到所有已注册 AI 引擎(失效缓存).
 ///
 /// ConfigStore 和 EngineRegistry 是两个独立的锁(同步 + 异步),
 /// 调用前请先释放 config_store 锁,避免出现锁顺序问题.
 #[cfg(feature = "tauri-app")]
-async fn refresh_engine_configs(state: &AppState, new_config: Config) {
+pub(crate) async fn refresh_engine_configs(state: &AppState, new_config: Config) {
     let mut registry = state.engine_registry.lock().await;
     let default_engine = ai::EngineId::parse_any(&new_config.default_engine);
     registry.refresh_all_configs(new_config);
@@ -288,7 +228,7 @@ impl<R: tauri::Runtime> AutostartPlugin for tauri::Builder<R> {
 /// - 目前简化处理：任何 `update_config` / `update_config_patch` 都 emit，
 ///   各模块自行判断字段是否变化，避免复杂 diff 逻辑。
 #[cfg(feature = "tauri-app")]
-async fn emit_config_changed(app_handle: &tauri::AppHandle, config: &Config) {
+pub(crate) async fn emit_config_changed(app_handle: &tauri::AppHandle, config: &Config) {
     use tauri::Emitter;
     let payload = serde_json::json!({
         "performance": config.performance,
@@ -1031,8 +971,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            // 配置相关（读写统一走 cap.config 总线；config_patch_via_bus 桌面经总线补副作用）
-            config_patch_via_bus,
+            // 配置相关（读写统一走 cap.config → router_dispatch，副作用已收口在 commands/router.rs）
             apply_web_server,
             get_web_server_status,
             get_local_ips,

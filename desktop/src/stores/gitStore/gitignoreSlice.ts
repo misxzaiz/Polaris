@@ -4,7 +4,7 @@
  * 负责 .gitignore 文件管理
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { GitignoreSlice } from './types'
 import { parseGitError } from './types'
 import type { GitIgnoreResult, GitIgnoreTemplate } from '@/types/git'
@@ -21,7 +21,7 @@ export const createGitignoreSlice: GitignoreSlice = (set, get) => ({
   // 获取 .gitignore 文件内容
   async getGitignore(workspacePath: string) {
     try {
-      const result = await invoke<GitIgnoreResult>('git_get_gitignore', {
+      const result = await callGitCap<GitIgnoreResult>('get_gitignore', {
         workspacePath,
       })
       return result
@@ -35,7 +35,7 @@ export const createGitignoreSlice: GitignoreSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_save_gitignore', {
+      await callGitCap('save_gitignore', {
         workspacePath,
         content,
       })
@@ -55,7 +55,7 @@ export const createGitignoreSlice: GitignoreSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_add_to_gitignore', {
+      await callGitCap('add_to_gitignore', {
         workspacePath,
         rules,
       })
@@ -73,7 +73,7 @@ export const createGitignoreSlice: GitignoreSlice = (set, get) => ({
   // 获取常用忽略规则模板
   async getGitignoreTemplates() {
     try {
-      const templates = await invoke<GitIgnoreTemplate[]>('git_get_gitignore_templates')
+      const templates = await callGitCap<GitIgnoreTemplate[]>('get_gitignore_templates')
       return templates
     } catch (err) {
       log.error('getGitignoreTemplates failed:', err instanceof Error ? err : new Error(String(err)))

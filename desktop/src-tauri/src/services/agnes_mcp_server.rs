@@ -17,7 +17,6 @@ use crate::services::mcp_server_common::{self, McpServerHandler};
 // Include struct/const/function definitions up to line 229 (build_http_client, AgnesConfig, etc.)
 const SERVER_NAME: &str = "polaris-agnes-mcp";
 const SERVER_VERSION: &str = "0.1.0";
-const PROTOCOL_VERSION: &str = "2024-11-05";
 
 // Default API config
 pub const DEFAULT_API_BASE: &str = "https://apihub.agnes-ai.com";

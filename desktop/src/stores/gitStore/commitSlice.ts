@@ -4,7 +4,7 @@
  * 负责提交和暂存操作：提交、暂存、取消暂存、丢弃变更
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { CommitSlice } from './types'
 import { parseGitError } from './types'
 import type { CommitState } from './types'
@@ -35,7 +35,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const commit = await invoke<string>('git_commit_changes', {
+      const commit = await callGitCap<string>('commit_changes', {
         workspacePath,
         message,
         stageAll,
@@ -64,7 +64,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const sha = await invoke<string>('git_commit_group', {
+      const sha = await callGitCap<string>('commit_group', {
         workspacePath,
         message,
         files,
@@ -89,7 +89,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const sha = await invoke<string>('git_amend_commit', {
+      const sha = await callGitCap<string>('amend_commit', {
         workspacePath,
         message: message ?? null,
         stageAll,
@@ -116,7 +116,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
         filePath,
       }
       log.debug('Calling git_stage_file', params)
-      await invoke('git_stage_file', params)
+      await callGitCap('stage_file', params)
 
       // 刷新状态
       await get().refreshStatus(workspacePath)
@@ -133,7 +133,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_unstage_file', {
+      await callGitCap('unstage_file', {
         workspacePath,
         filePath,
       })
@@ -153,7 +153,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_discard_changes', {
+      await callGitCap('discard_changes', {
         workspacePath,
         filePath,
       })
@@ -171,7 +171,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
   // 批量暂存文件
   async batchStage(workspacePath: string, filePaths: string[]) {
     try {
-      const result = await invoke<BatchStageResult>('git_batch_stage', {
+      const result = await callGitCap<BatchStageResult>('batch_stage', {
         workspacePath,
         filePaths,
       })
@@ -186,7 +186,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
   // 批量取消暂存（与 batchStage 同构：单次调用 + 单次刷新，部分成功不整体失败）
   async batchUnstage(workspacePath: string, filePaths: string[]) {
     try {
-      const result = await invoke<BatchOpResult>('git_batch_unstage', {
+      const result = await callGitCap<BatchOpResult>('batch_unstage', {
         workspacePath,
         filePaths,
       })
@@ -201,7 +201,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
   // 批量丢弃变更（后端对真危险动作自动建撤销快照，前端 toastWithUndo 可一键恢复）
   async batchDiscard(workspacePath: string, filePaths: string[]) {
     try {
-      const result = await invoke<BatchOpResult>('git_batch_discard', {
+      const result = await callGitCap<BatchOpResult>('batch_discard', {
         workspacePath,
         filePaths,
       })
@@ -216,7 +216,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
   // 对比两个提交（base→target 方向的 tree-to-tree diff；只读）
   async compareCommits(workspacePath: string, baseSha: string, targetSha: string) {
     try {
-      return await invoke<GitDiffEntry[]>('git_get_diffs', {
+      return await callGitCap<GitDiffEntry[]>('get_diffs', {
         workspacePath,
         baseCommit: baseSha,
         compareTo: targetSha,
@@ -235,7 +235,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
     branch?: string
   ) {
     try {
-      const commits = await invoke<GitCommit[]>('git_get_log', {
+      const commits = await callGitCap<GitCommit[]>('get_log', {
         workspacePath,
         limit,
         skip,
@@ -261,7 +261,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
     branch?: string
   ): Promise<GitLogPage> {
     try {
-      const page = await invoke<GitLogPage>('git_get_log_with_lanes', {
+      const page = await callGitCap<GitLogPage>('get_log_with_lanes', {
         workspacePath,
         limit,
         skip,
@@ -287,7 +287,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
     skip = 0
   ): Promise<GitCommit[]> {
     try {
-      return await invoke<GitCommit[]>('git_search_log', {
+      return await callGitCap<GitCommit[]>('search_log', {
         workspacePath,
         filter,
         limit,
@@ -302,7 +302,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
   // 获取单个提交详情
   async getCommitDetails(workspacePath: string, commitSha: string) {
     try {
-      const details = await invoke<GitCommitDetails>('git_get_commit_details', {
+      const details = await callGitCap<GitCommitDetails>('get_commit_details', {
         workspacePath,
         commitSha,
       })
@@ -323,7 +323,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
   // 获取单文件提交历史
   async getFileHistory(workspacePath: string, filePath: string, limit = 50, skip = 0, branch?: string) {
     try {
-      return await invoke<GitFileHistoryEntry[]>('git_get_file_history', {
+      return await callGitCap<GitFileHistoryEntry[]>('get_file_history', {
         workspacePath,
         filePath,
         limit,
@@ -341,7 +341,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_checkout_commit', {
+      await callGitCap('checkout_commit', {
         workspacePath,
         commitSha,
       })
@@ -359,7 +359,7 @@ export const createCommitSlice: CommitSlice = (set, get) => ({
 
   // P3 AI-3：提交前风险扫描（Review 门；只读，纯本地零 AI）
   async scanCommitRisk(workspacePath: string) {
-    const report = await invoke<GitCommitRiskReport>('git_scan_commit_risk', {
+    const report = await callGitCap<GitCommitRiskReport>('scan_commit_risk', {
       workspacePath,
     })
     set((state) => ({

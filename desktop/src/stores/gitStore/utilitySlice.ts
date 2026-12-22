@@ -4,7 +4,7 @@
  * 负责 Git 工具方法：检查仓库、初始化、Blame 等
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { UtilitySlice } from './types'
 import { parseGitError } from './types'
 import type { GitBlameResult } from '@/types/git'
@@ -18,7 +18,7 @@ export const createUtilitySlice: UtilitySlice = (set, get) => ({
   // 检查是否为 Git 仓库
   async isRepository(workspacePath: string) {
     try {
-      return await invoke<boolean>('git_is_repository', { workspacePath })
+      return await callGitCap<boolean>('is_repository', { workspacePath })
     } catch {
       return false
     }
@@ -29,7 +29,7 @@ export const createUtilitySlice: UtilitySlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const commit = await invoke<string>('git_init_repository', {
+      const commit = await callGitCap<string>('init_repository', {
         workspacePath,
         initialBranch,
       })
@@ -50,7 +50,7 @@ export const createUtilitySlice: UtilitySlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<GitBlameResult>('git_blame_file', {
+      const result = await callGitCap<GitBlameResult>('blame_file', {
         workspacePath,
         filePath,
       })
@@ -66,7 +66,7 @@ export const createUtilitySlice: UtilitySlice = (set, get) => ({
   // P1：读取 reflog（branch 省略 = HEAD；一键恢复由 UI 调 checkoutCommit 完成）
   async getReflog(workspacePath: string, branch?: string | null, limit = 30) {
     try {
-      return await invoke<import('@/types/git').GitReflogEntry[]>('git_get_reflog', {
+      return await callGitCap<import('@/types/git').GitReflogEntry[]>('get_reflog', {
         workspacePath,
         branch: branch || null,
         limit,

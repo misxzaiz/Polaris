@@ -5,7 +5,6 @@
 
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::{AppError, Result};
@@ -16,7 +15,6 @@ use crate::services::data_root::data_root;
 
 const SERVER_NAME: &str = "polaris-ph-mcp";
 const SERVER_VERSION: &str = "0.1.0";
-const PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// 从 config 加载 PersonalHub 配置（W0-X1：不再回退内置公共项目，由用户自行配置）
 fn load_ph_config() -> PersonalHubConfig {
@@ -236,31 +234,6 @@ impl PhClient {
 // ============================================================================
 // JSON-RPC types
 // ============================================================================
-
-#[derive(Debug, Deserialize)]
-struct JsonRpcRequest {
-    jsonrpc: String,
-    id: Option<Value>,
-    method: String,
-    #[serde(default)]
-    params: Value,
-}
-
-#[derive(Debug, Serialize)]
-struct JsonRpcResponse<'a> {
-    jsonrpc: &'a str,
-    id: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    result: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<JsonRpcError>,
-}
-
-#[derive(Debug, Serialize)]
-struct JsonRpcError {
-    code: i32,
-    message: String,
-}
 
 // ============================================================================
 // Server loop

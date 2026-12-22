@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { Upload, Download, RefreshCw, AlertTriangle, ArrowUp, ArrowDown } from 'lucide-react'
 import { Button } from '@/components/Common/Button'
 import { useGitStore } from '@/stores/gitStore/index'
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import { PushDialog } from './PushDialog'
 import { useGitActiveWorkspace } from './useGitActiveWorkspace'
 import { useGitRepoStatus } from './useGitRepoStatus'
@@ -53,7 +53,7 @@ export function QuickActions({ hasChanges: _hasChanges, workspacePath: workspace
     setPullState({ type: 'pulling' })
 
     try {
-      const result = await invoke<{ success: boolean; fastForward: boolean; message?: string }>('git_pull', {
+      const result = await callGitCap<{ success: boolean; fastForward: boolean; message?: string }>('pull', {
         workspacePath: workspacePath,
         remoteName: 'origin',
         branchName: status?.branch || null,

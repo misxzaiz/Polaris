@@ -12,6 +12,10 @@ const mockInvoke = vi.fn()
 vi.mock('@/services/transport', () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
 }))
+vi.mock('@/services/gitCap', () => ({
+  callGitCap: (action: string, ...rest: unknown[]) => mockInvoke(action.startsWith('git_') ? action : `git_${action}`, ...rest),
+}))
+
 
 // Import after mocking
 import { createGitignoreSlice } from './gitignoreSlice'

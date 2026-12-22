@@ -4,7 +4,7 @@
  * 负责 Pull Request 相关操作
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { PRSlice } from './types'
 import { parseGitError } from './types'
 import type { PullRequest, CreatePROptions } from '@/types/git'
@@ -23,7 +23,7 @@ export const createPRSlice: PRSlice = (set, _get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const pr = await invoke<PullRequest>('git_create_pr', {
+      const pr = await callGitCap<PullRequest>('create_pr', {
         workspacePath,
         options,
       })
@@ -41,7 +41,7 @@ export const createPRSlice: PRSlice = (set, _get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const pr = await invoke<PullRequest>('git_get_pr_status', {
+      const pr = await callGitCap<PullRequest>('get_pr_status', {
         workspacePath,
         prNumber,
       })

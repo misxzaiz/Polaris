@@ -71,10 +71,13 @@ pub struct CapabilityInfo {
 #[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn router_dispatch(
+    app_handle: tauri::AppHandle,
     webview: tauri::Webview,
     state: tauri::State<'_, crate::AppState>,
     req: RouterDispatchRequest,
 ) -> Result<RouterDispatchResponse> {
+    let is_config_patch = req.target == "cap.config"
+        && req.payload.get("action").and_then(|v| v.as_str()) == Some("patch");
     let env = Envelope {
         id: MsgId(format!("ipc-{}", uuid::Uuid::new_v4())),
         // Source 由传输层（此处 = Tauri IPC 通道）注入，前端不可自填
@@ -135,6 +138,16 @@ pub async fn router_dispatch(
         Ok(v) => (true, Some(v), None),
         Err(e) => (false, None, Some(e)),
     };
+    // W5-D2：将原 `config_patch_via_bus` 副作用统一收进 `router_dispatch`，
+    // 桌面与 Web 共享同一条 cap.config 路径，消除双命令漂移。
+    if ok && is_config_patch {
+        if let Some(ref saved_val) = result {
+            if let Ok(saved_config) = serde_json::from_value::<crate::models::config::Config>(saved_val.clone()) {
+                crate::refresh_engine_configs(&state, saved_config.clone()).await;
+                crate::emit_config_changed(&app_handle, &saved_config).await;
+            }
+        }
+    }
     Ok(RouterDispatchResponse {
         msg_id: reply.msg_id.0,
         ok,

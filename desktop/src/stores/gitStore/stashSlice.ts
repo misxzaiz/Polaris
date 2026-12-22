@@ -4,7 +4,7 @@
  * 负责 Git Stash 管理：保存、应用、删除
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { StashSlice } from './types'
 import { parseGitError } from './types'
 import type { StashState } from './types'
@@ -30,7 +30,7 @@ export const createStashSlice: StashSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<string>('git_stash_save', {
+      const result = await callGitCap<string>('stash_save', {
         workspacePath,
         message: message || null,
         includeUntracked,
@@ -49,7 +49,7 @@ export const createStashSlice: StashSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_stash_pop', {
+      await callGitCap('stash_pop', {
         workspacePath,
         index: index ?? null,
       })
@@ -66,7 +66,7 @@ export const createStashSlice: StashSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_stash_apply', {
+      await callGitCap('stash_apply', {
         workspacePath,
         index: index ?? null,
       })
@@ -80,7 +80,7 @@ export const createStashSlice: StashSlice = (set, get) => ({
 
   // 查看 Stash patch 内容（P1：raw diff 文本）
   async stashShow(workspacePath: string, index?: number): Promise<string> {
-    return invoke<string>('git_stash_show', {
+    return callGitCap<string>('stash_show', {
       workspacePath,
       index: index ?? null,
     })
@@ -91,11 +91,11 @@ export const createStashSlice: StashSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_stash_drop', {
+      await callGitCap('stash_drop', {
         workspacePath,
         index,
       })
-      const stashList = await invoke<GitStashEntry[]>('git_stash_list', {
+      const stashList = await callGitCap<GitStashEntry[]>('stash_list', {
         workspacePath,
       })
       // P1.5 分片：keyed 写 + 旧镜像域保留（未迁移 UI）
@@ -113,7 +113,7 @@ export const createStashSlice: StashSlice = (set, get) => ({
   // 获取 Stash 列表
   async getStashList(workspacePath: string) {
     try {
-      const stashList = await invoke<GitStashEntry[]>('git_stash_list', {
+      const stashList = await callGitCap<GitStashEntry[]>('stash_list', {
         workspacePath,
       })
       // P1.5 分片：keyed 写 + 旧镜像域保留（未迁移 UI）

@@ -4,7 +4,7 @@
  * 负责 Cherry-pick 和 Revert 等高级 Git 操作
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { AdvancedSlice } from './types'
 import { parseGitError } from './types'
 import type { GitCherryPickResult, GitRevertResult } from '@/types/git'
@@ -20,7 +20,7 @@ export const createAdvancedSlice: AdvancedSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<GitCherryPickResult>('git_cherry_pick', {
+      const result = await callGitCap<GitCherryPickResult>('cherry_pick', {
         workspacePath,
         commitSha,
       })
@@ -41,7 +41,7 @@ export const createAdvancedSlice: AdvancedSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_cherry_pick_abort', {
+      await callGitCap('cherry_pick_abort', {
         workspacePath,
       })
 
@@ -60,7 +60,7 @@ export const createAdvancedSlice: AdvancedSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<GitCherryPickResult>('git_cherry_pick_continue', {
+      const result = await callGitCap<GitCherryPickResult>('cherry_pick_continue', {
         workspacePath,
       })
 
@@ -80,7 +80,7 @@ export const createAdvancedSlice: AdvancedSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<GitRevertResult>('git_revert', {
+      const result = await callGitCap<GitRevertResult>('revert', {
         workspacePath,
         commitSha,
       })
@@ -101,7 +101,7 @@ export const createAdvancedSlice: AdvancedSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_revert_abort', {
+      await callGitCap('revert_abort', {
         workspacePath,
       })
 
@@ -120,7 +120,7 @@ export const createAdvancedSlice: AdvancedSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const result = await invoke<GitRevertResult>('git_revert_continue', {
+      const result = await callGitCap<GitRevertResult>('revert_continue', {
         workspacePath,
       })
 
@@ -140,7 +140,7 @@ export const createAdvancedSlice: AdvancedSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_reset', {
+      await callGitCap('reset', {
         workspacePath,
         mode,
         commitSha,

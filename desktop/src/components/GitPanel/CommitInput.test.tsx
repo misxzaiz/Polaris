@@ -13,6 +13,10 @@ vi.mock('@/services/transport', () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
   currentMode: 'tauri',
 }))
+vi.mock('@/services/gitCap', () => ({
+  callGitCap: (action: string, args?: unknown) => invokeMock(action.startsWith('git_') ? action : `git_${action}`, args),
+}))
+
 
 const openCommitMessageChatMock = vi.fn()
 vi.mock('@/services/commitMessageChat', () => ({

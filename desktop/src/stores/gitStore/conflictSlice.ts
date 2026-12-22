@@ -11,7 +11,7 @@
  * 数据域按 wsPath 分片（对齐 P1.5 sharded 约定），多面板/多仓互不覆盖。
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { ConflictSlice } from './types'
 import { parseGitError } from './types'
 import type { GitSequenceState } from '@/types/git'
@@ -29,7 +29,7 @@ export const createConflictSlice: ConflictSlice = (set, get) => ({
   // 拉取某 workspace 的序列操作状态（失败置空态不抛错，表格显示空态）
   async getConflictState(workspacePath: string) {
     try {
-      const state = await invoke<GitSequenceState>('git_get_conflict_state', {
+      const state = await callGitCap<GitSequenceState>('get_conflict_state', {
         workspacePath,
       })
       set({
@@ -60,7 +60,7 @@ export const createConflictSlice: ConflictSlice = (set, get) => ({
   // 写类解决：编辑器拼合结果 / 删类「保留修改」文本 → 写盘 + add（stage0 取代冲突 stages）
   async resolveConflictFile(workspacePath: string, filePath: string, content: string) {
     try {
-      await invoke('git_resolve_conflict_file', {
+      await callGitCap('resolve_conflict_file', {
         workspacePath,
         filePath,
         content,
@@ -76,7 +76,7 @@ export const createConflictSlice: ConflictSlice = (set, get) => ({
   // 删类解决：接受删除（删盘上文件 + 移除 index 冲突 stages）
   async removeConflictFile(workspacePath: string, filePath: string) {
     try {
-      await invoke('git_resolve_conflict_file', {
+      await callGitCap('resolve_conflict_file', {
         workspacePath,
         filePath,
         remove: true,
@@ -92,7 +92,7 @@ export const createConflictSlice: ConflictSlice = (set, get) => ({
   // 整文件取舍：还原指定侧 stage 内容（binary / delete-modify 的「保留某侧」）
   async checkoutConflictSide(workspacePath: string, filePath: string, side: 'ours' | 'theirs') {
     try {
-      await invoke('git_resolve_conflict_file', {
+      await callGitCap('resolve_conflict_file', {
         workspacePath,
         filePath,
         side,

@@ -12,7 +12,7 @@
  * 只读动作，不进操作流水/撤销快照。
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { ConflictPredictSlice } from './types'
 import { parseGitError } from './types'
 import type { GitConflictPrediction } from '@/types/git'
@@ -30,7 +30,7 @@ export const createConflictPredictSlice: ConflictPredictSlice = (set, get) => ({
   // 预测某 workspace 的冲突风险（branch 缺省 = 当前 HEAD 分支）
   async predictConflicts(workspacePath: string, branch?: string) {
     try {
-      const prediction = await invoke<GitConflictPrediction>('git_predict_conflicts', {
+      const prediction = await callGitCap<GitConflictPrediction>('predict_conflicts', {
         workspacePath,
         ...(branch != null && branch.trim() ? { branch } : {}),
       })

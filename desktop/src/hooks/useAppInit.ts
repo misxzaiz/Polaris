@@ -21,7 +21,7 @@ import { useTerminalStore } from '@/stores/terminalStore';
 import { usePluginStore } from '@/stores/pluginStore';
 import { usePluginServiceStore } from '@/stores/pluginServiceStore';
 import { sessionStoreManager } from '@/stores/conversationStore';
-import { bootstrapEngines } from '../core/engine-bootstrap';
+import { useEngineMetadataStore } from '@/stores/engineMetadataStore';
 import { voiceNotificationService } from '@/services/voiceNotificationService';
 import { discoverInstalledPlugins } from '@/services/pluginDiscoveryService';
 import { pluginServiceManager } from '@/services/pluginServiceManager';
@@ -118,8 +118,11 @@ export function useAppInit({ onNoWorkspaces }: UseAppInitOptions) {
 
     if (signal?.aborted) return;
 
-    setInitPhase('正在初始化 AI 引擎...');
-    await bootstrapEngines(defaultEngine);
+    setInitPhase('正在加载引擎元数据...');
+    const metaStore = useEngineMetadataStore.getState();
+    if (!metaStore.loaded) {
+      await metaStore.load();
+    }
 
     // 核心对话区已可交互，立即释放启动遮罩
     setInitPhase('准备就绪');

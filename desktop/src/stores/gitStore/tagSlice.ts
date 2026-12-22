@@ -4,7 +4,7 @@
  * 负责标签管理：创建、删除、获取列表
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { TagSlice } from './types'
 import { parseGitError } from './types'
 import type { TagState } from './types'
@@ -32,7 +32,7 @@ export const createTagSlice: TagSlice = (set, get) => ({
     }
 
     try {
-      const tags = await invoke<GitTag[]>('git_get_tags', {
+      const tags = await callGitCap<GitTag[]>('get_tags', {
         workspacePath,
       })
 
@@ -50,7 +50,7 @@ export const createTagSlice: TagSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const tag = await invoke<GitTag>('git_create_tag', {
+      const tag = await callGitCap<GitTag>('create_tag', {
         workspacePath,
         name,
         commitish: commitish || null,
@@ -73,7 +73,7 @@ export const createTagSlice: TagSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      await invoke('git_delete_tag', {
+      await callGitCap('delete_tag', {
         workspacePath,
         name,
       })

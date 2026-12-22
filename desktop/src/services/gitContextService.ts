@@ -4,6 +4,7 @@
  */
 
 import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { CommitContextChip, DiffContextChip } from '@/types/context';
 import type { GitDiffEntry } from '@/types/git';
 import { createLogger } from '@/utils/logger';
@@ -66,7 +67,7 @@ export async function getGitCommits(
 ): Promise<GitCommit[]> {
   try {
     // Use the IPC bridge command (git_get_log) instead of plugin:git
-    const result = await invoke<unknown[]>('git_get_log', {
+    const result = await callGitCap<unknown[]>('get_log', {
       workspacePath: workDir,
     });
     // Map the result to GitCommit format
@@ -151,7 +152,7 @@ export async function getGitDiffStats(
  */
 export async function getGitStatus(workDir: string): Promise<GitStatus | null> {
   try {
-    const result = await invoke<Record<string, unknown>>('git_get_status', {
+    const result = await callGitCap<Record<string, unknown>>('get_status', {
       workspacePath: workDir,
     });
     return {

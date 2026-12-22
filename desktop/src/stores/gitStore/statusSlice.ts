@@ -4,7 +4,7 @@
  * 负责状态管理、Diff 操作和 UI 状态
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { StatusSlice } from './types'
 import { parseGitError } from './types'
 import type { GitDiffEntry, GitDiscoveredRepo } from '@/types/git'
@@ -53,7 +53,7 @@ export const createStatusSlice: StatusSlice = (set, get) => ({
 
     try {
       log.debug('Calling git_get_status', { workspacePath })
-      const status = await invoke<import('@/types/git').GitRepositoryStatus>('git_get_status', {
+      const status = await callGitCap<import('@/types/git').GitRepositoryStatus>('get_status', {
         workspacePath,
       })
 
@@ -124,7 +124,7 @@ export const createStatusSlice: StatusSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const diffs = await invoke<GitDiffEntry[]>('git_get_diffs', {
+      const diffs = await callGitCap<GitDiffEntry[]>('get_diffs', {
         workspacePath,
         baseCommit,
       })
@@ -151,7 +151,7 @@ export const createStatusSlice: StatusSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const diffs = await invoke<GitDiffEntry[]>('git_get_worktree_diff', {
+      const diffs = await callGitCap<GitDiffEntry[]>('get_worktree_diff', {
         workspacePath,
       })
 
@@ -176,7 +176,7 @@ export const createStatusSlice: StatusSlice = (set, get) => ({
     set({ isLoading: true, error: null })
 
     try {
-      const diffs = await invoke<GitDiffEntry[]>('git_get_index_diff', {
+      const diffs = await callGitCap<GitDiffEntry[]>('get_index_diff', {
         workspacePath,
       })
 
@@ -199,7 +199,7 @@ export const createStatusSlice: StatusSlice = (set, get) => ({
   // 获取单个文件在工作区的 Diff
   async getWorktreeFileDiff(workspacePath: string, filePath: string) {
     try {
-      return await invoke<GitDiffEntry>('git_get_worktree_file_diff', {
+      return await callGitCap<GitDiffEntry>('get_worktree_file_diff', {
         workspacePath,
         filePath,
       })
@@ -211,7 +211,7 @@ export const createStatusSlice: StatusSlice = (set, get) => ({
   // 获取单个文件在暂存区的 Diff
   async getIndexFileDiff(workspacePath: string, filePath: string) {
     try {
-      return await invoke<GitDiffEntry>('git_get_index_file_diff', {
+      return await callGitCap<GitDiffEntry>('get_index_file_diff', {
         workspacePath,
         filePath,
       })
@@ -224,7 +224,7 @@ export const createStatusSlice: StatusSlice = (set, get) => ({
   async discoverRepositories(workspacePath: string, maxDepth?: number) {
     set({ isDiscovering: true })
     try {
-      const repos = await invoke<GitDiscoveredRepo[]>('git_discover_repositories', {
+      const repos = await callGitCap<GitDiscoveredRepo[]>('discover_repositories', {
         workspacePath,
         maxDepth,
       })

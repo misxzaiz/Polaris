@@ -10,7 +10,7 @@
  * 数据域按 wsPath 分片（对齐 P1.5 sharded 约定），双面板/多仓互不覆盖。
  */
 
-import { invoke } from '@/services/transport'
+import { callGitCap } from '@/services/gitCap'
 import type { OperationsSlice } from './types'
 import { parseGitError } from './types'
 import type { GitOperationEntry } from '@/types/git'
@@ -28,7 +28,7 @@ export const createOperationsSlice: OperationsSlice = (set, get) => ({
   // 拉取某 workspace 的操作流水（倒序，上限 50/ws）
   async getOperations(workspacePath: string) {
     try {
-      const entries = await invoke<GitOperationEntry[]>('git_get_operations', {
+      const entries = await callGitCap<GitOperationEntry[]>('get_operations', {
         workspacePath,
       })
       // P1.5 分片：keyed 写 + 旧镜像域保留
@@ -50,7 +50,7 @@ export const createOperationsSlice: OperationsSlice = (set, get) => ({
   async clearOperations(workspacePath: string) {
     set({ isLoading: true, error: null })
     try {
-      await invoke('git_clear_operations', {
+      await callGitCap('clear_operations', {
         workspacePath,
       })
       // 清空后本地置空（后端已记录「清空操作流水」一条，后续事件会补上来）
