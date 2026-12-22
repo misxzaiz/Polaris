@@ -138,6 +138,46 @@ test('删除会话同步剔除窗口集合', async () => {
   assert.deepEqual(ctrl.state.windowedSessionIds, [b.id], '删除会话后窗口集合同步剔除');
 });
 
+test('切走会话时窗口缓存同步最新消息（内容缺失回归）', async () => {
+  installNodeGlobals();
+  const repo = makeRepo();
+  const a = createSession('A');
+  const b = createSession('B');
+  a.messages.push({ id: 'm1', role: 'user', at: 1, content: '旧消息' });
+  await repo.put(a);
+  await repo.put(b);
+  const ctrl = new AppController();
+  const kv = memKv();
+  globalThis.fetch = async () => new Response('{}', { status: 404 });
+  await ctrl.init(repo, kv);
+
+  // A 激活并开窗，B 开窗（B 触发懒加载缓存）
+  await ctrl.selectSession(a.id);
+  ctrl.toggleWindowedSession(a.id);
+  ctrl.toggleWindowedSession(b.id);
+
+  // 激活期间 A 新增消息（模拟 state.messages 更新后的切走场景）
+  // 直接预置 B 的缓存（旧数据），然后激活 A 发消息，切到 B，再验证 A 的缓存被覆盖为最新
+  await ctrl.selectSession(b.id); // B 激活触发 A 缓存写入（含旧消息）
+  const cachedA_old = ctrl.state.messagesBySession[a.id];
+  assert.ok(Array.isArray(cachedA_old), 'A 应有窗口缓存');
+
+  // 激活 A，往 state.messages 塞新消息（模拟激活期间新内容），再切走
+  await ctrl.selectSession(a.id);
+  ctrl.store.set((s) => ({
+    messages: [...s.messages, { id: 'm2', role: 'user', at: 2, content: '激活期间新消息' }],
+  }));
+  await ctrl.selectSession(b.id);
+
+  const cachedA_new = ctrl.state.messagesBySession[a.id];
+  assert.ok(cachedA_new, '切走后 A 缓存应存在');
+  assert.ok(
+    cachedA_new.some((m) => m.id === 'm2'),
+    '切走时 A 缓存必须覆盖为最新消息（旧缓存不跳过）——窗口格内容缺失回归',
+  );
+  assert.ok(cachedA_new.length >= (cachedA_old?.length ?? 0), '缓存消息数不应减少');
+});
+
 test('新会话 send 自动加入窗口集合；历史恢复（selectSession）不自动加入', async () => {
   installNodeGlobals();
   const repo = makeRepo();

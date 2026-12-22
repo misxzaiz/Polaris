@@ -2599,28 +2599,36 @@ export class AppController {
     this.kv.set(LAST_KEY, id);
     const insight = this.computeSessionInsight(doc);
     const loadedStudy = await loadStudyState(this.studyKv(), id).catch(() => null);
-    this.store.set((s) => ({
-      sessionId: id,
-      messages: doc.messages,
-      turn: s.turns[id] ?? null,
-      queuedTexts: s.queuedBySession[id] ?? [],
-      novelState: s.novelBySession[id] ?? IDLE_NOVEL,
-      studyActive: !!doc.studyMode,
-      studyState: loadedStudy,
-      activeWorkMode: doc.workMode === 'computer' ? 'computer' : 'general',
-      activeComputerWorkspace: doc.computerWorkspace ?? '',
-      ctxBySession: { ...s.ctxBySession, [id]: insight },
-      drawerOpen: false,
-      page: 'chat',
-      // 切走的旧会话若在多窗口集合中，缓存其消息供轮播格渲染（已有缓存则不覆盖——终态回写优先）
-      ...(s.sessionId && s.sessionId !== id && s.windowedSessionIds.includes(s.sessionId) && !s.messagesBySession[s.sessionId]
-        ? { messagesBySession: { ...s.messagesBySession, [s.sessionId]: [...s.messages] } }
-        : {}),
-      // 切入的会话此后走 messages 主字段，清掉其窗口缓存
-      ...(s.messagesBySession[id]
-        ? (() => { const next = { ...s.messagesBySession }; delete next[id]; return { messagesBySession: next }; })()
-        : {}),
-    }));
+    this.store.set((s) => {
+      // 统一计算窗口消息缓存（一次合并，避免两个 spread 都产 messagesBySession 键时后者覆盖前者）：
+      // 1) 切走的旧会话若在窗口集合中，用其最新消息覆盖缓存——激活期间 state.messages
+      //    永远是该会话最新权威数据；若因已有缓存而跳过，窗口格会停留旧内容（内容缺失）
+      // 2) 切入的会话此后走 messages 主字段，清掉其窗口缓存
+      let messagesBySession = s.messagesBySession;
+      if (s.sessionId && s.sessionId !== id && s.windowedSessionIds.includes(s.sessionId)) {
+        messagesBySession = { ...messagesBySession, [s.sessionId]: [...s.messages] };
+      }
+      if (messagesBySession[id]) {
+        const next = { ...messagesBySession };
+        delete next[id];
+        messagesBySession = next;
+      }
+      return {
+        sessionId: id,
+        messages: doc.messages,
+        turn: s.turns[id] ?? null,
+        queuedTexts: s.queuedBySession[id] ?? [],
+        novelState: s.novelBySession[id] ?? IDLE_NOVEL,
+        studyActive: !!doc.studyMode,
+        studyState: loadedStudy,
+        activeWorkMode: doc.workMode === 'computer' ? 'computer' : 'general',
+        activeComputerWorkspace: doc.computerWorkspace ?? '',
+        ctxBySession: { ...s.ctxBySession, [id]: insight },
+        drawerOpen: false,
+        page: 'chat',
+        messagesBySession,
+      };
+    });
     // 切走的旧会话若无缓存（如新开窗后从未激活过），懒加载补上
     if (prevId) void this.ensureSessionMessagesCached(prevId);
   }
