@@ -264,9 +264,11 @@ function EmptyState(): React.JSX.Element {
 
 /** 多窗口轮播格：非居中会话的轻量预览（标题/最近消息/流式与审批状态点/关闭/置顶标记），不加载全量消息 */
 function WindowCell(props: { sid: string; onClose: () => void; onOpen: () => void }): React.JSX.Element | null {
-  const meta = useStore(app.store, (s) => s.sessions.find((x) => x.id === props.sid) ?? null);
+  // selector 只取稳定引用（数组本身），find 投影放到组件体内 —— selector 返回新对象会打爆快照比较
+  const sessions = useStore(app.store, (s) => s.sessions);
   const turn = useStore(app.store, (s) => s.turns[props.sid] ?? null);
   const awaiting = useStore(app.store, (s) => s.awaitingInteractiveBySession[props.sid] ?? null);
+  const meta = sessions.find((x) => x.id === props.sid) ?? null;
   if (!meta) return null;
   const preview = meta.preview || (turn?.text ? turn.text.replace(/\s+/g, ' ').slice(0, 120) : '（暂无消息）');
   return (
@@ -333,12 +335,14 @@ export function ChatScreen(): React.JSX.Element {
   const activeTurn = sessionId ? turns[sessionId] ?? null : null;
   const bgStreamingCount = Object.keys(turns).filter((id) => id !== sessionId).length;
 
-  // 多窗口轮播集合：按会话列表排序（置顶优先 + updatedAt 降序）取窗口集合内的会话
-  const windowedSessions = useStore(app.store, (s) => {
-    if (!s.windowedSessionIds.length) return [];
-    const set = new Set(s.windowedSessionIds);
-    return s.sessions.filter((x) => set.has(x.id));
-  });
+  // 多窗口轮播集合：selector 只取稳定引用（ids / sessions 均为 state 既有对象），
+  // 过滤投影放 useMemo —— selector 返回新数组会打爆 useSyncExternalStore 快照比较（React #185）
+  const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
+  const windowedSessions = useMemo(() => {
+    if (!windowedIds.length) return [];
+    const set = new Set(windowedIds);
+    return sessions.filter((x) => set.has(x.id));
+  }, [windowedIds, sessions]);
   const pagerMode = windowedSessions.length > 1;
   const pagerRef = useRef<HTMLDivElement>(null);
   const pagerAlignRef = useRef<() => void>(() => {});
@@ -360,11 +364,19 @@ export function ChatScreen(): React.JSX.Element {
     if (pagerMode) pagerAlignRef.current();
   }, [pagerIndex, pagerMode, windowedSessions.length]);
 
+  // 滚动停格提交：等滚动静默 140ms 后再按四舍五入格位切换激活会话，
+  // 避免平滑滚动/拖拽中途的中间格位提交与对齐 effect 互相触发
+  const pagerScrollTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(pagerScrollTimer.current), []);
   const onPagerScroll = (e: React.UIEvent<HTMLDivElement>): void => {
+    if (!pagerMode) return;
     const el = e.currentTarget;
-    const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
-    const target = windowedSessions[idx];
-    if (target && target.id !== sessionId) void app.selectSession(target.id);
+    clearTimeout(pagerScrollTimer.current);
+    pagerScrollTimer.current = setTimeout(() => {
+      const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
+      const target = windowedSessions[idx];
+      if (target && target.id !== app.state.sessionId) void app.selectSession(target.id);
+    }, 140);
   };
 
   // 跨会话待办检测：后台有会话正在等用户审批或填写交互表单
