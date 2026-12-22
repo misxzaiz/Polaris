@@ -4,10 +4,13 @@
 > **适用范围**：`desktop/`（桌面全功能工作台）、`lite/`（轻量插件化 Web 工作台）、`phone/`（本地优先独立手机端）  
 > **核心方针**：**取三端精华、大胆取舍去重、按波次单卡闭环**——避免一次性摊大饼导致哪一端都没有做好。
 >
-> **当前进度快照（Wave 0：10 / 10 全部完成 ✅，已发布 Desktop `v11.3.1` & Lite `lite-v0.4.8`）**：
-> - ✅ Wave 0 全部完成：`W0-X1`、`W0-D1`、`W0-D2`、`W0-D3`、`W0-D4`、`W0-L1`、`W0-L2`、`W0-L3`、`W0-L4`、`W0-L5`
-> - 🎯 下一波候选：Wave 1（Lite 交互深度翻新 `W1-L1`~`W1-L4`）或 Wave 2（Polaris Link v1 三端最小闭环 `W2-X1` 起步）
-
+> **当前进度快照（Wave 0 ~ Wave 5：36 / 36 全部收官 ✅，已发布 Desktop `v11.4.0` · Lite `lite-v0.5.0` · Phone `phone-v12.1.0`）**：
+> - ✅ Wave 0（10/10）：安全止血、鉴权升级、Lite 10 项急救、默认 Supabase 凭据清零
+> - ✅ Wave 1（4/4）：Lite 桌面壳层减噪/左右栏折叠、Markdown 嵌套/高亮、首用 30s 模型引导
+> - ✅ Wave 2（6/6）：Polaris Link v1 双向桥（Desktop/Lite/Phone）与移动壳温和收敛
+> - ✅ Wave 3（6/6）：`packages/{ai-core,chat-ui,map-engine,browser-scripts}` 共享内核 + 跨端记忆/会话/活会话审批
+> - ✅ Wave 4（5/5）：Desktop 统一宿主门面、`manifest ∩ grants`、统一注册表底座、沙箱双车道与原生扩展发现
+> - ✅ Wave 5（5/5）：Desktop 统一 `router_dispatch`、清理死前端引擎层与隐式 `git_` 拦截、Phone 子控制器模块化
 ---
 
 ## 一、愿景宣言与执行铁律
@@ -218,7 +221,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 
 ### Wave 1：Lite 交互与视觉深度翻新（4 张）
 
-#### `[ ] W1-L1` [Lite] 桌面端壳层减噪与真实左右栏折叠
+#### `[x] W1-L1` [Lite] 桌面端壳层减噪与真实左右栏折叠
 - **优先级 / 体量**：P1 / M（1 天）｜**前置**：`W0-L3`
 - **做什么**：
   1. 桌面端默认隐藏冗余 `FloatingOrbs`（替换为内联确认并修 `PAGE_KEY` 持久化）；
@@ -227,7 +230,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不改移动端抽屉手势。
 - **验收标准**：桌面端可一键收放左右栏并持久化，无遮挡悬浮球，tab 条不再白白浪费 88px。
 
-#### `[ ] W1-L2` [Lite] 面板双轨状态收敛与移动端景深修复
+#### `[x] W1-L2` [Lite] 面板双轨状态收敛与移动端景深修复
 - **优先级 / 体量**：P1 / M（1~1.5 天）｜**前置**：`W1-L1`
 - **做什么**：
   1. 收敛 `SlotOutlet` 与 `WorkspaceTree` 状态职责，补「双击分隔条复位」与「恢复默认布局」；
@@ -236,7 +239,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不做复杂多窗 IDE 拖拽网格。
 - **验收标准**：刷新后布局与激活面板一致；全屏仅 1 份组件实例；移动端抽屉遮罩层次清晰。
 
-#### `[ ] W1-L3` [Lite] 对话流 Markdown 阅读体验与视觉细节统一
+#### `[x] W1-L3` [Lite] 对话流 Markdown 阅读体验与视觉细节统一
 - **优先级 / 体量**：P1 / M（1.5 天）｜**前置**：`W0-L1`
 - **做什么**：
   1. 升级 `markdown-parse.ts` / `markdown.tsx`：动态懒载代码语法高亮（带语言标+复制）、补齐嵌套列表/任务列表/图片/数学公式；
@@ -245,7 +248,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：高亮语言包严禁进入首屏主 chunk。
 - **验收标准**：重复 `---`/多级列表无 key warning；代码块带高亮；首屏 gzip 增幅 < 15KB。
 
-#### `[ ] W1-L4` [Lite] 首次登录零模型引导与输入微交互打磨
+#### `[x] W1-L4` [Lite] 首次登录零模型引导与输入微交互打磨
 - **优先级 / 体量**：P1 / S（1 天）｜**前置**：`W0-L1`
 - **做什么**：
   1. 无可用 Provider 时在空态直接渲染内联「30 秒配置模型」快捷卡；
@@ -257,7 +260,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 
 ### Wave 2：Polaris Link v1 — 三端最小闭环与移动壳收敛（6 张）
 
-#### `[ ] W2-X1` [跨端协议] 定稿 `Polaris Link v1` 配对与双向桥规范
+#### `[x] W2-X1` [跨端协议] 定稿 `Polaris Link v1` 配对与双向桥规范
 - **优先级 / 体量**：P0（Wave 2 门户）/ S（0.5~1 天）｜**前置**：`W0-D2`
 - **做什么**：单文件定稿 4 块协议契约：
   1. `POST /api/link/pair { code, deviceName, platform }` → 换发高熵 Bearer + 主机能力集声明；
@@ -267,19 +270,19 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不自建公网中继云（跨网用 Tailscale / TLS 反代）。
 - **验收标准**：三端共享同一份请求/响应 JSON Schema 与错误码表，全程零 URL query 明文 token。
 
-#### `[ ] W2-L1` [Lite] Lite Server 挂载 `/api/companion/*` 兼容适配插件
+#### `[x] W2-L1` [Lite] Lite Server 挂载 `/api/companion/*` 兼容适配插件
 - **优先级 / 体量**：P1 / M（1 天）｜**前置**：`W2-X1`
 - **做什么**：新增薄插件 `companion-bridge`，复用到 Lite 既有鉴权/文件/执行能力，暴露 `/api/link/pair` + `/api/companion/*` + 6 位配对码/QR 生成。
 - **不做什么**：不重写底层文件与进程执行器。
 - **验收标准**：Phone 通过 6 位配对码直连 Lite，跑通 `ping/fs/exec/jobs`。
 
-#### `[ ] W2-D1` [Desktop] Desktop `polaris-web` 挂载 `/api/companion/*` 兼容适配层
+#### `[x] W2-D1` [Desktop] Desktop `polaris-web` 挂载 `/api/companion/*` 兼容适配层
 - **优先级 / 体量**：P1 / M（1~1.5 天）｜**前置**：`W2-X1`、`W0-D2`
 - **做什么**：在 `desktop/src-tauri/src/web/` 挂载 `/api/link/pair` 与 `/api/companion/*`，内部全部走 `RouterBus`（`cap.fs`/`cap.bash`/`cap.git`），继承权限门与哈希链审计。
 - **不做什么**：不新增旧 Tauri command，不绕过 `RouterBus`。
 - **验收标准**：Phone 无需另起 `companion.mjs` 即可直连操作 Desktop 工作区，所有调用进入审计日志；双 `cargo check` 全绿。
 
-#### `[ ] W2-P1` [Phone] 升级多主机列表 `hosts[]` 与安全配对流程
+#### `[x] W2-P1` [Phone] 升级多主机列表 `hosts[]` 与安全配对流程
 - **优先级 / 体量**：P1 / M（1 天）｜**前置**：`W2-X1`
 - **做什么**：
   1. `settings.computer` 升级为 `hosts: HostProfile[]`（支持同时绑定 Desktop / Lite / 独立 Companion 并按会话切换，旧配置自动迁移）；
@@ -287,7 +290,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：本卡不做会话同步（留给 `W3-X4`）。
 - **验收标准**：多主机切换与旧配置迁移单测全绿；`npm run typecheck && npm test` 通过。
 
-#### `[ ] W2-P2` [Phone + Lite/Desktop] 打通「电脑 AI 调用手机」反向能力通道
+#### `[x] W2-P2` [Phone + Lite/Desktop] 打通「电脑 AI 调用手机」反向能力通道
 - **优先级 / 体量**：P1 / M（2 天）｜**前置**：`W2-P1`、`W2-L1`（或 `W2-D1`）
 - **做什么**：
   1. `phone/` 新增独立 `phone-link-client.ts`（不写入 `controller.ts`）：显式授权开启后由 Phone 主动外连主机（SSE + 35s 轮询），`LocalServer.java` 死守 `127.0.0.1`；
@@ -296,7 +299,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：严禁默认静默开启远控，必须有常驻状态条与一键断连。
 - **验收标准**：电脑 AI 成功调手机截屏/读通知；Phone 一键关授权后主机立即报错拒绝。
 
-#### `[ ] W2-X2` [移动壳收敛] 归档 `desktop/polaris-mobile` 并停止投入 `lite/android`
+#### `[x] W2-X2` [移动壳收敛] 归档 `desktop/polaris-mobile` 并停止投入 `lite/android`
 - **优先级 / 体量**：P2 / S（0.5~1 天）｜**前置**：`W2-P1`、`W2-P2`
 - **做什么**：
   1. 清理 `desktop/src/services/transport/index.ts:168` 死调用 `get_server_config` 与 `MobileConnectionGate.tsx:148` `md5Hex` 竞态，正式归档 `desktop/polaris-mobile`；
@@ -308,7 +311,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 
 ### Wave 3：取精华抽共享内核 & 跨端渐进同步（6 张）
 
-#### `[ ] W3-X1` [共享内核] 建 `packages/ai-core`，统一 `lite` + `phone` AI 底层与多 Key 容灾
+#### `[x] W3-X1` [共享内核] 建 `packages/ai-core`，统一 `lite` + `phone` AI 底层与多 Key 容灾
 - **优先级 / 体量**：P1 / M（2 天）｜**前置**：Wave 0~1 完成
 - **做什么**：
   1. 从 `phone/src/core/` 与 `lite/plugins/{shared,engine-kit}` 抽离零依赖纯 TS 包 **`packages/ai-core`**：`sse`、`usage`、`context-compact`、`provider-keys`（多 Key 池 + 状态码分层冷却 + 首包后禁切护栏）、`providers/{openai,anthropic}`；
@@ -316,7 +319,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不强迫三端合并 `node_modules` 或更换包管理器（保持纯源码/独立构建导入）；不动 Desktop Rust `services/proxy/`。
 - **验收标准**：`phone` 与 `lite` 共跑同一套 429/401/断流重连单测矩阵全绿。
 
-#### `[ ] W3-X2` [共享 UI] 建 `packages/chat-ui` + 共享 11 套无 `eval` 交互面板模板
+#### `[x] W3-X2` [共享 UI] 建 `packages/chat-ui` + 共享 11 套无 `eval` 交互面板模板
 - **优先级 / 体量**：P1 / M（2 天）｜**前置**：`W1-L3`
 - **做什么**：
   1. 抽离 `lite` 与 `phone` 1:1 复制漂移的核心对话组件（`FollowupChips`、`ContextMeter`、`InteractiveCard`、`HtmlPreviewCard`、`SandboxedAppFrame`、`panel-templates` 11 套模板 + `SAFE_EXPR_RUNTIME`）至 **`packages/chat-ui`**；
@@ -324,7 +327,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不引入 `eval`/`new Function`；不强行把 Desktop 整个 `ChatInput`（2,197 行）塞进共享包。
 - **验收标准**：同一份 `templateId: "dashboard"` JSON 在三端零报错渲染；Lite 与 Phone 消除重复预览/交互卡实现。
 
-#### `[ ] W3-X3` [共享脚本] 建 `packages/browser-scripts` 并推进高频业务单源化（第一批）
+#### `[x] W3-X3` [共享脚本] 建 `packages/browser-scripts` 并推进高频业务单源化（第一批）
 - **优先级 / 体量**：P2 / M（1.5 天）｜**前置**：`W3-X1`
 - **做什么**：
   1. 将 Desktop `commands/browser_scripts.rs` 与 Phone `BrowserEngine.java` 里手写的 DOM 探测/操作 JS 抽为单源 `packages/browser-scripts`；
@@ -332,7 +335,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不一次搬运全部 20 个业务面板（`pocket-ledger` / `study-buddy` / `house` 留作后续独立外移卡）。
 - **验收标准**：Desktop 与 Phone 浏览器注入脚本来自同一文件构建产物；地图与 Token 统计单测全绿。
 
-#### `[ ] W3-X4` [共享内核] 抽提「动静分离长期记忆引擎」并打通三端记忆同步
+#### `[x] W3-X4` [共享内核] 抽提「动静分离长期记忆引擎」并打通三端记忆同步
 - **优先级 / 体量**：P1 / M（2 天）｜**前置**：`W2-L1`、`W3-X1`
 - **做什么**：
   1. 将 `phone/src/core/memory/` 抽入 `packages/ai-core/memory`（替代 `lite/plugins/long-memory` 2,051 行平行实现）；
@@ -341,7 +344,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不做整库覆盖导入导出。
 - **验收标准**：Phone 新增偏好同步后 Lite/Desktop 立即生效；离线双端改不同项合并无损；抓包确认 `secret` 绝不出端。
 
-#### `[ ] W3-X5` [跨端同步] 打通「会话增量同步 + 媒体按需懒拉」
+#### `[x] W3-X5` [跨端同步] 打通「会话增量同步 + 媒体按需懒拉」
 - **优先级 / 体量**：P1 / L（2~3 天）｜**前置**：`W2-P1`、`W3-X4`
 - **做什么**：
   1. 以 Lite `chat-store` 的 `baseVersion` 乐观锁 + `sinceIndex` + `prefixFingerprint` 作为三端统一增量会话同步协议；
@@ -350,7 +353,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：第一版不做同毫秒协同 CRDT 文本编辑。
 - **验收标准**：离线多轮对话重连后仅增量传输；图片附件不随 JSON 重复传 base64。
 
-#### `[ ] W3-X6` [跨端接力] 活会话实时观看与跨端工具审批
+#### `[x] W3-X6` [跨端接力] 活会话实时观看与跨端工具审批
 - **优先级 / 体量**：P2 / M（2 天）｜**前置**：`W3-X5`
 - **做什么**：
   1. Phone 接入 Lite `agent-runner` 的 `GET /api/agent/events`（`Last-Event-Id` 续传）与 `POST /api/agent/approve`/`interactive`；
@@ -362,7 +365,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 
 ### Wave 4：Desktop 插件系统现代化改造（参考 Lite + 补 Phone 沙箱，5 张）
 
-#### `[ ] W4-DP1` [Desktop 插件] 用 `importmap` + 标准 ESM Shim 替换 Blob 词法重写
+#### `[x] W4-DP1` [Desktop 插件] 用 `importmap` + 标准 ESM Shim 替换 Blob 词法重写
 - **优先级 / 体量**：P1 / M（1.5~2 天）｜**前置**：无（可独立推进）
 - **做什么**：
   1. 参考 Lite `externalPlugins.ts` + `esm-shim.mjs`，为 Desktop 注入 `<script type="importmap">` 统一映射 `react`、`react-dom`、`react-dom/client`、`react/jsx-runtime`；
@@ -370,7 +373,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不改变外部插件 `plugin.json` 基本字段，保持现有 `Polaris-plugin` 已发布包平滑兼容（或提供兼容加载回退）。
 - **验收标准**：使用 `createPortal` / `useReducer` 的外部插件零报错加载；`reactImportRewrite.ts` 可下线；`pnpm typecheck && pnpm test:run` 全绿。
 
-#### `[ ] W4-DP2` [Desktop 插件] 落地前端 per-plugin `HostApi` 与 `<DataRoot>/grants.json` 授权交集
+#### `[x] W4-DP2` [Desktop 插件] 落地前端 per-plugin `HostApi` 与 `<DataRoot>/grants.json` 授权交集
 - **优先级 / 体量**：P1 / M（1.5 天）｜**前置**：`W4-DP1`
 - **做什么**：
   1. 参考 Lite `policy.ts` + `hostRuntime.ts`，按插件身份注入绑定 `pluginId` 的 `HostApi`，取代所有插件共享同一粗粒度白名单的 `window.__POLARIS_HOST_INVOKE__`；
@@ -378,13 +381,13 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不动 Rust `RouterBus` 的 `PolicyPermission` 与 `FileAuditSink`（前端与后端形成双层纵深防御）。
 - **验收标准**：未获某项 `cap.*` 授权的插件连对应 API 都拿不到且调用被拒绝并落审计日志。
 
-#### `[ ] W4-DP3` [Desktop 插件] 收敛 5 套分裂 UI 注册表为统一 `ContributionRegistry`
+#### `[x] W4-DP3` [Desktop 插件] 收敛 5 套分裂 UI 注册表为统一 `ContributionRegistry`
 - **优先级 / 体量**：P2 / M（2 天）｜**前置**：`W4-DP1`
 - **做什么**：参照 Lite `slotRegistry.ts`，将 `panelRegistry`、`chatCardRegistry`、`fileExplorerToolbarSlot`、`pluginTabRendererRegistry`、`editorExtensionRegistry` 收敛至统一 `ContributionRegistry`（`Slot / View / Container / Extension`），支持 `requires` 拓扑排序与增量 diff 更新，淘汰 `replaceInstalled()` 全量清空重建。
 - **不做什么**：不破坏现有面板显示位置与 `contributes.views[].icon` 四类值域兼容。
 - **验收标准**：热刷新/启停单个插件时其他已打开面板零闪烁、不丢状态。
 
-#### `[ ] W4-DP4` [Desktop 插件] 引入沙箱 iframe 双车道与静态门禁工具
+#### `[x] W4-DP4` [Desktop 插件] 引入沙箱 iframe 双车道与静态门禁工具
 - **优先级 / 体量**：P2 / M（1.5~2 天）｜**前置**：`W4-DP2`、`W3-X2`
 - **做什么**：
   1. 为非信任第三方轻面板与 AI 生成微应用接入 Phone 同款 **`SANDBOX_CSP` iframe + `window.polaris` RPC + `panel_list/state/act`** 双车道（IDE 编辑器扩展仍走原生车道）；
@@ -392,7 +395,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不把 CodeMirror 编辑器扩展塞进 iframe。
 - **验收标准**：恶意/崩溃第三方微应用仅局限在自身 iframe 内且不污染宿主 CSS/DOM；带 `sk-` 或逃逸 CSS 的包在校验阶段直接拦截。
 
-#### `[ ] W4-DP5` [Desktop 插件] 移植 `zcode-compat` 原生扩展发现，去除 `claude` CLI 依赖
+#### `[x] W4-DP5` [Desktop 插件] 移植 `zcode-compat` 原生扩展发现，去除 `claude` CLI 依赖
 - **优先级 / 体量**：P2 / S（1 天）｜**前置**：无
 - **做什么**：参照 `lite/plugins/zcode-compat/server.mjs`，升级 `desktop/src-tauri/src/services/plugin_service.rs:166-240` 与 `plugin_skills.rs`，直接扫描 `.mcp.json`、`.claude/`、`.zcode/`、`.agents/` 发现 MCP / Skills / Hooks / Marketplace，不再强依赖本机 `PATH` 上的 `claude` CLI。
 - **不做什么**：不改动 Claude Code 引擎本身的执行链路。
@@ -402,13 +405,13 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 
 ### Wave 5：Desktop 深度瘦身 & Phone 解耦（滚动还债，5 张）
 
-#### `[ ] W5-D1` [Desktop] 折叠 10 个独立 `*_mcp_server.rs`（7.7k LOC）到通用 `bus_mcp_server`
+#### `[x] W5-D1` [Desktop] 折叠 10 个独立 `*_mcp_server.rs`（7.7k LOC）到通用 `bus_mcp_server`
 - **优先级 / 体量**：P1 / L（分批，每批 1~2 天）｜**前置**：`W4-DP5`（可选）
 - **做什么**：将 `agnes / ask / browser / computer / dispatch / personal_hub / prd_preview / requirements / scheduler` 等独立 MCP 服务器逐步迁移为基于 `bus_mcp_server.rs` + `RouterBus`（按启用 `cap.*` 动态投影 MCP 工具列表），同步瘦身 2,439 行的 `ask_listener.rs` 私有 TCP 桥。
 - **不做什么**：不一次性全切（首批迁 `personal_hub` + `requirements` + `scheduler` 3 个跑通范式，验证无回退再迁其余）；每次改 MCP schema 必重编 `polaris-mcp`。
 - **验收标准**：首批净删 ≥ 1,500 行 Rust 样板代码；`cargo build --bin polaris-mcp` 与 Claude/SimpleAI 调用工具全链路冒烟通过。
 
-#### `[ ] W5-D2` [Desktop] 启动 `web/api/ipc.rs`（3,604 行）清零计划（按域分批迁 RouterBus）
+#### `[x] W5-D2` [Desktop] 启动 `web/api/ipc.rs`（3,604 行）清零计划（按域分批迁 RouterBus）
 - **优先级 / 体量**：P1 / M（2 天/批）｜**前置**：`W0-D2`
 - **做什么**：
   1. 把 `lib.rs:130` 的 `config_patch_via_bus` 副作用收进 `cap.config` 内部，消除桌面/Web 漂移；
@@ -416,7 +419,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不一口气改全量 220 个分支。
 - **验收标准**：`web/api/ipc.rs` 净减 ≥ 800 行；桌面与 `polaris-web` 行为完全一致；双 `cargo check` 全绿。
 
-#### `[ ] W5-D3` [Desktop] 后端会话存储合二为一（终结四层多写）
+#### `[x] W5-D3` [Desktop] 后端会话存储合二为一（终结四层多写）
 - **优先级 / 体量**：P1 / L（2~3 天）｜**前置**：`W0-D3`
 - **做什么**：
   1. 合并 `session_db.rs`（`messages.db`）与 `session_state.rs`（`state.db`）为单一 SQLite + 统一 `SCHEMA_VERSION` 迁移表；
@@ -425,7 +428,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：不破坏旧 JSONL 会话的只读打开与导入。
 - **验收标准**：新消息写入收敛为后端单写者；断线刷新零重复/丢失。
 
-#### `[ ] W5-D4` [Desktop] 拆除前端残留引擎壳、重型域惰性隔离与编译净化
+#### `[x] W5-D4` [Desktop] 拆除前端残留引擎壳、重型域惰性隔离与编译净化
 - **优先级 / 体量**：P2 / M（分项各 1~1.5 天）｜**前置**：`W5-D2`、`W5-D3`
 - **做什么**：
   1. `ClaudeCodeEngine` 完全收口至后端 `EngineRegistry` 后，删除 `desktop/src/engines/` + 冗余 `src/ai-runtime/`（~7.6k LOC）；
@@ -434,7 +437,7 @@ Desktop 插件系统目前呈「**强后端、弱前端**」结构性失衡。�
 - **不做什么**：保留 CodeMirror 与 PTY 终端核心体验。
 - **验收标准**：`polaris-web` 无 `allow(warnings)` 零报错过编译；冷启动不再拉起未启用重型域。
 
-#### `[ ] W5-P1` [Phone] 拆解 11,351 行 `controller.ts`（模块化收官）
+#### `[x] W5-P1` [Phone] 拆解 11,351 行 `controller.ts`（模块化收官）
 - **优先级 / 体量**：P2 / M（2 天）｜**前置**：`W2-P2`、`W3-X5`
 - **做什么**：保持 `store.ts` 零依赖 `useSyncExternalStore` 接口不变，从 `phone/src/app/controller.ts` 拆出 `hostLinkController`、`syncController`、`pluginController`、`backupController` 四个独立子控制器。
 - **不做什么**：不引入 Redux/Zustand 等重依赖。

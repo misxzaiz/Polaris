@@ -1,6 +1,6 @@
 # Polaris Desktop
 
-> 多引擎 AI 编程助手的跨平台桌面客户端（内置远程 Web 访问，当前版本 `v11.3.1`）
+> 多引擎 AI 编程助手的跨平台桌面客户端（内置远程 Web 访问，当前版本 `v11.4.0`）
 
 > 返回 [Polaris 总仓主页](../README.md)查看 Desktop · Lite · Phone 三端总览。
 

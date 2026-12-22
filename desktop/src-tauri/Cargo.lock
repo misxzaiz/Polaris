@@ -3868,7 +3868,7 @@ dependencies = [
 
 [[package]]
 name = "polaris"
-version = "11.3.1"
+version = "11.4.0"
 dependencies = [
  "aes",
  "async-stream",
