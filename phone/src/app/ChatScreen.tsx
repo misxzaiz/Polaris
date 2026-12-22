@@ -262,6 +262,49 @@ function EmptyState(): React.JSX.Element {
   );
 }
 
+/** 多窗口轮播格：非居中会话的轻量预览（标题/最近消息/流式与审批状态点/关闭/置顶标记），不加载全量消息 */
+function WindowCell(props: { sid: string; onClose: () => void; onOpen: () => void }): React.JSX.Element | null {
+  const meta = useStore(app.store, (s) => s.sessions.find((x) => x.id === props.sid) ?? null);
+  const turn = useStore(app.store, (s) => s.turns[props.sid] ?? null);
+  const awaiting = useStore(app.store, (s) => s.awaitingInteractiveBySession[props.sid] ?? null);
+  if (!meta) return null;
+  const preview = meta.preview || (turn?.text ? turn.text.replace(/\s+/g, ' ').slice(0, 120) : '（暂无消息）');
+  return (
+    <div className="pp-win-cell" onClick={props.onOpen}>
+      <div className="pp-win-cell-head">
+        {meta.pinned && <span className="pp-win-pin" title="已置顶">置顶</span>}
+        <span className="pp-win-title pp-ellipsis">{meta.title || '新对话'}</span>
+        <button
+          type="button"
+          className="pp-win-close"
+          aria-label="关闭此对话窗口（对话保留）"
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onClose();
+          }}
+        >
+          ×
+        </button>
+      </div>
+      <div className="pp-win-preview pp-ellipsis">{preview}</div>
+      <div className="pp-win-foot">
+        {turn ? (
+          turn.approval ? (
+            <span className="pp-win-dot is-warn" title="等待确认">等确认</span>
+          ) : (
+            <span className="pp-win-dot is-live" title="正在生成">生成中</span>
+          )
+        ) : awaiting ? (
+          <span className="pp-win-dot is-warn" title="等待填写">等填写</span>
+        ) : (
+          <span className="pp-win-dot" title="空闲" />
+        )}
+        <span className="pp-win-hint">点按切换到此对话</span>
+      </div>
+    </div>
+  );
+}
+
 export function ChatScreen(): React.JSX.Element {
   const messages = useStore(app.store, (s) => s.messages);
   const sessionId = useStore(app.store, (s) => s.sessionId);
@@ -289,6 +332,40 @@ export function ChatScreen(): React.JSX.Element {
 
   const activeTurn = sessionId ? turns[sessionId] ?? null : null;
   const bgStreamingCount = Object.keys(turns).filter((id) => id !== sessionId).length;
+
+  // 多窗口轮播集合：按会话列表排序（置顶优先 + updatedAt 降序）取窗口集合内的会话
+  const windowedSessions = useStore(app.store, (s) => {
+    if (!s.windowedSessionIds.length) return [];
+    const set = new Set(s.windowedSessionIds);
+    return s.sessions.filter((x) => set.has(x.id));
+  });
+  const pagerMode = windowedSessions.length > 1;
+  const pagerRef = useRef<HTMLDivElement>(null);
+  const pagerAlignRef = useRef<() => void>(() => {});
+
+  // pager 停格 → 激活该会话（滚到哪格哪格激活，与桌面网格语义一致）
+  const pagerIndex = useMemo(
+    () => Math.max(0, windowedSessions.findIndex((x) => x.id === sessionId)),
+    [windowedSessions, sessionId],
+  );
+  const pagerAlign = useCallback(() => {
+    const el = pagerRef.current;
+    if (!el) return;
+    el.scrollTo({ left: pagerIndex * el.clientWidth, behavior: 'smooth' });
+  }, [pagerIndex]);
+  pagerAlignRef.current = pagerAlign;
+
+  // 激活会话变化（含窗口集合变化导致格子位移）时对齐到居中格
+  useEffect(() => {
+    if (pagerMode) pagerAlignRef.current();
+  }, [pagerIndex, pagerMode, windowedSessions.length]);
+
+  const onPagerScroll = (e: React.UIEvent<HTMLDivElement>): void => {
+    const el = e.currentTarget;
+    const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
+    const target = windowedSessions[idx];
+    if (target && target.id !== sessionId) void app.selectSession(target.id);
+  };
 
   // 跨会话待办检测：后台有会话正在等用户审批或填写交互表单
   const bgAttention = useMemo(() => {
@@ -484,6 +561,11 @@ export function ChatScreen(): React.JSX.Element {
       <WebBrowserDock />
       {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
 
+      <div
+        ref={pagerRef}
+        className={pagerMode ? 'pp-pager' : undefined}
+        onScroll={pagerMode ? onPagerScroll : undefined}
+      >
       <div className="pp-list-wrap" style={browserReserveTop > 0 ? { paddingTop: browserReserveTop } : undefined}>
         <div
           className="pp-list"
@@ -584,6 +666,18 @@ export function ChatScreen(): React.JSX.Element {
             <span>{activeTurn ? '跟随最新输出' : '回到底部'}</span>
           </button>
         )}
+      </div>
+      {pagerMode && windowedSessions.map((x) => (
+        <div key={x.id} className="pp-pager-cell">
+          {x.id === sessionId ? null : (
+            <WindowCell
+              sid={x.id}
+              onClose={() => app.closeWindowedSession(x.id)}
+              onOpen={() => void app.selectSession(x.id)}
+            />
+          )}
+        </div>
+      ))}
       </div>
 
       <ApprovalCard />

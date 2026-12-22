@@ -4029,6 +4029,138 @@ h6.md-h {
   display: flex;
   flex-direction: column;
 }
+
+/* ===== 多窗口对话轮播页（v12.2）：一格 ~90% 宽 + 露出相邻格边缘，像素对齐 ===== */
+.pp-pager {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  /* 禁掉纵向滚动链泄漏，横滚由容器独占 */
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.pp-pager .pp-list-wrap,
+.pp-pager-cell {
+  flex: 0 0 calc(100% - 28px);
+  min-width: 0;
+  min-height: 0;
+}
+.pp-pager .pp-list-wrap {
+  /* 居中格 = 激活会话完整消息流 */
+}
+.pp-pager-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.pp-win-cell {
+  flex: 1;
+  min-height: 0;
+  margin: 8px 4px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+  overflow: hidden;
+}
+.pp-win-cell-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pp-win-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.pp-win-pin {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  opacity: 0.75;
+}
+.pp-win-close {
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  margin: -4px -4px 0 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+  opacity: 0.55;
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pp-win-close:active {
+  opacity: 1;
+  background: color-mix(in srgb, var(--border) 45%, transparent);
+}
+.pp-win-preview {
+  flex: 1;
+  min-height: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  opacity: 0.72;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+}
+.pp-win-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pp-win-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border);
+}
+.pp-win-dot.is-live {
+  background: var(--accent, #4f9cf9);
+  animation: pp-win-pulse 1.4s ease-in-out infinite;
+}
+.pp-win-dot.is-warn {
+  background: #f0a13a;
+  animation: pp-win-pulse 1.4s ease-in-out infinite;
+}
+@keyframes pp-win-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.pp-win-hint {
+  font-size: 11px;
+  color: var(--text);
+  opacity: 0.45;
+}
+/* 抽屉会话项的多窗口标记 */
+.pp-win-mark {
+  margin-left: 4px;
+  font-size: 11px;
+  opacity: 0.55;
+}
+
 .pp-tobottom {
   position: absolute;
   left: 50%;

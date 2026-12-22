@@ -716,11 +716,16 @@ export interface AppState {
   activeWorkMode: 'general' | 'computer';
   /** 当前会话优先使用的电脑工作区别名 */
   activeComputerWorkspace: string;
+  /** 多窗口对话轮播页中显示的会话 id 集合（顺序由会话排序决定：置顶优先 + updatedAt 降序）；上限 MAX_WINDOWED_SESSIONS */
+  windowedSessionIds: string[];
   /** 统一快捷翻译浮卡状态（划词 / 跨 App 划词 / 轻浏览器选区共用） */
   quickTranslate: QuickTranslateState | null;
 }
 
 const LAST_KEY = 'polaris-phone.last-session';
+const WINDOWED_KEY = 'polaris-phone.windowed-sessions';
+/** 多窗口轮播页最多同时显示的会话数（手机屏滑太远无意义，露边预览到头即止） */
+export const MAX_WINDOWED_SESSIONS = 5;
 const MEMORY_KEY = 'polaris-phone.memory';
 const EVENT_KEY = 'polaris-phone.event-cursor';
 const INBOX_KEY = 'polaris-phone.inbox';
@@ -851,6 +856,7 @@ export class AppController {
     followups: {},
     activeWorkMode: 'general',
     activeComputerWorkspace: '',
+    windowedSessionIds: [],
     quickTranslate: null,
   });
 
@@ -1093,6 +1099,7 @@ export class AppController {
       galleryPersonas,
       inbox: this.pendingInbox(),
       storageAnomaly: anomaly,
+      windowedSessionIds: this.loadWindowedSessions(sessions.map((s) => s.id)),
       ...(nextWarning && !this.state.warning ? { warning: nextWarning } : {}),
       ready: true,
     });
@@ -2982,6 +2989,60 @@ export class AppController {
     return stripped;
   }
 
+  // ------------------------------------------------------------ 多窗口对话轮播页（windowedSessionIds）
+
+  /** 从 kv 读取窗口会话集合并对账：剔除已删除/不存在的 id，防止陈旧残留 */
+  private loadWindowedSessions(validIds: string[]): string[] {
+    let raw: unknown = null;
+    try {
+      raw = JSON.parse(this.kv.get(WINDOWED_KEY) ?? '[]');
+    } catch {
+      raw = null;
+    }
+    if (!Array.isArray(raw)) return [];
+    const valid = new Set(validIds);
+    return raw.filter((x): x is string => typeof x === 'string' && valid.has(x));
+  }
+
+  private persistWindowedSessions(ids: string[]): void {
+    try {
+      this.kv.set(WINDOWED_KEY, JSON.stringify(ids));
+    } catch (e) {
+      console.warn('[polaris-phone] 窗口会话集合持久化失败', e);
+    }
+  }
+
+  private setWindowedSessions(ids: string[]): void {
+    this.store.set({ windowedSessionIds: ids });
+    this.persistWindowedSessions(ids);
+  }
+
+  /** 开关某会话的多窗口显示（抽屉入口）。不切换激活会话；超上限拒绝并提示 */
+  toggleWindowedSession(id: string): void {
+    const cur = this.state.windowedSessionIds;
+    if (cur.includes(id)) {
+      this.setWindowedSessions(cur.filter((x) => x !== id));
+      return;
+    }
+    if (cur.length >= MAX_WINDOWED_SESSIONS) {
+      this.toast(`最多同时显示 ${MAX_WINDOWED_SESSIONS} 个对话窗口，请先关闭一个`, 'error');
+      return;
+    }
+    this.setWindowedSessions([...cur, id]);
+  }
+
+  /** 关闭某会话的窗口显示：仅移出集合，不删会话、不影响后台流式 */
+  closeWindowedSession(id: string): void {
+    if (!this.state.windowedSessionIds.includes(id)) return;
+    this.setWindowedSessions(this.state.windowedSessionIds.filter((x) => x !== id));
+  }
+
+  /** 删除会话时同步剔除窗口集合（deleteSession 调用，不单独持久化——syncList 对账兜底） */
+  private removeWindowedSession(id: string): void {
+    if (!this.state.windowedSessionIds.includes(id)) return;
+    this.setWindowedSessions(this.state.windowedSessionIds.filter((x) => x !== id));
+  }
+
   async togglePinSession(id: string): Promise<void> {
     if (!this.repo) return;
     const doc = await this.repo.get(id);
@@ -2996,6 +3057,7 @@ export class AppController {
     if (this.state.turns[id]) this.stop(id);
     this.stopNovel(id);
     this.clearFollowup(id);
+    this.removeWindowedSession(id);
     await this.repo.remove(id);
     this.store.set((s) => {
       const nextQ = { ...s.queuedBySession };
@@ -3021,7 +3083,15 @@ export class AppController {
   private async syncList(): Promise<void> {
     if (!this.repo) return;
     const sessions = await this.repo.list();
-    this.store.set({ sessions });
+    // 窗口集合对账：会话可能被跨端/其他入口删除，剔除陈旧 id
+    const validIds = new Set(sessions.map((s) => s.id));
+    const windowed = this.state.windowedSessionIds.filter((id) => validIds.has(id));
+    this.store.set({
+      sessions,
+      ...(windowed.length !== this.state.windowedSessionIds.length
+        ? { windowedSessionIds: (this.persistWindowedSessions(windowed), windowed) }
+        : {}),
+    });
     if (sessions.length > 0 && !this.state.storageAnomaly) {
       this.explicitSessionsCleared = false;
       updateDataSentinel(this.kv, { sessionsCount: sessions.length });
@@ -3116,6 +3186,10 @@ export class AppController {
     }
     if (isCurrentView) {
       this.kv.set(LAST_KEY, preparedDoc.id);
+      // 新会话自动加入多窗口轮播（历史恢复不开窗，这里只覆盖新建）
+      if (!this.state.windowedSessionIds.includes(preparedDoc.id) && this.state.windowedSessionIds.length < MAX_WINDOWED_SESSIONS) {
+        this.setWindowedSessions([...this.state.windowedSessionIds, preparedDoc.id]);
+      }
       this.store.set({ sessionId: preparedDoc.id, messages: [...preparedDoc.messages], page: 'chat', drawerOpen: false });
     }
     try {

@@ -1,6 +1,8 @@
 /**
  * 输入条隐形横滑切会话手势（useSessionSwipe）：
  * 零常驻占位；在输入区左右横滑时，显示顶缘进度线与目标会话胶囊，过阈值释放即无感切换相邻会话。
+ * 多窗口轮播模式下切换目标限定为窗口集合内的相邻会话（与 pager 格序一致）；
+ * 无窗口集合时回退为会话全表相邻（行为兜底，单格退化场景与旧版一致）。
  */
 import { useRef, useState, type TouchEvent } from 'react';
 import { app } from './controller.ts';
@@ -17,15 +19,23 @@ export interface SwipePreview {
 
 export function useSessionSwipe() {
   const sessions = useStore(app.store, (s) => s.sessions);
+  const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
   const sessionId = useStore(app.store, (s) => s.sessionId);
   const [swipe, setSwipe] = useState<SwipePreview | null>(null);
   const startRef = useRef<{ x: number; y: number; locked: 'x' | 'y' | null } | null>(null);
   const targetRef = useRef<string | null>(null);
 
-  const curIdx = sessionId ? sessions.findIndex((s) => s.id === sessionId) : -1;
+  // 轮播模式：导航序列 = 窗口集合按会话排序（置顶优先 + updatedAt 降序）的投影
+  const navList = windowedIds.length > 1
+    ? (() => {
+      const set = new Set(windowedIds);
+      return sessions.filter((s) => set.has(s.id));
+    })()
+    : sessions;
+  const curIdx = sessionId ? navList.findIndex((s) => s.id === sessionId) : -1;
 
   const onTouchStart = (e: TouchEvent): void => {
-    if (e.touches.length !== 1 || sessions.length < 2) return;
+    if (e.touches.length !== 1 || navList.length < 2) return;
     const t = e.touches[0];
     startRef.current = { x: t.clientX, y: t.clientY, locked: null };
     targetRef.current = null;
@@ -48,11 +58,11 @@ export function useSessionSwipe() {
       curIdx < 0
         ? dir === 'next'
           ? 0
-          : sessions.length - 1
+          : navList.length - 1
         : dir === 'prev'
           ? curIdx - 1
           : curIdx + 1;
-    const target = sessions[nextIdx];
+    const target = navList[nextIdx];
     if (!target) {
       targetRef.current = null;
       setSwipe(null);

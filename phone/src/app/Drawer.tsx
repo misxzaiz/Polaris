@@ -39,6 +39,7 @@ export function Drawer(): React.JSX.Element | null {
   const sessionId = useStore(app.store, (s) => s.sessionId);
   const turns = useStore(app.store, (s) => s.turns);
   const awaitingMap = useStore(app.store, (s) => s.awaitingInteractiveBySession);
+  const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
   const providers = useStore(app.store, (s) => s.settings.providers);
   const chatroomUnread = useStore(app.store, (s) =>
     (s.chatroomBundle?.rooms ?? []).reduce((sum, r) => sum + (r.unreadCount || 0), 0),
@@ -107,6 +108,7 @@ export function Drawer(): React.JSX.Element | null {
                           <span className="pp-live-dot" title="后台生成中" />
                         ) : null}
                         {s.pinned && <span className="pp-pin-mark" title="已置顶">📌</span>} {s.title}
+                        {windowedIds.includes(s.id) && <span className="pp-win-mark" title="多窗口显示中">▦</span>}
                       </span>
                       <span className="pp-session-meta">
                         {needsAttn ? (
@@ -187,6 +189,16 @@ export function Drawer(): React.JSX.Element | null {
               }}
             >
               <Icon name="pin" size={16} /> {sessions.find((x) => x.id === menuFor)?.pinned ? '取消置顶' : '置顶会话'}
+            </Button>
+            <Button
+              variant="soft"
+              onClick={() => {
+                app.toggleWindowedSession(menuFor);
+                setMenuFor(null);
+              }}
+            >
+              <Icon name="grid" size={16} />{' '}
+              {windowedIds.includes(menuFor) ? '移出多窗口显示' : '在多窗口中显示'}
             </Button>
             <Button
               variant="soft"
