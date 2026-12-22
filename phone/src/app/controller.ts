@@ -718,6 +718,8 @@ export interface AppState {
   activeComputerWorkspace: string;
   /** 多窗口对话轮播页中显示的会话 id 集合（顺序由会话排序决定：置顶优先 + updatedAt 降序）；上限 MAX_WINDOWED_SESSIONS */
   windowedSessionIds: string[];
+  /** 各会话消息缓存（多窗口轮播格渲染用）：激活会话永远走 messages 主字段，这里只服务非激活格 */
+  messagesBySession: Record<string, Msg[]>;
   /** 统一快捷翻译浮卡状态（划词 / 跨 App 划词 / 轻浏览器选区共用） */
   quickTranslate: QuickTranslateState | null;
 }
@@ -857,6 +859,7 @@ export class AppController {
     activeWorkMode: 'general',
     activeComputerWorkspace: '',
     windowedSessionIds: [],
+    messagesBySession: {},
     quickTranslate: null,
   });
 
@@ -2592,6 +2595,7 @@ export class AppController {
     }
     const doc = await this.repo.get(id);
     if (!doc) return;
+    const prevId = this.state.sessionId !== id ? this.state.sessionId : null;
     this.kv.set(LAST_KEY, id);
     const insight = this.computeSessionInsight(doc);
     const loadedStudy = await loadStudyState(this.studyKv(), id).catch(() => null);
@@ -2608,7 +2612,17 @@ export class AppController {
       ctxBySession: { ...s.ctxBySession, [id]: insight },
       drawerOpen: false,
       page: 'chat',
+      // 切走的旧会话若在多窗口集合中，缓存其消息供轮播格渲染（已有缓存则不覆盖——终态回写优先）
+      ...(s.sessionId && s.sessionId !== id && s.windowedSessionIds.includes(s.sessionId) && !s.messagesBySession[s.sessionId]
+        ? { messagesBySession: { ...s.messagesBySession, [s.sessionId]: [...s.messages] } }
+        : {}),
+      // 切入的会话此后走 messages 主字段，清掉其窗口缓存
+      ...(s.messagesBySession[id]
+        ? (() => { const next = { ...s.messagesBySession }; delete next[id]; return { messagesBySession: next }; })()
+        : {}),
     }));
+    // 切走的旧会话若无缓存（如新开窗后从未激活过），懒加载补上
+    if (prevId) void this.ensureSessionMessagesCached(prevId);
   }
 
   /** 切换当前或指定会话的工作模式（常规全能 / 电脑专注模式） */
@@ -3022,6 +3036,12 @@ export class AppController {
     const cur = this.state.windowedSessionIds;
     if (cur.includes(id)) {
       this.setWindowedSessions(cur.filter((x) => x !== id));
+      // 移出窗口时清理消息缓存，防内存滞留
+      if (this.state.messagesBySession[id]) {
+        const next = { ...this.state.messagesBySession };
+        delete next[id];
+        this.store.set({ messagesBySession: next });
+      }
       return;
     }
     if (cur.length >= MAX_WINDOWED_SESSIONS) {
@@ -3029,6 +3049,34 @@ export class AppController {
       return;
     }
     this.setWindowedSessions([...cur, id]);
+    // 开窗时懒加载消息缓存（激活会话不缓存——它走 messages 主字段）
+    if (this.state.sessionId !== id && !this.state.messagesBySession[id]) {
+      void this.ensureSessionMessagesCached(id);
+    }
+  }
+
+  /** 拉取指定会话消息进多窗口缓存（仅在窗口集合内且非激活时保留） */
+  private async ensureSessionMessagesCached(id: string): Promise<void> {
+    if (!this.repo) return;
+    const st = this.state;
+    if (!st.windowedSessionIds.includes(id) || st.sessionId === id || st.messagesBySession[id]) return;
+    try {
+      const doc = await this.repo.get(id);
+      if (!doc) return;
+      const now = this.state;
+      if (!now.windowedSessionIds.includes(id) || now.sessionId === id || now.messagesBySession[id]) return;
+      this.store.set({ messagesBySession: { ...now.messagesBySession, [id]: [...doc.messages] } });
+    } catch (e) {
+      console.warn('[polaris-phone] 加载窗口会话消息失败', e);
+    }
+  }
+
+  /** 批量补齐窗口集合内非激活会话的消息缓存（pager 挂载时调用，幂等） */
+  ensureWindowedMessagesCached(): void {
+    const { windowedSessionIds, sessionId, messagesBySession } = this.state;
+    for (const id of windowedSessionIds) {
+      if (id !== sessionId && !messagesBySession[id]) void this.ensureSessionMessagesCached(id);
+    }
   }
 
   /** 关闭某会话的窗口显示：仅移出集合，不删会话、不影响后台流式 */
@@ -3037,10 +3085,13 @@ export class AppController {
     this.setWindowedSessions(this.state.windowedSessionIds.filter((x) => x !== id));
   }
 
-  /** 删除会话时同步剔除窗口集合（deleteSession 调用，不单独持久化——syncList 对账兜底） */
+  /** 删除会话时同步剔除窗口集合与消息缓存（deleteSession 调用） */
   private removeWindowedSession(id: string): void {
     if (!this.state.windowedSessionIds.includes(id)) return;
-    this.setWindowedSessions(this.state.windowedSessionIds.filter((x) => x !== id));
+    const nextCache = { ...this.state.messagesBySession };
+    delete nextCache[id];
+    this.store.set({ windowedSessionIds: this.state.windowedSessionIds.filter((x) => x !== id), messagesBySession: nextCache });
+    this.persistWindowedSessions(this.state.windowedSessionIds);
   }
 
   async togglePinSession(id: string): Promise<void> {
@@ -4240,6 +4291,10 @@ export class AppController {
           sessions,
           ctxBySession: { ...s.ctxBySession, [sid]: finalInsight },
           ...(s.sessionId === sid ? { turn: null, messages: [...latest.messages] } : {}),
+          // 多窗口轮播格：后台会话终态消息进缓存（激活会话走 messages 主字段，不重复存）
+          ...(s.sessionId !== sid && s.windowedSessionIds.includes(sid)
+            ? { messagesBySession: { ...s.messagesBySession, [sid]: [...latest.messages] } }
+            : {}),
         };
       });
       if (sessions.length > 0 && !this.state.storageAnomaly) {
@@ -4254,6 +4309,14 @@ export class AppController {
         return {
           turns: nextTurns,
           ...(s.sessionId === sid ? { turn: null, messages: [...s.messages.filter((m) => m.id !== msg.id), msg] } : {}),
+          ...(s.sessionId !== sid && s.windowedSessionIds.includes(sid)
+            ? {
+                messagesBySession: {
+                  ...s.messagesBySession,
+                  [sid]: [...(s.messagesBySession[sid] ?? []).filter((m) => m.id !== msg.id), msg],
+                },
+              }
+            : {}),
         };
       });
       this.toast(this.formatStorageError(e, '这条回复没能保存'), 'error');

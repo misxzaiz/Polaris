@@ -262,47 +262,114 @@ function EmptyState(): React.JSX.Element {
   );
 }
 
-/** 多窗口轮播格：非居中会话的轻量预览（标题/最近消息/流式与审批状态点/关闭/置顶标记），不加载全量消息 */
-function WindowCell(props: { sid: string; onClose: () => void; onOpen: () => void }): React.JSX.Element | null {
-  // selector 只取稳定引用（数组本身），find 投影放到组件体内 —— selector 返回新对象会打爆快照比较
+/** 多窗口轮播格（非激活）：完整消息流渲染（对齐桌面端 SessionCell 语义——每格都是真窗口）。
+ *  数据源：messagesBySession 缓存 + turns[sid] 实时流式 + 审批直达。 */
+function WindowThread(props: { sid: string }): React.JSX.Element | null {
   const sessions = useStore(app.store, (s) => s.sessions);
-  const turn = useStore(app.store, (s) => s.turns[props.sid] ?? null);
-  const awaiting = useStore(app.store, (s) => s.awaitingInteractiveBySession[props.sid] ?? null);
   const meta = sessions.find((x) => x.id === props.sid) ?? null;
+  const cachedMsgs = useStore(app.store, (s) => s.messagesBySession[props.sid] ?? null);
+  const turn = useStore(app.store, (s) => s.turns[props.sid] ?? null);
+  const caps = useStore(app.store, (s) => s.caps);
+  const toolMap = useMemo(() => new Map<string, ToolDef>(caps.flatMap((c) => c.tools.map((t) => [t.name, t] as const))), [caps]);
+  const listRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const [showToBottom, setShowToBottom] = useState(false);
   if (!meta) return null;
-  const preview = meta.preview || (turn?.text ? turn.text.replace(/\s+/g, ' ').slice(0, 120) : '（暂无消息）');
+
+  // 消息序列：历史缓存 + 流式中的当前轮（排除已含于缓存的同 id 消息）
+  const msgs = cachedMsgs ?? [];
+  const visible = useMemo(
+    () => (turn ? msgs.filter((m) => m.id !== turn.assistantId) : msgs),
+    [msgs, turn],
+  );
+
+  // 流式跟滚（仅贴底态）
+  useEffect(() => {
+    const el = listRef.current;
+    if (el && stickRef.current && turn?.text) el.scrollTop = el.scrollHeight;
+  }, [turn?.text, turn?.blocks, visible.length]);
+
   return (
-    <div className="pp-win-cell" onClick={props.onOpen}>
-      <div className="pp-win-cell-head">
-        {meta.pinned && <span className="pp-win-pin" title="已置顶">置顶</span>}
-        <span className="pp-win-title pp-ellipsis">{meta.title || '新对话'}</span>
-        <button
-          type="button"
-          className="pp-win-close"
-          aria-label="关闭此对话窗口（对话保留）"
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onClose();
-          }}
-        >
-          ×
-        </button>
-      </div>
-      <div className="pp-win-preview pp-ellipsis">{preview}</div>
-      <div className="pp-win-foot">
+    <div className="pp-win-thread">
+      <div className="pp-win-thread-head">
+        {meta.pinned && <span className="pp-win-pin">置顶</span>}
+        <span className="pp-win-thread-title pp-ellipsis">{meta.title || '新对话'}</span>
         {turn ? (
           turn.approval ? (
             <span className="pp-win-dot is-warn" title="等待确认">等确认</span>
           ) : (
             <span className="pp-win-dot is-live" title="正在生成">生成中</span>
           )
-        ) : awaiting ? (
-          <span className="pp-win-dot is-warn" title="等待填写">等填写</span>
-        ) : (
-          <span className="pp-win-dot" title="空闲" />
-        )}
-        <span className="pp-win-hint">点按切换到此对话</span>
+        ) : null}
+        <button
+          type="button"
+          className="pp-win-close"
+          aria-label="关闭此对话窗口（对话保留）"
+          onClick={() => app.closeWindowedSession(props.sid)}
+        >
+          ×
+        </button>
       </div>
+      <div
+        className="pp-win-thread-list"
+        ref={listRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+          stickRef.current = dist < 40;
+          setShowToBottom(dist > 160);
+        }}
+      >
+        {visible.length === 0 && !turn ? (
+          <div className="pp-win-empty">（暂无消息）</div>
+        ) : (
+          visible.map((m) =>
+            m.role === 'user' ? (
+              <UserBubble key={m.id} msg={m} />
+            ) : (
+              <AssistantBlock key={m.id} msg={m} toolMap={toolMap} />
+            ),
+          )
+        )}
+        {turn && (
+          <AssistantBlock
+            key={`live-${turn.assistantId}`}
+            turn={{
+              text: turn.text,
+              reasoning: turn.reasoning,
+              tools: turn.tools,
+              blocks: turn.blocks,
+              firstTokenAt: turn.firstTokenAt,
+              startedAt: turn.startedAt,
+            }}
+            toolMap={toolMap}
+          />
+        )}
+      </div>
+      {turn?.approval && (
+        <div className="pp-win-approval">
+          <span className="pp-win-approval-text pp-ellipsis">等待确认：{turn.approval.label}</span>
+          <button type="button" className="pp-mini-btn on" onClick={() => void app.selectSession(props.sid)}>
+            去处理
+          </button>
+        </div>
+      )}
+      {showToBottom && (
+        <button
+          type="button"
+          className="pp-win-tobottom"
+          aria-label="回到底部"
+          onClick={() => {
+            const el = listRef.current;
+            if (!el) return;
+            stickRef.current = true;
+            setShowToBottom(false);
+            el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+          }}
+        >
+          ↓
+        </button>
+      )}
     </div>
   );
 }
@@ -374,6 +441,8 @@ export function ChatScreen(): React.JSX.Element {
   useEffect(() => () => clearTimeout(pagerAlignTimer.current), []);
   useEffect(() => {
     if (!pagerMode) return;
+    // 窗口集合或激活会话变化时补齐非激活格的消息缓存（幂等）
+    app.ensureWindowedMessagesCached();
     const alignTo = (behavior: ScrollBehavior): void => {
       const el = pagerRef.current;
       const step = pagerStepWidth();
@@ -721,11 +790,9 @@ export function ChatScreen(): React.JSX.Element {
               {x.id === sessionId ? (
                 <ActiveThread />
               ) : (
-                <WindowCell
-                  sid={x.id}
-                  onClose={() => app.closeWindowedSession(x.id)}
-                  onOpen={() => void app.selectSession(x.id)}
-                />
+                <div className="pp-pager-cell-body" onClick={() => void app.selectSession(x.id)}>
+                  <WindowThread sid={x.id} />
+                </div>
               )}
             </div>
           ))}
