@@ -4037,24 +4037,24 @@ h6.md-h {
   min-height: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  scroll-behavior: smooth;
-  /* 禁掉纵向滚动链泄漏，横滚由容器独占 */
+  /* 注意：不要设 scroll-behavior:smooth —— Android WebView/IAB 下 CSS smooth 会覆盖
+     JS 编程滚动参数（scrollLeft 赋值与 scrollTo 默认行为被吞），对齐滚动统一走
+     ChatScreen 的 scrollTo({behavior:'smooth'|'instant'}) */
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
 }
-.pp-pager .pp-list-wrap,
 .pp-pager-cell {
   flex: 0 0 calc(100% - 28px);
+  box-sizing: border-box;
   min-width: 0;
   min-height: 0;
-}
-.pp-pager .pp-list-wrap {
-  /* 居中格 = 激活会话完整消息流 */
-}
-.pp-pager-cell {
-  position: relative;
   display: flex;
   flex-direction: column;
+  height: 100%;
+}
+/* 激活格：消息流本体，占满格子（pp-list-wrap 原有的 flex:1 在格子内正常生效） */
+.pp-pager-cell-active {
+  /* 无额外样式，仅作标记类便于定位 */
 }
 .pp-win-cell {
   flex: 1;

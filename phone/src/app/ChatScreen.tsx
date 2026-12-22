@@ -352,17 +352,44 @@ export function ChatScreen(): React.JSX.Element {
     () => Math.max(0, windowedSessions.findIndex((x) => x.id === sessionId)),
     [windowedSessions, sessionId],
   );
+  // 格子步进宽用 DOM 实测（首个格子宽度，含边距），不用 clientWidth 猜
+  const pagerStepWidth = useCallback((): number => {
+    const el = pagerRef.current;
+    const first = el?.firstElementChild as HTMLElement | null;
+    if (!el || !first) return 0;
+    return Math.max(1, first.getBoundingClientRect().width);
+  }, []);
   const pagerAlign = useCallback(() => {
     const el = pagerRef.current;
-    if (!el) return;
-    el.scrollTo({ left: pagerIndex * el.clientWidth, behavior: 'smooth' });
-  }, [pagerIndex]);
+    const step = pagerStepWidth();
+    if (!el || !step) return;
+    el.scrollTo({ left: pagerIndex * step, behavior: 'smooth' });
+  }, [pagerIndex, pagerStepWidth]);
   pagerAlignRef.current = pagerAlign;
 
-  // 激活会话变化（含窗口集合变化导致格子位移）时对齐到居中格
+  // 激活会话变化（含窗口集合变化导致格子位移）时对齐到居中格。
+  // selectSession 会整包替换 messages 导致 pager 重渲染，单次 smooth scrollTo 常被冲掉；
+  // 策略：rAF 下一帧先 smooth 滚，350ms 后复查，未到位则 instant 强制对齐（兜底，必然收敛）。
+  const pagerAlignTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(pagerAlignTimer.current), []);
   useEffect(() => {
-    if (pagerMode) pagerAlignRef.current();
-  }, [pagerIndex, pagerMode, windowedSessions.length]);
+    if (!pagerMode) return;
+    const alignTo = (behavior: ScrollBehavior): void => {
+      const el = pagerRef.current;
+      const step = pagerStepWidth();
+      if (!el || !step) return;
+      const target = pagerIndex * step;
+      if (Math.abs(el.scrollLeft - target) < 2) return;
+      el.scrollTo({ left: target, behavior });
+    };
+    const raf = window.requestAnimationFrame(() => alignTo('smooth'));
+    clearTimeout(pagerAlignTimer.current);
+    pagerAlignTimer.current = setTimeout(() => alignTo('instant'), 350);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      clearTimeout(pagerAlignTimer.current);
+    };
+  }, [pagerIndex, pagerMode, windowedSessions.length, pagerStepWidth]);
 
   // 滚动停格提交：等滚动静默 140ms 后再按四舍五入格位切换激活会话，
   // 避免平滑滚动/拖拽中途的中间格位提交与对齐 effect 互相触发
@@ -373,7 +400,9 @@ export function ChatScreen(): React.JSX.Element {
     const el = e.currentTarget;
     clearTimeout(pagerScrollTimer.current);
     pagerScrollTimer.current = setTimeout(() => {
-      const idx = Math.round(el.scrollLeft / Math.max(1, el.clientWidth));
+      const step = pagerStepWidth();
+      if (!step) return;
+      const idx = Math.round(el.scrollLeft / step);
       const target = windowedSessions[idx];
       if (target && target.id !== app.state.sessionId) void app.selectSession(target.id);
     }, 140);
@@ -515,69 +544,11 @@ export function ChatScreen(): React.JSX.Element {
     [scrollToMessageEl],
   );
 
-  return (
-    <div className={`pp-screen${glassClass}${studyActive ? ' is-study-focus' : ''}`}>
-      {!studyActive && <StageDock zone="background" />}
-      <header className="pp-topbar">
-        <IconButton label="会话列表" className="pp-menu-btn" onClick={() => app.setDrawer(true)}>
-          <Icon name="menu" />
-          {bgAttention ? (
-            <span className="pp-bg-dot is-warn" title={bgAttention.text} />
-          ) : bgStreamingCount > 0 ? (
-            <span className="pp-bg-dot" title={`后台有 ${bgStreamingCount} 个会话正在生成`} />
-          ) : null}
-        </IconButton>
-        <button type="button" className="pp-title-wrap" onClick={() => app.setDrawer(true)} title={title}>
-          <span className="pp-title">{title}</span>
-          {settings.ui.chrome.showTopbarModel && resolvedModel && (
-            <span className="pp-title-sub">{resolvedModel.model.label || resolvedModel.model.id}</span>
-          )}
-        </button>
-        {!studyActive && hasStudyStages && (
-          <button
-            type="button"
-            className="pp-studio-reenter"
-            data-testid="study-reenter-btn"
-            onClick={() => app.toggleStudyMode(true)}
-          >
-            演播台
-          </button>
-        )}
-        <IconButton label="聊天室" className="pp-panel-btn" data-testid="topbar-chatroom-btn" onClick={() => app.openChatRoom()}>
-          <Icon name="message" size={19} />
-          {chatroomUnread > 0 && (
-            <span className="pp-panel-badge pp-cr-badge">{chatroomUnread > 9 ? '9+' : chatroomUnread}</span>
-          )}
-        </IconButton>
-        <IconButton label="工作台面板" className="pp-panel-btn" onClick={() => app.openPanelHub()}>
-          <Icon name="apps" size={19} />
-          {settings.ui.chrome.showTopbarBadge && artifactsCount > 0 && (
-            <span className="pp-panel-badge">{artifactsCount > 9 ? '9+' : artifactsCount}</span>
-          )}
-        </IconButton>
-        <IconButton label="设置" onClick={() => app.openSettings('home')}>
-          <Icon name="settings" size={19} />
-        </IconButton>
-      </header>
-
-      {bgAttention && (
-        <div className="pp-attn-bar" role="status">
-          <span className="pp-attn-dot" />
-          <span className="pp-attn-text">{bgAttention.text}</span>
-          <button type="button" className="pp-mini-btn on" onClick={() => void app.selectSession(bgAttention.sid)}>
-            去处理
-          </button>
-        </div>
-      )}
-
-      <WebBrowserDock />
-      {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
-
-      <div
-        ref={pagerRef}
-        className={pagerMode ? 'pp-pager' : undefined}
-        onScroll={pagerMode ? onPagerScroll : undefined}
-      >
+  // 激活会话消息流主体（pp-list-wrap 整段）。以 ChatScreen 内闭包定义，
+  // 单窗口时直接挂 pp-screen 下（与历史 DOM 完全一致，flex 链不断），
+  // 多窗口时作为 pager 中激活格的格子内容。两种形态同一时刻只挂载一处，listRef 等引用安全共享。
+  function ActiveThread(): React.JSX.Element {
+    return (
       <div className="pp-list-wrap" style={browserReserveTop > 0 ? { paddingTop: browserReserveTop } : undefined}>
         <div
           className="pp-list"
@@ -679,18 +650,89 @@ export function ChatScreen(): React.JSX.Element {
           </button>
         )}
       </div>
-      {pagerMode && windowedSessions.map((x) => (
-        <div key={x.id} className="pp-pager-cell">
-          {x.id === sessionId ? null : (
-            <WindowCell
-              sid={x.id}
-              onClose={() => app.closeWindowedSession(x.id)}
-              onOpen={() => void app.selectSession(x.id)}
-            />
+    );
+  }
+
+  return (
+    <div className={`pp-screen${glassClass}${studyActive ? ' is-study-focus' : ''}`}>
+      {!studyActive && <StageDock zone="background" />}
+      <header className="pp-topbar">
+        <IconButton label="会话列表" className="pp-menu-btn" onClick={() => app.setDrawer(true)}>
+          <Icon name="menu" />
+          {bgAttention ? (
+            <span className="pp-bg-dot is-warn" title={bgAttention.text} />
+          ) : bgStreamingCount > 0 ? (
+            <span className="pp-bg-dot" title={`后台有 ${bgStreamingCount} 个会话正在生成`} />
+          ) : null}
+        </IconButton>
+        <button type="button" className="pp-title-wrap" onClick={() => app.setDrawer(true)} title={title}>
+          <span className="pp-title">{title}</span>
+          {settings.ui.chrome.showTopbarModel && resolvedModel && (
+            <span className="pp-title-sub">{resolvedModel.model.label || resolvedModel.model.id}</span>
           )}
+        </button>
+        {!studyActive && hasStudyStages && (
+          <button
+            type="button"
+            className="pp-studio-reenter"
+            data-testid="study-reenter-btn"
+            onClick={() => app.toggleStudyMode(true)}
+          >
+            演播台
+          </button>
+        )}
+        <IconButton label="聊天室" className="pp-panel-btn" data-testid="topbar-chatroom-btn" onClick={() => app.openChatRoom()}>
+          <Icon name="message" size={19} />
+          {chatroomUnread > 0 && (
+            <span className="pp-panel-badge pp-cr-badge">{chatroomUnread > 9 ? '9+' : chatroomUnread}</span>
+          )}
+        </IconButton>
+        <IconButton label="工作台面板" className="pp-panel-btn" onClick={() => app.openPanelHub()}>
+          <Icon name="apps" size={19} />
+          {settings.ui.chrome.showTopbarBadge && artifactsCount > 0 && (
+            <span className="pp-panel-badge">{artifactsCount > 9 ? '9+' : artifactsCount}</span>
+          )}
+        </IconButton>
+        <IconButton label="设置" onClick={() => app.openSettings('home')}>
+          <Icon name="settings" size={19} />
+        </IconButton>
+      </header>
+
+      {bgAttention && (
+        <div className="pp-attn-bar" role="status">
+          <span className="pp-attn-dot" />
+          <span className="pp-attn-text">{bgAttention.text}</span>
+          <button type="button" className="pp-mini-btn on" onClick={() => void app.selectSession(bgAttention.sid)}>
+            去处理
+          </button>
         </div>
-      ))}
-      </div>
+      )}
+
+      <WebBrowserDock />
+      {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
+
+      {/* 单窗口：ActiveThread 直接作为 pp-screen 的 flex 子元素，DOM 与历史版本完全一致。
+          多窗口：pp-pager 横滚容器，格子与 windowedSessions 一一对应（无空格，无索引错位），
+          激活会话的格子就是完整消息流。 */}
+      {pagerMode ? (
+        <div ref={pagerRef} className="pp-pager" onScroll={onPagerScroll}>
+          {windowedSessions.map((x) => (
+            <div key={x.id} className={`pp-pager-cell${x.id === sessionId ? ' pp-pager-cell-active' : ''}`}>
+              {x.id === sessionId ? (
+                <ActiveThread />
+              ) : (
+                <WindowCell
+                  sid={x.id}
+                  onClose={() => app.closeWindowedSession(x.id)}
+                  onOpen={() => void app.selectSession(x.id)}
+                />
+              )}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <ActiveThread />
+      )}
 
       <ApprovalCard />
       <StageDock zone="aboveInput" />
