@@ -292,6 +292,7 @@ function SessionActionSheet(props: {
   onWorkspace: (id: string) => void;
 }) {
   const sessions = useSessionStore((s) => s.sessions);
+  const [confirmDel, setConfirmDel] = useState(false);
   const togglePin = useSessionStore((s) => s.togglePinSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const s = sessions.find((x) => x.id === props.sessionId);
@@ -322,8 +323,20 @@ function SessionActionSheet(props: {
           <button type="button" className="forb-cell" onClick={act(() => props.onWorkspace(s.id))}>
             <span className="forb-cell-ic"><FolderIcon /></span><span className="forb-cell-lb">工作目录</span>
           </button>
-          <button type="button" className="forb-cell danger" onClick={act(() => { if (window.confirm(`确定删除「${title}」？删除后不可恢复。`)) deleteSession(s.id); })}>
-            <span className="forb-cell-ic"><TrashIcon /></span><span className="forb-cell-lb">删除</span>
+          <button
+            type="button"
+            className="forb-cell danger"
+            onClick={() => {
+              if (!confirmDel) {
+                setConfirmDel(true);
+                return;
+              }
+              deleteSession(s.id);
+              props.onClose();
+            }}
+          >
+            <span className="forb-cell-ic"><TrashIcon /></span>
+            <span className="forb-cell-lb">{confirmDel ? '确认删除？' : '删除'}</span>
           </button>
         </div>
         <button type="button" className="forb-sheet-cancel" onClick={props.onClose}>取消</button>
@@ -430,7 +443,16 @@ function DirectoryPanel(props: { onClose: () => void; onLeft: boolean; anchor: P
         </div>
         <div className="forb-search">
           <input type="search" placeholder="搜索会话标题 / 首条消息…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="搜索会话" />
-          <select value={size} onChange={(e) => setSize(Number(e.target.value))} aria-label="每页条数" className="forb-pagesize">
+          <select
+            value={size}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              setSize(next);
+              try { localStorage.setItem(PAGE_KEY, String(next)); } catch { /* 静默 */ }
+            }}
+            aria-label="每页条数"
+            className="forb-pagesize"
+          >
             {[10, 20, 50].map((n) => <option key={n} value={n}>{n}条/页</option>)}
           </select>
         </div>
@@ -690,7 +712,32 @@ function panelStyle(anchor: Pt, panelW: number, panelH: number): React.CSSProper
   return { left: g.x, top: g.y, right: 'auto' };
 }
 
+const DESKTOP_ORBS_KEY = 'chat-lite.fab.desktop.v1';
+const FORB_NARROW_QUERY = '(max-width: 768px), (hover: none) and (pointer: coarse)';
+
+function readForbVisible(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (localStorage.getItem(DESKTOP_ORBS_KEY) === '1') return true;
+  } catch { /* 静默 */ }
+  return window.matchMedia ? window.matchMedia(FORB_NARROW_QUERY).matches : false;
+}
+
 export function FloatingOrbs() {
+  // W1-L1：桌面宽屏已有常驻左右栏，默认隐藏冗余双悬浮球；窄屏/触屏常驻，桌面可经 localStorage 显式开启
+  const [visible, setVisible] = useState(readForbVisible);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia(FORB_NARROW_QUERY);
+    const sync = () => setVisible(readForbVisible());
+    mql.addEventListener?.('change', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      mql.removeEventListener?.('change', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
   const [openDir, setOpenDir] = useState(false);
   const [openAct, setOpenAct] = useState(false);
   const createSession = useSessionStore((s) => s.createSession);
@@ -826,6 +873,8 @@ export function FloatingOrbs() {
       if (navigator.vibrate) try { navigator.vibrate(12); } catch { /* 忽略 */ }
     }, ACT_PRESS_MS);
   }, [managing]);
+
+  if (!visible) return null;
 
   return (
     <div

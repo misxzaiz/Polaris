@@ -1864,3 +1864,69 @@
   cursor: pointer;
 }
 .chat-lightbox-close:hover { background: rgba(15, 23, 42, 0.85); }
+
+/* ---- W1-L2/L3/L4：代码轻量语法高亮、嵌套任务列表、安全图片、全屏占位、首用快速配模型 ---- */
+.md-tok-comment { color: var(--text-faint); font-style: italic; }
+.md-tok-string { color: var(--plite-success); }
+.md-tok-number { color: var(--plite-warning); }
+.md-tok-keyword { color: var(--accent-bright); font-weight: 600; }
+.md-tok-type { color: var(--plite-info); }
+.md-tok-attr { color: var(--plite-info); }
+.md-list .md-list { margin-top: 4px; margin-bottom: 4px; padding-left: 18px; }
+.md-task-item { list-style: none; display: flex; align-items: baseline; gap: 6px; margin-left: -16px; }
+.md-task-box { accent-color: var(--accent); margin: 0; pointer-events: none; }
+.md-img { max-width: min(100%, 480px); max-height: 360px; border-radius: var(--plite-radius-sm); object-fit: contain; display: block; margin: 8px 0; }
+.tc-embedded-panel-fs-placeholder { padding: 14px; text-align: center; font-size: 12px; color: var(--text-dim); }
+
+.chat-onboard-card {
+  width: min(100%, 520px);
+  margin: 4px auto 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  box-shadow: var(--plite-shadow-2);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chat-onboard-head { display: flex; flex-direction: column; gap: 2px; }
+.chat-onboard-head strong { font-size: 13.5px; color: var(--text); }
+.chat-onboard-head span { font-size: 11px; color: var(--text-dim); }
+.chat-onboard-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-onboard-preset {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.chat-onboard-preset.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-bright); font-weight: 600; }
+.chat-onboard-fields { display: flex; flex-direction: column; gap: 7px; }
+.chat-onboard-fields input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--plite-radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+}
+.chat-onboard-fields input:focus { border-color: var(--accent); }
+.chat-onboard-err { font-size: 11.5px; color: var(--plite-danger); }
+.chat-onboard-foot { display: flex; justify-content: flex-end; }
+.chat-onboard-submit {
+  padding: 7px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--plite-radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chat-onboard-submit:disabled { opacity: 0.55; cursor: default; }

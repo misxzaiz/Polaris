@@ -9,16 +9,18 @@
  * 3. 解析与渲染分离：正则边界由 markdown-parse.ts 承担并可被单元测试覆盖。
  */
 import { memo, useMemo, useState, type ReactNode } from 'react';
-import { parseBlocks, parseInline, type Block, type Inline } from './markdown-parse';
+import { parseBlocks, parseInline, type Block, type Inline, type ListItem } from './markdown-parse';
+import { tokenizeCode } from './code-highlight';
 import { copyText } from '../shared/copyText';
 import { CheckIcon, CopyIcon } from './icons';
 
 /** 超过该长度不再做 Markdown 解析：长文档逐帧重排会明显掉帧，退回纯文本更诚实 */
 export const MARKDOWN_MAX_CHARS = 40_000;
 
-/** 代码块：语言标签 + 复制按钮（复制失败不静默，按钮上给出反馈） */
+/** 代码块：语言标签 + 轻量词法高亮 + 复制按钮（复制失败不静默，按钮上给出反馈） */
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [state, setState] = useState<'idle' | 'done' | 'fail'>('idle');
+  const tokens = useMemo(() => tokenizeCode(code, lang), [code, lang]);
   const copy = () => {
     void (async () => {
       const ok = await copyText(code);
@@ -40,7 +42,11 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
         </button>
       </div>
       <pre>
-        <code>{code}</code>
+        <code>
+          {tokens.map((t, idx) =>
+            t.kind === 'plain' ? t.value : <span key={idx} className={`md-tok-${t.kind}`}>{t.value}</span>,
+          )}
+        </code>
       </pre>
     </div>
   );
@@ -68,10 +74,29 @@ function renderInline(nodes: Inline[], keyPrefix: string): ReactNode[] {
             {renderInline(n.children, key)}
           </a>
         );
+      case 'image':
+        return <img key={key} className="md-img" src={n.src} alt={n.alt} loading="lazy" />;
       default:
         return null;
     }
   });
+}
+
+function renderList(ordered: boolean, items: ListItem[], key: string): ReactNode {
+  const Tag = ordered ? 'ol' : 'ul';
+  return (
+    <Tag key={key} className="md-list">
+      {items.map((it, i) => (
+        <li key={i} className={typeof it.checked === 'boolean' ? 'md-task-item' : undefined}>
+          {typeof it.checked === 'boolean' && (
+            <input type="checkbox" className="md-task-box" checked={it.checked} readOnly aria-label={it.checked ? '已完成' : '未完成'} />
+          )}
+          <span>{renderInline(it.children, `${key}-${i}`)}</span>
+          {it.sublists?.map((sub, si) => renderList(sub.ordered, sub.items, `${key}-${i}-sub-${si}`))}
+        </li>
+      ))}
+    </Tag>
+  );
 }
 
 function renderBlock(b: Block, key: string): ReactNode {
@@ -87,15 +112,7 @@ function renderBlock(b: Block, key: string): ReactNode {
     case 'quote':
       return <blockquote key={key}>{renderInline(b.children, key)}</blockquote>;
     case 'list':
-      return b.ordered ? (
-        <ol key={key}>
-          {b.items.map((it, i) => <li key={i}>{renderInline(it, `${key}-${i}`)}</li>)}
-        </ol>
-      ) : (
-        <ul key={key}>
-          {b.items.map((it, i) => <li key={i}>{renderInline(it, `${key}-${i}`)}</li>)}
-        </ul>
-      );
+      return renderList(b.ordered, b.items, key);
     case 'table':
       return (
         <div key={key} className="md-table-wrap">
@@ -148,9 +165,17 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
     return <span className="md">{text}</span>;
   }
   const last = blocks.length - 1;
+  // W1-L3：按内容哈希 + 出现次序构造稳定 key，既保前文流式零抖动，又消除重复 `---`/标题撞 key
+  const seen = new Map<string, number>();
   return (
     <div className="md">
-      {blocks.map((b, i) => renderBlock(b, i === last ? `b-live-${i}` : `b-${hashKey(JSON.stringify(b))}`))}
+      {blocks.map((b, i) => {
+        if (i === last) return renderBlock(b, `b-live-${i}`);
+        const h = hashKey(JSON.stringify(b));
+        const occ = seen.get(h) ?? 0;
+        seen.set(h, occ + 1);
+        return renderBlock(b, `b-${h}-${occ}`);
+      })}
     </div>
   );
 });

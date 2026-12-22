@@ -46,10 +46,132 @@ const PREFER: Record<'no-session' | 'no-message', CategoryId[]> = {
   'no-message': ['code', 'write', 'think'],
 };
 
+/** 首次登录快速模型配置协议模板（W1-L4：零写死厂商，按协议形态引导用户填入自有端点） */
+const QUICK_PROTOCOLS = [
+  { id: 'compat', label: '标准 Chat 协议', placeholderUrl: 'https://your-endpoint.example.com/v1', placeholderModel: '输入模型 ID', headers: {} as Record<string, string>, useApiKeyHeader: false },
+  { id: 'messages', label: 'Messages 协议', placeholderUrl: 'https://your-endpoint.example.com/v1', placeholderModel: '输入模型 ID', headers: { 'anthropic-version': '2023-06-01' } as Record<string, string>, useApiKeyHeader: true },
+];
+
+interface ProviderListResp {
+  ok?: boolean;
+  configs?: Array<{ enabled?: boolean; hasKey?: boolean; baseURL?: string }>;
+}
+
+function QuickProviderCard({ onDone }: { onDone: () => void }) {
+  const [protoId, setProtoId] = useState('compat');
+  const [name, setName] = useState('');
+  const [baseURL, setBaseURL] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [model, setModel] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const activeProto = QUICK_PROTOCOLS.find((x) => x.id === protoId) ?? QUICK_PROTOCOLS[0];
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = baseURL.trim();
+    const key = apiKey.trim();
+    const mid = model.trim();
+    if (!url || !key || !mid) {
+      setErr('请填写端点 URL、API Key 与模型 ID');
+      return;
+    }
+    setSaving(true);
+    setErr('');
+    try {
+      const id = `prov-${Date.now().toString(36)}`;
+      const headers: Record<string, string> = { ...activeProto.headers };
+      if (activeProto.useApiKeyHeader) headers['x-api-key'] = key;
+      const resp = await fetch(`${SRV.providers}/save`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          config: {
+            id,
+            name: name.trim() || activeProto.label,
+            baseURL: url,
+            apiKey: key,
+            headers,
+            models: [{ id: mid }],
+            activeModel: mid,
+            enabled: true,
+            isDefault: true,
+          },
+        }),
+      });
+      const j = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!resp.ok || j.ok === false) {
+        setErr(j.error || `保存失败（HTTP ${resp.status}）`);
+        return;
+      }
+      await fetch(`${SRV.providers}/set-default`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      }).catch(() => undefined);
+      onDone();
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : '网络请求失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form className="chat-onboard-card" onSubmit={(e) => void handleSave(e)} data-testid="quick-provider-setup">
+      <div className="chat-onboard-head">
+        <strong>30 秒配置你的第一个模型</strong>
+        <span>密钥仅存于本机服务端，不暴露给浏览器</span>
+      </div>
+      <div className="chat-onboard-presets">
+        {QUICK_PROTOCOLS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            className={`chat-onboard-preset${protoId === p.id ? ' on' : ''}`}
+            onClick={() => { setProtoId(p.id); setErr(''); }}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <div className="chat-onboard-fields">
+        <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="配置名称（可选，如「主力模型」）" aria-label="配置名称" />
+        <input type="url" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder={`Base URL（如 ${activeProto.placeholderUrl}）`} aria-label="模型端点 URL" />
+        <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key" aria-label="API Key" autoComplete="off" />
+        <input type="text" value={model} onChange={(e) => setModel(e.target.value)} placeholder={activeProto.placeholderModel} aria-label="默认模型 ID" />
+      </div>
+      {err && <div className="chat-onboard-err" role="alert">{err}</div>}
+      <div className="chat-onboard-foot">
+        <button type="submit" className="chat-onboard-submit" disabled={saving}>
+          {saving ? '保存中…' : '保存并开始对话'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export function EmptyState({ variant }: { variant: 'no-session' | 'no-message' }) {
   const first = variant === 'no-session';
   // 首帧直接用内置池同步抽样（无闪烁）；kv 池到达后替换为合并池
   const [pool, setPool] = useState<Suggestion[]>(SUGGESTIONS);
+  const [needsProvider, setNeedsProvider] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    fetch(`${SRV.providers}/list`, { credentials: 'include' })
+      .then((r) => (r.ok ? (r.json() as Promise<ProviderListResp>) : null))
+      .then((j) => {
+        if (!alive || !j || !Array.isArray(j.configs)) return;
+        const ready = j.configs.some((c) => c.enabled !== false && c.hasKey && Boolean(c.baseURL));
+        setNeedsProvider(!ready);
+      })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -83,6 +205,7 @@ export function EmptyState({ variant }: { variant: 'no-session' | 'no-message' }
       <span className="chat-empty-eyebrow">Polaris · Private Intelligence</span>
       <h2>{first ? '思考，从此刻展开。' : '开启一段新的对话'}</h2>
       <p>{first ? '一个安静、专注的智能工作空间。' : '选择下面的起点，或直接输入你的想法。'}</p>
+      {needsProvider && <QuickProviderCard onDone={() => setNeedsProvider(false)} />}
       <div className="chat-empty-chips">
         {items.map((s, index) => (
           <button key={s.prompt} className="chat-empty-chip" onClick={() => requestCompose(s.prompt)}>
@@ -103,7 +226,9 @@ export function EmptyState({ variant }: { variant: 'no-session' | 'no-message' }
           <RefreshIcon />
           <span>换一批</span>
         </button>
-        <span className="chat-empty-hint">{first ? '你的每一次思考，都值得被认真对待' : '也可以从左侧切回之前的会话'}</span>
+        <span className="chat-empty-hint">
+          {first ? '输入 / 唤起命令 · Alt+←/→ 切会话 · Ctrl+B 收放侧栏' : '也可以从左侧切回之前的会话 · Esc 中断生成'}
+        </span>
       </div>
     </div>
   );

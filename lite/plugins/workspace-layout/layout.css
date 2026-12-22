@@ -10,7 +10,7 @@
   min-width: 0;
   min-height: 0;
 }
-.ws-root { flex-direction: column; }
+.ws-root { position: relative; flex-direction: column; }
 .ws-split-row { flex-direction: row; }
 .ws-split-col { flex-direction: column; }
 
@@ -108,6 +108,58 @@
   min-width: 0;
   min-height: 0;
 }
+
+/* W1-L1：桌面端左右栏折叠按钮与边缘展开浮耳（纯 .ws-* 类，零宿主样式侵入） */
+.ws-sidebar-brand-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.ws-sidebar-brand-row > :first-child { flex: 1 1 auto; min-width: 0; }
+.ws-collapse-btn {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: color var(--plite-dur), border-color var(--plite-dur), background var(--plite-dur);
+}
+.ws-collapse-btn:hover { color: var(--text); border-color: var(--border-strong); background: var(--bg-hover); }
+.ws-collapse-btn svg { width: 14px; height: 14px; }
+
+.ws-edge-expand {
+  position: absolute;
+  top: 14px;
+  z-index: 12;
+  width: 26px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-translucent);
+  color: var(--text-dim);
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: var(--plite-shadow-2);
+  transition: color var(--plite-dur), border-color var(--plite-dur), background var(--plite-dur);
+}
+.ws-edge-expand:hover { color: var(--accent); border-color: var(--border-strong); background: var(--bg-panel); }
+.ws-edge-expand svg { width: 14px; height: 14px; }
+.ws-edge-left { left: 0; border-left: none; border-radius: 0 8px 8px 0; }
+.ws-edge-right { right: 0; border-right: none; border-radius: 8px 0 0 8px; }
 
 /* 宿主槽位视图（host.slot.<anchor>）作为 tabs 窗格时的容器：
    必须撑满，否则 SlotOutlet 里的 tabbody 拿不到高度，面板内容会被压成一行 */

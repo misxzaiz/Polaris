@@ -139,7 +139,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
         <span className="tc-thinking-label">{live ? '深度思考中' : '深度思考'}</span>
         {!open && <span className="tc-thinking-preview">{preview}</span>}
         <svg className="tc-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d={open ? 'M9 6l6 6-6 6' : 'M6 9l6 6 6-6'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </button>
       {open && <pre className="tc-thinking-body">{text}</pre>}
@@ -382,9 +382,17 @@ function EmbeddedPanel({ title, panelComp: PanelComp, dataPanel }: {
         </button>
         <button className="tc-ep-act" onClick={() => setFs(true)} title="全屏"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden><path d="M2 6V2h4M2 2l4.5 4.5M14 10v4h-4M14 14l-4.5-4.5M14 6V2h-4M14 2L9.5 6.5M2 10v4h4M2 14l4.5-4.5" fill="none" stroke="currentColor" strokeWidth="1.5"/></svg></button>
       </div>
-      <div className="tc-embedded-panel-body">
-        <div className="tc-embedded-panel-fit"><PanelComp /></div>
-      </div>
+      {/* W1-L2：收起或进入全屏时卸载内联实例，杜绝折叠态后台订阅泄漏与全屏双实例并发挂载 */}
+      {!collapsed && !fs && (
+        <div className="tc-embedded-panel-body">
+          <div className="tc-embedded-panel-fit"><PanelComp /></div>
+        </div>
+      )}
+      {!collapsed && fs && (
+        <div className="tc-embedded-panel-body tc-embedded-panel-fs-placeholder">
+          <span>正在全屏查看「{title}」</span>
+        </div>
+      )}
       {fs && (overlayRoot
         ? createPortal(
             <div className="tc-embedded-panel-fs">

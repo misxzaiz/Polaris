@@ -63,14 +63,9 @@
   z-index: 5;
   background: var(--bg-translucent);
 }
-/* 只有溢出（出现 ＋n）时才补右侧让位；无溢出时 tab 条吃到最右 */
-.sc-wrap[data-more='true'] .sc-bar { padding-right: 48px; }
-/* ⟳ 刷新当前面板按钮：恒驻 tab 条右端（SlotOutlet 多 tab 槽），不参与横向滚动。
-   data-refresh 恒置 → tab 条右侧永久让出按钮宽度；溢出时再叠加 ＋n 的让位 */
-.sc-wrap[data-refresh='true'] .sc-bar { padding-right: 48px; }
-.sc-wrap[data-refresh='true'][data-more='true'] .sc-bar { padding-right: 88px; }
-.sc-wrap[data-refresh='true'][data-can-right='true']::after { right: 42px; }
-.sc-wrap[data-refresh='true'][data-more='true'][data-can-right='true']::after { right: 88px; }
+/* W1-L1：⟳ 与 ＋n 已为 .sc-bar 外部 flex 兄弟，不再给 .sc-bar 加多余 padding-right 白白浪费 48~88px */
+.sc-wrap[data-refresh='true'][data-can-right='true']::after { right: 38px; }
+.sc-wrap[data-refresh='true'][data-more='true'][data-can-right='true']::after { right: 82px; }
 .sc-refresh {
   flex: 0 0 auto;
   width: 38px;

@@ -14,13 +14,25 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, ComponentType, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
+import { CHANNEL_PANEL_INTENT } from '@sdk';
 import type { AnchorId, AnchorNode, SplitNode, SplitSize, TabsNode, ViewLeaf, WorkspaceNode } from '../sdk/schema.ts';
 import { WORKSPACE_LIMITS } from '../sdk/schema.ts';
 import { createLocalPersistence } from './store.ts';
 import { workspaceStore } from './hostStore.ts';
 import { getViewDef, listViewDefs, resolveInjectedView } from './viewAccess.ts';
 import { anchorOfSlotView, isHostSlotView } from './hostViews.ts';
-import { getDrawer, getIsNarrow, setDrawer, subscribeDrawer, subscribeNarrow, useActivePanelTitle } from './stateBridge.ts';
+import {
+  getDrawer,
+  getIsNarrow,
+  resetDesktopCollapse,
+  setDesktopCollapse,
+  setDrawer,
+  subscribeDrawer,
+  subscribeNarrow,
+  toggleDesktopCollapse,
+  useActivePanelTitle,
+  useDesktopCollapse,
+} from './stateBridge.ts';
 
 /** 单个窗格的最小像素宽/高：再小就放不下内容，且手指也抓不住分隔条 */
 const MIN_PANE_PX = WORKSPACE_LIMITS.minPx;
@@ -311,18 +323,47 @@ function AnchorView({ node }: { node: AnchorNode }) {
 
   const body = isSidebar ? (
     <>
-      {layoutRenderBrand()}
+      <div className="ws-sidebar-brand-row">
+        {layoutRenderBrand()}
+        {!narrow && (
+          <button
+            type="button"
+            className="ws-collapse-btn"
+            aria-label="收起左侧栏（Ctrl+B）"
+            title="收起左侧栏（Ctrl+B）"
+            onClick={() => toggleDesktopCollapse('sidebar')}
+          >
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M15 6l-6 6 6 6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        )}
+      </div>
       {content}
     </>
   ) : (
     <>
-      {/* 能力面板工具条（P0-3 关闭栏 + 2026-12-01 整栏全屏）：桌面端面板常驻，
-          顶部一条「面板标题 + 全屏/还原 + 关闭」；移动端抽屉 87% 屏宽、顶栏按钮
-          被自身盖住，同样需要可见出口。窄屏下全屏按钮与关闭按钮并排，触点 >=44px。 */}
+      {/* 能力面板工具条（W1-L1/L2：桌面端支持「恢复默认布局 / 全屏 / 收起右栏」，移动端保留抽屉关闭） */}
       {isPanel && (
         <div className="shell-drawer-head">
           <span className="shell-drawer-head-title">{activePanelTitle || '能力面板'}</span>
           <div className="shell-drawer-actions">
+            {!narrow && (
+              <button
+                type="button"
+                className="shell-drawer-close"
+                aria-label="恢复默认布局"
+                title="恢复默认布局"
+                onClick={() => {
+                  workspaceStore.reset();
+                  resetDesktopCollapse();
+                }}
+              >
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.5M4 4v4.5h4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            )}
             {!fs ? (
               <button
                 type="button"
@@ -353,13 +394,13 @@ function AnchorView({ node }: { node: AnchorNode }) {
             <button
               type="button"
               className="shell-drawer-close"
-              aria-label="关闭能力面板"
-              // 2026-12-02 死锁修复：全屏态下 × 必须同时退出全屏。此前只 setDrawer('none')，
-              // 而 .shell-panel.fs 的 transform:none 会覆盖抽屉收起位移——面板纹丝不动，
-              // mask 已随 drawer='none' 卸载、手机无 Esc，形成退不出的死锁（实测复现）。
+              aria-label={narrow ? '关闭能力面板' : '收起右侧面板（Ctrl+Shift+B）'}
+              title={narrow ? '关闭' : '收起右侧面板（Ctrl+Shift+B）'}
               onClick={() => {
                 setFs(false);
-                setDrawer('none');
+                writePanelFs(false);
+                if (narrow) setDrawer('none');
+                else toggleDesktopCollapse('panel');
               }}
             >
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -677,8 +718,21 @@ interface DragSession {
   containerPx: number;
 }
 
+function isCollapsedDesktopAnchor(node: WorkspaceNode, collapse: { sidebar: boolean; panel: boolean }): boolean {
+  if (node.kind !== 'anchor') return false;
+  if (node.anchor === 'sidebar') return collapse.sidebar;
+  if (node.anchor === 'panel') return collapse.panel;
+  return false;
+}
+
+const DEFAULT_ANCHOR_PX: Partial<Record<AnchorId, number>> = {
+  sidebar: 252,
+  panel: 320,
+};
+
 function SplitView({ node }: { node: SplitNode }) {
   const narrow = useNarrow();
+  const desktopCollapse = useDesktopCollapse();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const paneRefs = useRef<[HTMLDivElement | null, HTMLDivElement | null]>([null, null]);
   const [preview, setPreview] = useState<SplitSize | null>(null);
@@ -688,14 +742,20 @@ function SplitView({ node }: { node: SplitNode }) {
 
   const effective = preview ?? node.size;
   const autoSide = autoOf(node);
-  // 窄屏不分栏：窗格用 display:contents「溶解」掉，子元素直接成为纵向流的成员。
-  // 侧栏/面板此时是 position:fixed 抽屉，会自己脱离文档流，因此不会留下空档。
-  const [styleA, styleB] = narrow
+  const collapsedA = !narrow && isCollapsedDesktopAnchor(node.children[0], desktopCollapse);
+  const collapsedB = !narrow && isCollapsedDesktopAnchor(node.children[1], desktopCollapse);
+  const collapsedStyle: CSSProperties = { display: 'none', flex: '0 0 0px', minWidth: 0, minHeight: 0 };
+  const expandedFill: CSSProperties = { flex: '1 1 0px', minWidth: 0, minHeight: 0 };
+
+  // 窄屏不分栏；桌面端任一侧折叠时隐藏该窗格及相邻分隔条，对侧自然撑满
+  const [rawA, rawB] = narrow
     ? [
         { display: 'contents' } as CSSProperties,
         { display: 'contents' } as CSSProperties,
       ]
     : paneStyles(effective, node.dir);
+  const styleA = collapsedA ? collapsedStyle : collapsedB ? expandedFill : rawA;
+  const styleB = collapsedB ? collapsedStyle : collapsedA ? expandedFill : rawB;
 
   const cleanup = useCallback(() => {
     window.removeEventListener('pointermove', onMove, true);
@@ -793,6 +853,15 @@ function SplitView({ node }: { node: SplitNode }) {
     }
     if (node.size.mode === 'ratio') {
       workspaceStore.setSize(node.id, { mode: 'ratio', value: 0.5, of: node.size.of });
+      return;
+    }
+    // W1-L2：固定像素栏（sidebar 252 / panel 320）双击分隔条也可一键复原默认宽度
+    const fixedChild = (node.size.of ?? 'first') === 'first' ? node.children[0] : node.children[1];
+    if (fixedChild.kind === 'anchor') {
+      const defPx = DEFAULT_ANCHOR_PX[fixedChild.anchor];
+      if (defPx) {
+        workspaceStore.setSize(node.id, { mode: 'px', value: defPx, of: node.size.of });
+      }
     }
   };
 
@@ -849,7 +918,7 @@ function SplitView({ node }: { node: SplitNode }) {
           paneRefs.current[0] = el;
         }}
       />
-      {!narrow && (
+      {!narrow && !collapsedA && !collapsedB && (
         <div
           className="ws-splitter"
           role="separator"
@@ -933,10 +1002,63 @@ export function WorkspaceTree(props: { node: WorkspaceNode } & {
   const { node } = props;
   // 断点变化时整树重渲是必要的（窄屏下所有 split 改单列）
   const narrow = useNarrow();
+  const desktopCollapse = useDesktopCollapse();
+
+  // W1-L1：桌面端折叠快捷键（Ctrl/Cmd+B 切换左栏，Ctrl/Cmd+Shift+B 切换右栏）
+  useEffect(() => {
+    if (narrow) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.key.toLowerCase() !== 'b') return;
+      e.preventDefault();
+      if (e.shiftKey) toggleDesktopCollapse('panel');
+      else toggleDesktopCollapse('sidebar');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [narrow]);
+
+  // 外部插件通过 CHANNEL_PANEL_INTENT 指向右侧面板时，若右栏在桌面端处于折叠态则自动展开
+  useEffect(() => {
+    if (narrow) return;
+    const onIntent = (e: Event) => {
+      const detail = (e as CustomEvent<{ slot?: string }>).detail;
+      if (detail?.slot === 'panel') setDesktopCollapse({ panel: false });
+    };
+    window.addEventListener(CHANNEL_PANEL_INTENT, onIntent);
+    return () => window.removeEventListener(CHANNEL_PANEL_INTENT, onIntent);
+  }, [narrow]);
+
   const className = useMemo(() => `ws-root ${narrow ? 'ws-root-narrow' : ''}`, [narrow]);
   return (
     <div className={className} data-narrow={narrow ? 'true' : undefined}>
       <NodeView node={node} />
+      {!narrow && desktopCollapse.sidebar && (
+        <button
+          type="button"
+          className="ws-edge-expand ws-edge-left"
+          aria-label="展开左侧栏（Ctrl+B）"
+          title="展开左侧栏（Ctrl+B）"
+          onClick={() => setDesktopCollapse({ sidebar: false })}
+        >
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M9 6l6 6-6 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
+      {!narrow && desktopCollapse.panel && (
+        <button
+          type="button"
+          className="ws-edge-expand ws-edge-right"
+          aria-label="展开右侧面板（Ctrl+Shift+B）"
+          title="展开右侧面板（Ctrl+Shift+B）"
+          onClick={() => setDesktopCollapse({ panel: false })}
+        >
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M15 6l-6 6 6 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
     </div>
   );
 }

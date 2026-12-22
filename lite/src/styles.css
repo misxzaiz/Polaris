@@ -581,7 +581,7 @@ body.ws-dragging-tab { cursor: grabbing; }
     display: block;
     position: fixed;
     inset: 0;
-    background: transparent;
+    background: var(--mask-bg);
     z-index: 35;
     animation: mask-in var(--plite-dur-slow) ease-out;
   }

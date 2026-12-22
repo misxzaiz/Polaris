@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseBlocks, parseInline, safeHref } from '../plugins/chat-lite/markdown-parse.ts';
+import { parseBlocks, parseInline, safeHref, safeImageSrc } from '../plugins/chat-lite/markdown-parse.ts';
+import { tokenizeCode } from '../plugins/chat-lite/code-highlight.ts';
 
 const liteRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -124,4 +125,37 @@ test('W0-L1 回归：Markdown 组件中 useMemo 必须先于超长早返回（�
     memoIdx < returnIdx,
     `useMemo(位于 ${memoIdx}) 必须位于首个 return(位于 ${returnIdx}) 之前，防止流式跨 40k 字符触发 React Hooks 数量不匹配`,
   );
+});
+
+test('W1-L3：嵌套列表、任务列表与安全图片解析', () => {
+  const src = [
+    '- [x] 已完成任务',
+    '  - 子项甲',
+    '  - 子项乙',
+    '- [ ] 未完成任务 ![示意图](https://example.com/a.png) ![恶意](javascript:alert(1))',
+  ].join('\n');
+  const blocks = parseBlocks(src);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, 'list');
+  const list = blocks[0];
+  assert.equal(list.items.length, 2);
+  assert.equal(list.items[0].checked, true);
+  assert.equal(list.items[0].sublists?.length, 1);
+  assert.equal(list.items[0].sublists?.[0].items.length, 2);
+  assert.equal(list.items[1].checked, false);
+  assert.ok(list.items[1].children.some((n) => n.type === 'image' && n.src === 'https://example.com/a.png'));
+  assert.ok(!list.items[1].children.some((n) => n.type === 'image' && n.src.includes('javascript')));
+  assert.equal(safeImageSrc('/api/img/123.png'), '/api/img/123.png');
+  assert.equal(safeImageSrc('javascript:alert(1)'), null);
+  assert.equal(safeImageSrc('data:image/svg+xml;base64,xx'), null);
+});
+
+test('W1-L3：轻量代码高亮分词覆盖关键字、字符串、数字与注释', () => {
+  const tokens = tokenizeCode('const n = 42; // ok\nreturn "hi";', 'ts');
+  assert.ok(tokens.some((t) => t.kind === 'keyword' && t.value === 'const'));
+  assert.ok(tokens.some((t) => t.kind === 'number' && t.value === '42'));
+  assert.ok(tokens.some((t) => t.kind === 'comment' && t.value.includes('// ok')));
+  assert.ok(tokens.some((t) => t.kind === 'string' && t.value === '"hi"'));
+  // 还原后必须与源码逐字相等
+  assert.equal(tokens.map((t) => t.value).join(''), 'const n = 42; // ok\nreturn "hi";');
 });

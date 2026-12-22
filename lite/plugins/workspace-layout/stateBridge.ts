@@ -134,3 +134,70 @@ function subscribePanelTitle(fn: () => void): () => void {
 export function useActivePanelTitle(): string {
   return useSyncExternalStore(subscribePanelTitle, readActivePanelTitle, () => '');
 }
+
+// ---- 桌面端左右栏折叠态（W1-L1：插件侧自持 + localStorage 持久化，0 宿主预算开销） ----
+const DESKTOP_COLLAPSE_KEY = 'plite.workspace.collapse.v1';
+
+export interface DesktopCollapseState {
+  sidebar: boolean;
+  panel: boolean;
+}
+
+function readDesktopCollapse(): DesktopCollapseState {
+  if (typeof window === 'undefined') return { sidebar: false, panel: false };
+  try {
+    const raw = localStorage.getItem(DESKTOP_COLLAPSE_KEY);
+    if (!raw) return { sidebar: false, panel: false };
+    const j = JSON.parse(raw) as Partial<DesktopCollapseState>;
+    return { sidebar: j.sidebar === true, panel: j.panel === true };
+  } catch {
+    return { sidebar: false, panel: false };
+  }
+}
+
+let desktopCollapseSnapshot: DesktopCollapseState = readDesktopCollapse();
+const desktopCollapseSubs = new Set<() => void>();
+
+function emitDesktopCollapse(): void {
+  desktopCollapseSubs.forEach((fn) => fn());
+}
+
+export function getDesktopCollapse(): DesktopCollapseState {
+  return desktopCollapseSnapshot;
+}
+
+export function setDesktopCollapse(patch: Partial<DesktopCollapseState>): void {
+  const next: DesktopCollapseState = {
+    sidebar: patch.sidebar ?? desktopCollapseSnapshot.sidebar,
+    panel: patch.panel ?? desktopCollapseSnapshot.panel,
+  };
+  if (next.sidebar === desktopCollapseSnapshot.sidebar && next.panel === desktopCollapseSnapshot.panel) return;
+  desktopCollapseSnapshot = next;
+  try {
+    localStorage.setItem(DESKTOP_COLLAPSE_KEY, JSON.stringify(next));
+  } catch { /* 静默 */ }
+  emitDesktopCollapse();
+}
+
+export function toggleDesktopCollapse(side: 'sidebar' | 'panel'): void {
+  setDesktopCollapse({ [side]: !desktopCollapseSnapshot[side] });
+}
+
+export function resetDesktopCollapse(): void {
+  setDesktopCollapse({ sidebar: false, panel: false });
+}
+
+function subscribeDesktopCollapse(fn: () => void): () => void {
+  desktopCollapseSubs.add(fn);
+  return () => {
+    desktopCollapseSubs.delete(fn);
+  };
+}
+
+export function useDesktopCollapse(): DesktopCollapseState {
+  return useSyncExternalStore(
+    subscribeDesktopCollapse,
+    getDesktopCollapse,
+    () => ({ sidebar: false, panel: false }),
+  );
+}

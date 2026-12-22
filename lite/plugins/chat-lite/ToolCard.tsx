@@ -14,7 +14,8 @@ import { fmtDur } from './time-fmt';
 import type { ToolCardData, ToolCardMessage } from './store';
 
 /** 分类色（Polaris：execute=purple；lite 不引图标库，用左缘色条 + 字母块） */
-const CARD_ACCENT = '#a78bfa';
+/** W1-L3：统一使用宿主强调色令牌（不再硬编码紫色 #a78bfa） */
+const CARD_ACCENT = 'var(--accent)';
 
 /**
  * 状态图标：统一 SVG 细线（项目约定：不用 emoji / 符号字符，符号字符在各平台字体里
@@ -129,7 +130,7 @@ function ArgsBlock({ argsJson }: { argsJson?: string }) {
         <span className="tc-section-label">参数</span>
         {!open && <span className="tc-args-preview">{preview}</span>}
         <svg className="tc-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d={open ? 'M9 6l6 6-6 6' : 'M6 9l6 6 6-6'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          <path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       </button>
       {open && <pre className="tc-args">{pretty}</pre>}
@@ -527,7 +528,11 @@ export function ToolCard({ msg }: { msg: ToolCardMessage }) {
           <span className={`tc-state ${tool.status === 'done' ? 'ok' : tool.status === 'running' || tool.status === 'skipped' ? '' : 'fail'}`}>
             {statusLabel(tool)}
           </span>
-          {hasBody && <span className="tc-chevron">{open ? '˄' : '˅'}</span>}
+          {hasBody && (
+            <svg className="tc-chevron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d={open ? 'M6 9l6 6 6-6' : 'M9 6l6 6-6 6'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
         </button>
         {streaming && (
           <div className="tc-stream-wrap">
