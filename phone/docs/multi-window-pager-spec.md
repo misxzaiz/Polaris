@@ -16,9 +16,10 @@
 
 - `AppState.windowedSessionIds: string[]`：有序数组，上限 `MAX_WINDOWED_SESSIONS = 8`，持久化到 `kv` 键 `polaris-phone.windowed-sessions`。
 - `AppState.messagesBySession: Record<string, Msg[]>`：单一消息权威缓存，离开窗口且非激活时自动 `pruneMessageCache` 回收。
-- `selectSession(id)`：加载会话并确保纳入 `windowedSessionIds`（已在原位不动，不在则追加末尾，超上限淘汰最早非激活/非流式/非置顶项）。
-- `moveWindowToFront(id)`：一键前置到 `windowedSessionIds[0]`；`togglePinSession` 置顶时若在窗口内同步联动前置。
-- `closeWindowedSession(id)`：移出窗口并清缓存（不删会话、不断流式）；若关闭激活窗，自动切到相邻窗（优先右侧，无右则左侧，关空进新对话空态）。
+- `AppState.windowNoticeBySession: Record<string, 'done' | 'error'>`：后台窗口完成/报错未读标记（前台查看其他窗口时自动点亮绿/红点并可选轻震一次；切入查看、新发、关窗、删会话自动清除）。
+- `selectSession(id)`：加载会话并确保纳入 `windowedSessionIds`（已在原位不动，不在则追加末尾，超上限淘汰最早非激活/非流式/非置顶项），清除该会话未读标记。
+- `moveWindowToFront(id)` / `moveWindowBy(id, -1 | 1)`：一键前置到首位或左/右移一位；`togglePinSession` 置顶时若在窗口内同步联动前置。
+- `closeWindowedSession(id)` / `closeOtherWindows(keepId)` / `closeIdleWindows()`：单窗关闭（自动切相邻）、仅保留此窗、一键清理所有非激活/非流式/非待交互/非置顶空闲窗口。
 - `toggleWindowedSession(id)`：抽屉/绿球开关，移出复用关窗逻辑，加入超上限 toast 提示。
 - `regenerate(sid?)`：支持按窗口 `sid` 重新生成。
 
@@ -26,8 +27,8 @@
 
 | 文件 | 职责 |
 |---|---|
-| `src/app/SessionWindowCell.tsx` | 顶层 `memo` 统一窗口格：单窗口 `standalone=true` 零外框退化；多窗口统一 36px 紧凑顶栏（呼吸点/置顶标/标题/停/前置/`×`）+ 独立消息流与跟滚 + 审批直达条 |
-| `src/app/ChatScreen.tsx` | 按 `windowedSessionIds` 固定顺序渲染、末尾虚拟草稿格 `__draft__`、`scrollend` + 160ms 防抖双向同步状态机 |
+| `src/app/SessionWindowCell.tsx` | 顶层 `memo` 统一窗口格：单窗口 `standalone=true` 零外框退化；多窗口极简顶栏（5 态呼吸点/置顶标/标题/显式锁定模型小标/停/`×`，长按呼出统一管理 Sheet）+ 独立消息流 + `scrollPositionsRef` 升降级保阅读位置 + 审批直达条 |
+| `src/app/ChatScreen.tsx` | 全局顶栏零占位窗口计数钮 `N/M`（含最高优先级后台状态角点）+ 统一「多窗口管理」Sheet（跨窗直达、前置/左右移位、单关、清理空闲、仅留当前窗）+ 按 `windowedSessionIds` 固定顺序渲染 + 末尾虚拟草稿格 `__draft__` + `isFar` 远端窗 `content-visibility: auto` + 零抢手双向同步状态机 |
 | `src/app/MessageItem.tsx` / `FollowupChips.tsx` | 接受可选 `sessionId` prop，隔离多窗口内编辑/删除/分叉/朗读/追问操作 |
 | `src/app/useSessionSwipe.ts` | 多窗口下严格按 `windowedSessionIds` 固定顺序导航 |
 | `src/app/FloatingOrbs.tsx` / `Drawer.tsx` | 统一展示 `▦` 标记与多窗口开关 |

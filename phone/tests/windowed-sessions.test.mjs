@@ -308,3 +308,94 @@ test('删除会话：同步剔除窗口列表并切换到相邻窗口', async ()
   assert.equal(ctrl.state.sessionId, b.id, '删除激活会话后自动切到相邻窗口 B');
   assert.equal(ctrl.state.messagesBySession[a.id], undefined);
 });
+
+test('后台窗口完成/报错未读态：非激活窗跑完记 done、报错记 error，切入查看即清除', async () => {
+  installNodeGlobals();
+  const repo = new MemoryRepo();
+  const a = createSession('A');
+  const b = createSession('B');
+  await repo.put(a);
+  await repo.put(b);
+
+  let mode = 'ok';
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/~native/')) return new Response('nope', { status: 404 });
+    if (mode === 'err') return new Response('boom', { status: 500 });
+    return sseReply('后台完成回复');
+  };
+  try {
+    const ctrl = new AppController();
+    await ctrl.init(repo, memKv());
+    ctrl.updateSettings({
+      providers: [{ id: 'p1', name: 'Test', baseUrl: 'https://mock.local/v1', apiKey: 'k', model: 'gpt-4o' }],
+      activeProvider: 'p1',
+    });
+
+    await ctrl.selectSession(a.id);
+    await ctrl.selectSession(b.id);
+    assert.equal(ctrl.state.sessionId, b.id);
+
+    // 1) A 在后台跑完 → 标记 done；当前激活的 B 不标
+    mode = 'ok';
+    await ctrl.send('后台任务1', { sessionId: a.id });
+    assert.equal(ctrl.state.windowNoticeBySession[a.id], 'done', '后台窗口完成应点亮 done 未读态');
+    assert.equal(ctrl.state.windowNoticeBySession[b.id], undefined);
+
+    // 2) 切入 A 查看 → 未读态清除
+    await ctrl.selectSession(a.id);
+    assert.equal(ctrl.state.windowNoticeBySession[a.id], undefined, '切入查看后应自动清除未读态');
+
+    // 3) 切回 B，A 在后台出错 → 标记 error
+    await ctrl.selectSession(b.id);
+    mode = 'err';
+    await ctrl.send('后台失败任务', { sessionId: a.id });
+    assert.equal(ctrl.state.windowNoticeBySession[a.id], 'error', '后台窗口出错应点亮 error 未读态');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('窗口批量管理与微调：moveWindowBy、closeOtherWindows、closeIdleWindows', async () => {
+  installNodeGlobals();
+  const repo = new MemoryRepo();
+  const a = createSession('A');
+  const b = createSession('B');
+  const c = createSession('C');
+  const d = createSession('D');
+  a.pinned = true; // 置顶窗：清理空闲时应保留
+  await repo.put(a);
+  await repo.put(b);
+  await repo.put(c);
+  await repo.put(d);
+
+  const ctrl = new AppController();
+  await ctrl.init(repo, memKv());
+  await ctrl.selectSession(a.id);
+  await ctrl.selectSession(b.id);
+  await ctrl.selectSession(c.id);
+  await ctrl.selectSession(d.id);
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, b.id, c.id, d.id]);
+
+  // 左移/右移微调
+  ctrl.moveWindowBy(c.id, -1);
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, c.id, b.id, d.id], '左移一位');
+  ctrl.moveWindowBy(c.id, 1);
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, b.id, c.id, d.id], '右移一位');
+  ctrl.moveWindowBy(a.id, -1); // 边界保护
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, b.id, c.id, d.id], '首位左移应无副作用');
+
+  // 清理空闲窗口：当前激活 D + 置顶 A 保留，空闲 B/C 被清理
+  const removed = ctrl.closeIdleWindows();
+  assert.equal(removed, 2, '应清理 2 个空闲非置顶非激活窗口');
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, d.id]);
+  assert.equal(ctrl.state.messagesBySession[b.id], undefined);
+  assert.equal(ctrl.state.messagesBySession[c.id], undefined);
+
+  // 关闭其他窗口：仅留 A（当前激活 D 被关，自动切到 A）
+  ctrl.closeOtherWindows(a.id);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id]);
+  assert.equal(ctrl.state.sessionId, a.id, '关闭其他窗口若移出当前激活窗，应自动切到保留窗');
+  assert.ok(await repo.get(d.id), '关闭其他窗口绝不删除会话档案');
+});

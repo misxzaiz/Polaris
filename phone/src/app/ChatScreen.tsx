@@ -6,11 +6,11 @@ import { Composer } from './Composer.tsx';
 import { StageDock, NovelStatusBar } from './StageDock.tsx';
 import { StudyStudio } from './StudyStudio.tsx';
 import { WebBrowserDock } from './panels/BrowserPanel.tsx';
-import { SessionWindowCell } from './SessionWindowCell.tsx';
+import { SessionWindowCell, type SavedScrollPos } from './SessionWindowCell.tsx';
 import { resolveActiveModel } from '../core/settings.ts';
 import { extractCommandPrefix } from '../core/capabilities.ts';
 import { SUGGESTIONS_NS, loadSuggestionPool } from '../core/suggestions.ts';
-import { Button, Icon, IconButton } from './ui.tsx';
+import { Button, Icon, IconButton, Sheet } from './ui.tsx';
 import type { ToolDef } from '../core/loop.ts';
 
 const DRAFT_KEY = '__draft__';
@@ -269,6 +269,7 @@ export function ChatScreen(): React.JSX.Element {
   const awaitingMap = useStore(app.store, (s) => s.awaitingInteractiveBySession);
   const sessions = useStore(app.store, (s) => s.sessions);
   const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
+  const windowNotices = useStore(app.store, (s) => s.windowNoticeBySession);
   const settings = useStore(app.store, (s) => s.settings);
   const inbox = useStore(app.store, (s) => s.inbox);
   const warning = useStore(app.store, (s) => s.warning);
@@ -432,6 +433,39 @@ export function ChatScreen(): React.JSX.Element {
     settleTimerRef.current = setTimeout(settleActiveFromScroll, 180);
   }, [settleActiveFromScroll]);
 
+  // 跨 1↔2 窗口升降级保留各会话阅读滚动位，防止翻历史时被拉回底部
+  const scrollPositionsRef = useRef<Map<string, SavedScrollPos>>(new Map());
+  const [winManagerOpen, setWinManagerOpen] = useState(false);
+
+  // 多窗口退化到单窗口时自动关闭管理 Sheet
+  useEffect(() => {
+    if (!pagerMode && winManagerOpen) setWinManagerOpen(false);
+  }, [pagerMode, winManagerOpen]);
+
+  // 计算全局顶栏「窗口计数钮」的最高优先级后台状态角点：等确认(橙) > 报错(红) > 生成中(蓝) > 完成未读(绿)
+  const topbarWinBadgeKind = useMemo<'warn' | 'error' | 'live' | 'done' | null>(() => {
+    if (!pagerMode) return null;
+    let hasError = false;
+    let hasLive = false;
+    let hasDone = false;
+    for (const id of orderedWindowIds) {
+      if (id === sessionId) continue;
+      const t = turns[id];
+      if (t?.approval || awaitingMap[id]) return 'warn';
+      if (windowNotices[id] === 'error') hasError = true;
+      else if (t) hasLive = true;
+      else if (windowNotices[id] === 'done') hasDone = true;
+    }
+    if (hasError) return 'error';
+    if (hasLive) return 'live';
+    if (hasDone) return 'done';
+    return null;
+  }, [pagerMode, orderedWindowIds, sessionId, turns, awaitingMap, windowNotices]);
+
+  const handleOpenWinManager = useCallback((): void => {
+    setWinManagerOpen(true);
+  }, []);
+
   const handleActivateWindow = useCallback((sid: string): void => {
     clearTimeout(settleTimerRef.current);
     userInitiatedScrollRef.current = false;
@@ -446,11 +480,36 @@ export function ChatScreen(): React.JSX.Element {
     app.moveWindowToFront(sid);
   }, []);
 
+  const handleMoveWindowBy = useCallback((sid: string, delta: -1 | 1): void => {
+    clearTimeout(settleTimerRef.current);
+    userInitiatedScrollRef.current = false;
+    skipNextAlignForRef.current = null;
+    app.moveWindowBy(sid, delta);
+  }, []);
+
   const handleCloseWindow = useCallback((sid: string): void => {
     clearTimeout(settleTimerRef.current);
     userInitiatedScrollRef.current = false;
     skipNextAlignForRef.current = null;
+    scrollPositionsRef.current.delete(sid);
     app.closeWindowedSession(sid);
+  }, []);
+
+  const handleCloseOtherWindows = useCallback((keepId: string): void => {
+    clearTimeout(settleTimerRef.current);
+    userInitiatedScrollRef.current = false;
+    skipNextAlignForRef.current = null;
+    const saved = scrollPositionsRef.current.get(keepId);
+    scrollPositionsRef.current.clear();
+    if (saved) scrollPositionsRef.current.set(keepId, saved);
+    app.closeOtherWindows(keepId);
+  }, []);
+
+  const handleCloseIdleWindows = useCallback((): void => {
+    clearTimeout(settleTimerRef.current);
+    userInitiatedScrollRef.current = false;
+    skipNextAlignForRef.current = null;
+    app.closeIdleWindows();
   }, []);
 
   const handleCancelDraft = useCallback((): void => {
@@ -523,6 +582,23 @@ export function ChatScreen(): React.JSX.Element {
             演播台
           </button>
         )}
+        {pagerMode && (
+          <button
+            type="button"
+            className="pp-win-counter"
+            data-testid="topbar-win-counter"
+            aria-label={`多窗口管理（当前第 ${Math.max(1, activeIdx + 1)} / ${displayKeys.length} 个）`}
+            title="切换与管理多窗口"
+            onClick={() => setWinManagerOpen(true)}
+          >
+            <span className="pp-win-counter-num">
+              {Math.max(1, activeIdx + 1)}/{displayKeys.length}
+            </span>
+            {topbarWinBadgeKind && (
+              <span className={`pp-win-dot is-${topbarWinBadgeKind}`} aria-hidden="true" />
+            )}
+          </button>
+        )}
         <IconButton label="聊天室" className="pp-panel-btn" data-testid="topbar-chatroom-btn" onClick={() => app.openChatRoom()}>
           <Icon name="message" size={19} />
           {chatroomUnread > 0 && (
@@ -564,9 +640,11 @@ export function ChatScreen(): React.JSX.Element {
           onTouchCancel={onPagerTouchEnd}
           onWheel={onPagerWheel}
         >
-          {displayKeys.map((key, idx) =>
-            key === DRAFT_KEY ? (
-              <div key={DRAFT_KEY} className="pp-pager-cell">
+          {displayKeys.map((key, idx) => {
+            // 距当前激活格超过 1 格的远端窗口启用 content-visibility:auto，降内存提流畅且不改当前窗高度
+            const isFar = activeIdx >= 0 && Math.abs(idx - activeIdx) > 1;
+            return key === DRAFT_KEY ? (
+              <div key={DRAFT_KEY} className={`pp-pager-cell${isFar ? ' is-far' : ''}`}>
                 <div className="pp-win-shell is-active" data-win-sid={DRAFT_KEY}>
                   <div className="pp-win-head">
                     <span className="pp-win-dot is-active" />
@@ -587,33 +665,157 @@ export function ChatScreen(): React.JSX.Element {
                 </div>
               </div>
             ) : (
-              <div key={key} className="pp-pager-cell">
+              <div key={key} className={`pp-pager-cell${isFar ? ' is-far' : ''}`}>
                 <SessionWindowCell
                   sid={key}
                   isActive={key === sessionId}
-                  isFirst={idx === 0}
                   standalone={false}
                   browserReserveTop={0}
                   toolMap={toolMap}
                   emptyNode={emptyNode}
+                  scrollPositionsRef={scrollPositionsRef}
                   onActivate={handleActivateWindow}
-                  onMoveFront={handleMoveWindowFront}
+                  onOpenManager={handleOpenWinManager}
                   onClose={handleCloseWindow}
                 />
               </div>
-            ),
-          )}
+            );
+          })}
         </div>
       ) : (
         <SessionWindowCell
           sid={sessionId}
           isActive={true}
-          isFirst={true}
           standalone={true}
           browserReserveTop={browserReserveTop}
           toolMap={toolMap}
           emptyNode={emptyNode}
+          scrollPositionsRef={scrollPositionsRef}
         />
+      )}
+
+      {winManagerOpen && pagerMode && (
+        <Sheet
+          title={`多窗口（${orderedWindowIds.length}）`}
+          onClose={() => setWinManagerOpen(false)}
+          footer={
+            <>
+              <Button
+                variant="soft"
+                onClick={() => {
+                  handleCloseIdleWindows();
+                  setWinManagerOpen(false);
+                }}
+              >
+                清理空闲
+              </Button>
+              {sessionId && orderedWindowIds.length > 1 && (
+                <Button
+                  variant="soft"
+                  onClick={() => {
+                    handleCloseOtherWindows(sessionId);
+                    setWinManagerOpen(false);
+                  }}
+                >
+                  仅留当前窗
+                </Button>
+              )}
+            </>
+          }
+        >
+          <div className="pp-win-mgr-list">
+            {orderedWindowIds.map((id, idx) => {
+              const meta = sessions.find((s) => s.id === id);
+              const t = turns[id];
+              const notice = windowNotices[id];
+              const needsAttn = !!(t?.approval || awaitingMap[id]);
+              const isCur = id === sessionId;
+              const statusClass = needsAttn
+                ? 'is-warn'
+                : notice === 'error'
+                  ? 'is-error'
+                  : t
+                    ? 'is-live'
+                    : notice === 'done'
+                      ? 'is-done'
+                      : isCur
+                        ? 'is-active'
+                        : '';
+              const statusText = needsAttn
+                ? '等确认'
+                : notice === 'error'
+                  ? '出错'
+                  : t
+                    ? '生成中'
+                    : notice === 'done'
+                      ? '新回复'
+                      : '';
+              const modelLabel = meta && (meta.modelRef || meta.providerId)
+                ? (resolveActiveModel(settings, meta.modelRef, meta.providerId)?.model.label || meta.modelRef?.modelId || '').slice(0, 12)
+                : '';
+              return (
+                <div key={id} className={`pp-win-mgr-row${isCur ? ' is-active' : ''}`}>
+                  <button
+                    type="button"
+                    className="pp-win-mgr-main"
+                    onClick={() => {
+                      setWinManagerOpen(false);
+                      handleActivateWindow(id);
+                    }}
+                  >
+                    <span className={`pp-win-dot${statusClass ? ` ${statusClass}` : ''}`} />
+                    {meta?.pinned && <span className="pp-win-pin-ico">📌</span>}
+                    <span className="pp-win-mgr-title pp-ellipsis">{meta?.title || '新对话'}</span>
+                    {statusText && <span className={`pp-win-mgr-tag ${statusClass}`}>{statusText}</span>}
+                    {modelLabel && <span className="pp-win-model">{modelLabel}</span>}
+                  </button>
+                  <div className="pp-win-mgr-ops">
+                    {idx > 0 && (
+                      <button
+                        type="button"
+                        className="pp-win-act"
+                        aria-label="前置到首位"
+                        title="前置到首位"
+                        onClick={() => handleMoveWindowFront(id)}
+                      >
+                        <Icon name="toTop" size={13} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="pp-win-act"
+                      aria-label="左移一位"
+                      title="左移"
+                      disabled={idx === 0}
+                      onClick={() => handleMoveWindowBy(id, -1)}
+                    >
+                      ‹
+                    </button>
+                    <button
+                      type="button"
+                      className="pp-win-act"
+                      aria-label="右移一位"
+                      title="右移"
+                      disabled={idx === orderedWindowIds.length - 1}
+                      onClick={() => handleMoveWindowBy(id, 1)}
+                    >
+                      ›
+                    </button>
+                    <button
+                      type="button"
+                      className="pp-win-close"
+                      aria-label="关闭此窗口"
+                      title="关闭窗口"
+                      onClick={() => handleCloseWindow(id)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Sheet>
       )}
 
       <ApprovalCard />

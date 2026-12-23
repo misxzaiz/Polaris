@@ -2,29 +2,42 @@
  * 统一会话窗口格组件（SessionWindowCell）：
  * - 对齐桌面端 SessionCell 架构：所有打开的窗口（含激活与非激活）共用同一个顶层 memo 组件，
  *   切换激活态零卸载、零变形、保留各自的独立滚动位置。
- * - 单一消息权威：直接订阅 messagesBySession[sid] 与 turns[sid]，区分未加载（loading）与空消息。
- * - 首次加载完非空消息时同步 useLayoutEffect 贴底，避免非激活窗口停在顶部旧消息显得"内容缺失"。
- * - 两种壳形态：
- *   - standalone=true（单窗口退化）：直接渲染 .pp-list-wrap，与原全屏 DOM 100% 一致；
- *   - standalone=false（多窗口轮播）：统一卡片壳 + 36px 紧凑顶栏（点顶栏切换、一键前置、停止、× 关闭）。
+ * - 单一消息权威：直接订阅 messagesBySession[sid]、turns[sid]、windowNoticeBySession[sid]。
+ * - 首次加载同步贴底，并支持经 scrollPositionsRef 在 1↔2 窗口升降级时无感恢复历史阅读位置。
+ * - 极简紧凑顶栏（34px）：5 态圆点 + 置顶标记 + 标题 + 显式锁定模型小标 + 停止(流式时) + × 关闭；
+ *   点顶栏切激活，长按顶栏呼出统一多窗口管理 Sheet。
  */
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { ChatProgressRail } from './ChatProgressRail.tsx';
 import { AssistantBlock, UserBubble } from './MessageItem.tsx';
 import { FollowupChips } from './FollowupChips.tsx';
+import { resolveActiveModel } from '../core/settings.ts';
 import { Icon } from './ui.tsx';
 import { resolveClickToSpeechAnchor } from './voiceHighlight.ts';
 import type { ToolDef } from '../core/loop.ts';
+
+export interface SavedScrollPos {
+  top: number;
+  stick: boolean;
+}
 
 export interface SessionWindowCellProps {
   /** 会话 id；null 表示空白新对话 */
   sid: string | null;
   /** 是否为当前激活（输入焦点）窗口 */
   isActive: boolean;
-  /** 是否处于多窗口首位（用于隐藏多余的「前置」按钮） */
-  isFirst: boolean;
   /** 是否单窗口退化模式（不渲染外框与窗口顶栏，直接输出 .pp-list-wrap） */
   standalone: boolean;
   /** 顶部原生浏览器预留高度 */
@@ -33,41 +46,55 @@ export interface SessionWindowCellProps {
   toolMap: Map<string, ToolDef>;
   /** 空白态内容节点（复用 ChatScreen 的 EmptyState） */
   emptyNode: ReactNode;
+  /** 跨 1↔2 窗口升降级时保留阅读滚动位置 */
+  scrollPositionsRef?: MutableRefObject<Map<string, SavedScrollPos>>;
   /** 点击顶栏激活此窗口 */
   onActivate?: (sid: string) => void;
-  /** 点击顶栏前置按钮移至首位 */
-  onMoveFront?: (sid: string) => void;
+  /** 长按顶栏打开统一多窗口管理 Sheet */
+  onOpenManager?: () => void;
   /** 点击顶栏关闭按钮移出多窗口 */
   onClose?: (sid: string) => void;
 }
 
+const HEAD_LONG_PRESS_MS = 450;
+
 export const SessionWindowCell = memo(function SessionWindowCell({
   sid,
   isActive,
-  isFirst,
   standalone,
   browserReserveTop,
   toolMap,
   emptyNode,
+  scrollPositionsRef,
   onActivate,
-  onMoveFront,
+  onOpenManager,
   onClose,
 }: SessionWindowCellProps): React.JSX.Element {
   const sessions = useStore(app.store, (s) => s.sessions);
+  const settings = useStore(app.store, (s) => s.settings);
   const cachedMsgs = useStore(app.store, (s) => (sid ? s.messagesBySession[sid] : undefined));
   const activeMsgs = useStore(app.store, (s) => (isActive ? s.messages : undefined));
   const turn = useStore(app.store, (s) => (sid ? s.turns[sid] ?? null : null));
+  const notice = useStore(app.store, (s) => (sid ? s.windowNoticeBySession[sid] ?? null : null));
   const awaiting = useStore(app.store, (s) => (sid ? s.awaitingInteractiveBySession[sid] ?? null : null));
   const activeFollowup = useStore(app.store, (s) => (sid && isActive ? s.followups[sid] ?? null : null));
   const inbox = useStore(app.store, (s) => (isActive ? s.inbox : null));
   const warning = useStore(app.store, (s) => (isActive ? s.warning : null));
   const studyActive = useStore(app.store, (s) => (isActive ? s.studyActive : false));
-  const stickyPx = useStore(app.store, (s) => s.settings.ui.stickyScrollPx);
-  const ttsTapToPlay = useStore(app.store, (s) => s.settings.tts.tapToPlay);
-  const ttsContinuous = useStore(app.store, (s) => s.settings.tts.continuous);
+  const stickyPx = settings.ui.stickyScrollPx;
+  const ttsTapToPlay = settings.tts.tapToPlay;
+  const ttsContinuous = settings.tts.continuous;
 
   const meta = useMemo(() => (sid ? sessions.find((x) => x.id === sid) ?? null : null), [sessions, sid]);
   const title = meta?.title || '新对话';
+
+  // 仅当会话显式锁定了模型或供应商时，在顶栏展示极简模型徽标，便于多模型并行对比辨认
+  const lockedModelLabel = useMemo(() => {
+    if (!meta || (!meta.modelRef && !meta.providerId)) return '';
+    const resolved = resolveActiveModel(settings, meta.modelRef, meta.providerId);
+    const raw = resolved?.model.label || resolved?.model.id || meta.modelRef?.modelId || '';
+    return raw.trim().slice(0, 12);
+  }, [settings, meta]);
 
   // 单一权威读取：messagesBySession[sid] 优先，激活态兜底 state.messages；未加载时为 undefined
   const rawMsgs = cachedMsgs !== undefined ? cachedMsgs : isActive ? activeMsgs : undefined;
@@ -83,6 +110,10 @@ export const SessionWindowCell = memo(function SessionWindowCell({
   const stick = useRef(true);
   const initialBottomDoneForSid = useRef<string | null>(null);
   const [showToBottom, setShowToBottom] = useState(false);
+  const pressTimerRef = useRef<number | undefined>(undefined);
+  const pressFiredRef = useRef(false);
+
+  useEffect(() => () => window.clearTimeout(pressTimerRef.current), []);
 
   const visibleMessages = useMemo(() => {
     const list = rawMsgs ?? [];
@@ -101,22 +132,32 @@ export const SessionWindowCell = memo(function SessionWindowCell({
   // sid 变化时重置贴底标记（主要针对 standalone 单窗口切会话；多窗口下 key=sid 不变）
   useEffect(() => {
     if (initialBottomDoneForSid.current !== sid) {
-      stick.current = true;
+      const saved = sid ? scrollPositionsRef?.current.get(sid) : undefined;
+      stick.current = saved ? saved.stick : true;
       setShowToBottom(false);
     }
-  }, [sid]);
+  }, [sid, scrollPositionsRef]);
 
-  // 首次拿到非空消息（或流式开始）时同步贴底：确保非激活窗口一加载就停在最新底部，而非顶部旧消息
+  // 首次拿到非空消息（或流式开始）时同步定位：
+  // 若 scrollPositionsRef 记有非贴底阅读位（1↔2 升降级场景），精准恢复原 scrollTop；否则贴底显示最新内容
   useLayoutEffect(() => {
     const el = listRef.current;
     if (!el || isLoading) return;
     if (initialBottomDoneForSid.current !== sid && (visibleMessages.length > 0 || !!turn)) {
       initialBottomDoneForSid.current = sid;
-      stick.current = true;
-      setShowToBottom(false);
-      el.scrollTop = el.scrollHeight;
+      const saved = sid ? scrollPositionsRef?.current.get(sid) : undefined;
+      if (saved && !saved.stick) {
+        stick.current = false;
+        el.scrollTop = Math.min(saved.top, Math.max(0, el.scrollHeight - el.clientHeight));
+        const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        setShowToBottom(dist > 220);
+      } else {
+        stick.current = true;
+        setShowToBottom(false);
+        el.scrollTop = el.scrollHeight;
+      }
     }
-  }, [sid, isLoading, visibleMessages.length, turn]);
+  }, [sid, isLoading, visibleMessages.length, turn, scrollPositionsRef]);
 
   // 消息更新 / 流式输出跟滚（语音锁定时让步给朗读定位）
   const rafMark = useRef(0);
@@ -165,8 +206,9 @@ export const SessionWindowCell = memo(function SessionWindowCell({
     if (!el) return;
     stick.current = true;
     setShowToBottom(false);
+    if (sid) scrollPositionsRef?.current.set(sid, { top: el.scrollHeight, stick: true });
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, []);
+  }, [sid, scrollPositionsRef]);
 
   const scrollToMessageEl = useCallback((target: HTMLElement, opts?: { flash?: boolean; onlyIfAbove?: boolean }): void => {
     const list = listRef.current;
@@ -221,6 +263,9 @@ export const SessionWindowCell = memo(function SessionWindowCell({
           const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
           stick.current = dist < stickyPx;
           setShowToBottom(dist > 220);
+          if (sid) {
+            scrollPositionsRef?.current.set(sid, { top: el.scrollTop, stick: stick.current });
+          }
         }}
       >
         {isLoading ? (
@@ -340,24 +385,61 @@ export const SessionWindowCell = memo(function SessionWindowCell({
   if (standalone) return listWrap;
 
   const needsAttn = !!(turn?.approval || awaiting);
+  const dotClass = needsAttn
+    ? 'is-warn'
+    : notice === 'error'
+      ? 'is-error'
+      : turn
+        ? 'is-live'
+        : notice === 'done'
+          ? 'is-done'
+          : isActive
+            ? 'is-active'
+            : '';
+  const dotTitle = needsAttn
+    ? '等待确认或填写'
+    : notice === 'error'
+      ? '后台生成出错'
+      : turn
+        ? '正在生成'
+        : notice === 'done'
+          ? '已有新回复'
+          : undefined;
+
   return (
     <div className={`pp-win-shell${isActive ? ' is-active' : ''}`} data-win-sid={sid ?? '__draft__'}>
-      {/* 统一紧凑顶栏：点击标题/空白区平滑激活，不拦截消息区阅读与手势 */}
+      {/* 极简顶栏：点标题切激活，长按呼出统一多窗口管理 Sheet，把最大宽度留给标题 */}
       <div
         className="pp-win-head"
+        onPointerDown={(e) => {
+          if ((e.target as HTMLElement).closest('button')) return;
+          pressFiredRef.current = false;
+          window.clearTimeout(pressTimerRef.current);
+          if (!onOpenManager) return;
+          pressTimerRef.current = window.setTimeout(() => {
+            pressFiredRef.current = true;
+            onOpenManager();
+          }, HEAD_LONG_PRESS_MS);
+        }}
+        onPointerUp={() => window.clearTimeout(pressTimerRef.current)}
+        onPointerCancel={() => window.clearTimeout(pressTimerRef.current)}
+        onPointerLeave={() => window.clearTimeout(pressTimerRef.current)}
         onClick={() => {
+          if (pressFiredRef.current) {
+            pressFiredRef.current = false;
+            return;
+          }
           if (sid && !isActive && onActivate) onActivate(sid);
         }}
       >
-        {needsAttn ? (
-          <span className="pp-win-dot is-warn" title="等待确认或填写" />
-        ) : turn ? (
-          <span className="pp-win-dot is-live" title="正在生成" />
-        ) : (
-          <span className={`pp-win-dot${isActive ? ' is-active' : ''}`} />
-        )}
-        {meta?.pinned && <span className="pp-win-pin" title="已置顶">置顶</span>}
+        <span className={`pp-win-dot${dotClass ? ` ${dotClass}` : ''}`} title={dotTitle} />
+        {meta?.pinned && <span className="pp-win-pin-ico" title="已置顶">📌</span>}
         <span className="pp-win-head-title pp-ellipsis">{title}</span>
+        {lockedModelLabel && (
+          <span className="pp-win-model" title={`本窗口锁定模型：${lockedModelLabel}`}>
+            {lockedModelLabel}
+          </span>
+        )}
         {turn && sid && (
           <button
             type="button"
@@ -370,20 +452,6 @@ export const SessionWindowCell = memo(function SessionWindowCell({
             }}
           >
             停
-          </button>
-        )}
-        {sid && !isFirst && onMoveFront && (
-          <button
-            type="button"
-            className="pp-win-act"
-            aria-label="前置到第一个窗口"
-            title="前置到首位"
-            onClick={(e) => {
-              e.stopPropagation();
-              onMoveFront(sid);
-            }}
-          >
-            <Icon name="toTop" size={13} />
           </button>
         )}
         {sid && onClose && (

@@ -4030,7 +4030,32 @@ h6.md-h {
   flex-direction: column;
 }
 
-/* ===== 多窗口对话轮播页（v12.3 重构版）：原生 scroll-snap 吸附 + 统一窗口壳 ===== */
+/* ===== 多窗口对话轮播页（v12.3 极简版）：零额外行高 + 原生 scroll-snap + 统一窗口壳 ===== */
+/* 全局顶栏内的紧凑多窗口计数钮（不占新行） */
+.pp-win-counter {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  margin-right: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 78%, var(--bg));
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.pp-win-counter:active {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+}
+.pp-win-counter-num {
+  line-height: 1;
+}
 .pp-pager {
   display: flex;
   flex: 1;
@@ -4059,6 +4084,11 @@ h6.md-h {
   height: 100%;
   scroll-snap-align: start;
   scroll-snap-stop: always;
+}
+/* 距当前格超过 1 格的远端窗口跳过离屏绘制，降低多长窗内存占用且不改当前阅读窗高度 */
+.pp-pager-cell.is-far .pp-win-shell {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 560px;
 }
 /* 统一窗口卡片壳：激活与非激活共用同一壳结构，切换时零变形、零闪烁 */
 .pp-win-shell {
@@ -4107,14 +4137,98 @@ h6.md-h {
 .pp-win-shell:not(.is-active) .pp-win-head-title {
   opacity: 0.78;
 }
-.pp-win-pin {
+.pp-win-pin-ico {
   flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+}
+.pp-win-model {
+  flex-shrink: 0;
+  max-width: 82px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 10px;
-  line-height: 1.4;
-  padding: 0 5px;
+  line-height: 1.45;
+  padding: 0 6px;
   border-radius: 999px;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: var(--muted);
+}
+.pp-win-act:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+/* 统一多窗口管理 Sheet 列表 */
+.pp-win-mgr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pp-win-mgr-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+}
+.pp-win-mgr-row.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+.pp-win-mgr-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.pp-win-mgr-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.pp-win-mgr-row.is-active .pp-win-mgr-title {
+  font-weight: 600;
+}
+.pp-win-mgr-tag {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.pp-win-mgr-tag.is-done {
+  color: var(--ok, #22c55e);
+  background: color-mix(in srgb, var(--ok, #22c55e) 14%, transparent);
+}
+.pp-win-mgr-tag.is-error {
+  color: var(--danger, #e5484d);
+  background: color-mix(in srgb, var(--danger, #e5484d) 14%, transparent);
+}
+.pp-win-mgr-tag.is-live {
+  color: var(--accent, #4f9cf9);
+  background: color-mix(in srgb, var(--accent, #4f9cf9) 14%, transparent);
+}
+.pp-win-mgr-tag.is-warn {
+  color: #f0a13a;
+  background: color-mix(in srgb, #f0a13a 16%, transparent);
+}
+.pp-win-mgr-ops {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
 }
 .pp-win-act {
   flex-shrink: 0;
@@ -4192,6 +4306,12 @@ h6.md-h {
 }
 .pp-win-dot.is-active {
   background: color-mix(in srgb, var(--accent, #4f9cf9) 65%, var(--border));
+}
+.pp-win-dot.is-done {
+  background: var(--ok, #22c55e);
+}
+.pp-win-dot.is-error {
+  background: var(--danger, #e5484d);
 }
 .pp-win-dot.is-live {
   background: var(--accent, #4f9cf9);
