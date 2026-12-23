@@ -220,14 +220,17 @@ export function MarkdownView({ text, cursor = false }: { text: string; cursor?: 
 
 export function UserBubble({
   msg,
+  sessionId: sessionIdProp,
   busy = false,
   onEnsureTopVisible,
 }: {
   msg: Msg;
+  sessionId?: string | null;
   busy?: boolean;
   onEnsureTopVisible?: (el: HTMLElement) => void;
 }) {
-  const sessionId = useStore(app.store, (s) => s.sessionId);
+  const globalSessionId = useStore(app.store, (s) => s.sessionId);
+  const sessionId = sessionIdProp !== undefined ? sessionIdProp : globalSessionId;
   const text = typeof msg.content === 'string' ? msg.content : null;
   const images = typeof msg.content === 'string' ? [] : msg.content.filter((p): p is ImagePart => p.type === 'image');
   const files = typeof msg.content === 'string' ? [] : msg.content.filter((p): p is FilePart => p.type === 'file');
@@ -392,6 +395,7 @@ export function UserBubble({
 }
 
 export interface AssistantProps {
+  sessionId?: string | null;
   msg?: Msg;
   turn?: {
     text: string;
@@ -432,8 +436,9 @@ function ThinkingBlock({ reasoning, streaming }: { reasoning: string; streaming:
   );
 }
 
-export const AssistantBlock = memo(function AssistantBlock({ msg, turn, toolMap, onRegenerate, onContinue, onScrollToTop }: AssistantProps) {
-  const sessionId = useStore(app.store, (s) => s.sessionId);
+export const AssistantBlock = memo(function AssistantBlock({ sessionId: sessionIdProp, msg, turn, toolMap, onRegenerate, onContinue, onScrollToTop }: AssistantProps) {
+  const globalSessionId = useStore(app.store, (s) => s.sessionId);
+  const sessionId = sessionIdProp !== undefined ? sessionIdProp : globalSessionId;
   const compactMsgs = useStore(app.store, (s) => s.settings.ui.chrome.compactMessages);
   const showIntermediateText = useStore(app.store, (s) => s.settings.ui.chrome.showIntermediateText);
   const throttleMs = useStore(app.store, (s) => s.settings.runtime.renderThrottleMs);

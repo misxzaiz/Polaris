@@ -1,20 +1,21 @@
-/** 对话主屏（v1.3 旗舰打磨版）：磨砂顶栏、跨会话待办提醒条、悬浮回底胶囊、焕新空状态与并发流式渲染。 */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+/** 对话主屏（v12.3 多窗口重构版）：磨砂顶栏、跨会话待办提醒条、统一多窗口原生吸附轮播与并发流式渲染。 */
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
-import { ChatProgressRail } from './ChatProgressRail.tsx';
-import { AssistantBlock, UserBubble } from './MessageItem.tsx';
 import { Composer } from './Composer.tsx';
-import { FollowupChips } from './FollowupChips.tsx';
 import { StageDock, NovelStatusBar } from './StageDock.tsx';
 import { StudyStudio } from './StudyStudio.tsx';
 import { WebBrowserDock } from './panels/BrowserPanel.tsx';
+import { SessionWindowCell } from './SessionWindowCell.tsx';
 import { resolveActiveModel } from '../core/settings.ts';
 import { extractCommandPrefix } from '../core/capabilities.ts';
 import { SUGGESTIONS_NS, loadSuggestionPool } from '../core/suggestions.ts';
 import { Button, Icon, IconButton } from './ui.tsx';
-import { resolveClickToSpeechAnchor } from './voiceHighlight.ts';
 import type { ToolDef } from '../core/loop.ts';
+
+const DRAFT_KEY = '__draft__';
+/** Pager 左内边距（与 .pp-pager padding-inline 保持一致，用于精确对齐格位） */
+const PAGER_PAD_X = 12;
 
 function ApprovalCard(): React.JSX.Element | null {
   const sessionId = useStore(app.store, (s) => s.sessionId);
@@ -262,124 +263,12 @@ function EmptyState(): React.JSX.Element {
   );
 }
 
-/** 多窗口轮播格（非激活）：完整消息流渲染（对齐桌面端 SessionCell 语义——每格都是真窗口）。
- *  数据源：messagesBySession 缓存 + turns[sid] 实时流式 + 审批直达。 */
-function WindowThread(props: { sid: string }): React.JSX.Element | null {
-  const sessions = useStore(app.store, (s) => s.sessions);
-  const meta = sessions.find((x) => x.id === props.sid) ?? null;
-  const cachedMsgs = useStore(app.store, (s) => s.messagesBySession[props.sid] ?? null);
-  const turn = useStore(app.store, (s) => s.turns[props.sid] ?? null);
-  const caps = useStore(app.store, (s) => s.caps);
-  const toolMap = useMemo(() => new Map<string, ToolDef>(caps.flatMap((c) => c.tools.map((t) => [t.name, t] as const))), [caps]);
-  const listRef = useRef<HTMLDivElement>(null);
-  const stickRef = useRef(true);
-  const [showToBottom, setShowToBottom] = useState(false);
-  if (!meta) return null;
-
-  // 消息序列：历史缓存 + 流式中的当前轮（排除已含于缓存的同 id 消息）
-  const msgs = cachedMsgs ?? [];
-  const visible = useMemo(
-    () => (turn ? msgs.filter((m) => m.id !== turn.assistantId) : msgs),
-    [msgs, turn],
-  );
-
-  // 流式跟滚（仅贴底态）
-  useEffect(() => {
-    const el = listRef.current;
-    if (el && stickRef.current && turn?.text) el.scrollTop = el.scrollHeight;
-  }, [turn?.text, turn?.blocks, visible.length]);
-
-  return (
-    <div className="pp-win-thread">
-      <div className="pp-win-thread-head">
-        {meta.pinned && <span className="pp-win-pin">置顶</span>}
-        <span className="pp-win-thread-title pp-ellipsis">{meta.title || '新对话'}</span>
-        {turn ? (
-          turn.approval ? (
-            <span className="pp-win-dot is-warn" title="等待确认">等确认</span>
-          ) : (
-            <span className="pp-win-dot is-live" title="正在生成">生成中</span>
-          )
-        ) : null}
-        <button
-          type="button"
-          className="pp-win-close"
-          aria-label="关闭此对话窗口（对话保留）"
-          onClick={() => app.closeWindowedSession(props.sid)}
-        >
-          ×
-        </button>
-      </div>
-      <div
-        className="pp-win-thread-list"
-        ref={listRef}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-          stickRef.current = dist < 40;
-          setShowToBottom(dist > 160);
-        }}
-      >
-        {visible.length === 0 && !turn ? (
-          <div className="pp-win-empty">（暂无消息）</div>
-        ) : (
-          visible.map((m) =>
-            m.role === 'user' ? (
-              <UserBubble key={m.id} msg={m} />
-            ) : (
-              <AssistantBlock key={m.id} msg={m} toolMap={toolMap} />
-            ),
-          )
-        )}
-        {turn && (
-          <AssistantBlock
-            key={`live-${turn.assistantId}`}
-            turn={{
-              text: turn.text,
-              reasoning: turn.reasoning,
-              tools: turn.tools,
-              blocks: turn.blocks,
-              firstTokenAt: turn.firstTokenAt,
-              startedAt: turn.startedAt,
-            }}
-            toolMap={toolMap}
-          />
-        )}
-      </div>
-      {turn?.approval && (
-        <div className="pp-win-approval">
-          <span className="pp-win-approval-text pp-ellipsis">等待确认：{turn.approval.label}</span>
-          <button type="button" className="pp-mini-btn on" onClick={() => void app.selectSession(props.sid)}>
-            去处理
-          </button>
-        </div>
-      )}
-      {showToBottom && (
-        <button
-          type="button"
-          className="pp-win-tobottom"
-          aria-label="回到底部"
-          onClick={() => {
-            const el = listRef.current;
-            if (!el) return;
-            stickRef.current = true;
-            setShowToBottom(false);
-            el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-          }}
-        >
-          ↓
-        </button>
-      )}
-    </div>
-  );
-}
-
 export function ChatScreen(): React.JSX.Element {
-  const messages = useStore(app.store, (s) => s.messages);
   const sessionId = useStore(app.store, (s) => s.sessionId);
   const turns = useStore(app.store, (s) => s.turns);
   const awaitingMap = useStore(app.store, (s) => s.awaitingInteractiveBySession);
   const sessions = useStore(app.store, (s) => s.sessions);
+  const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
   const settings = useStore(app.store, (s) => s.settings);
   const inbox = useStore(app.store, (s) => s.inbox);
   const warning = useStore(app.store, (s) => s.warning);
@@ -391,91 +280,188 @@ export function ChatScreen(): React.JSX.Element {
   const studyActive = useStore(app.store, (s) => s.studyActive);
   const hasStudyStages = useStore(app.store, (s) => !!(s.studyState && s.studyState.stages.length > 0));
   const browserReserveTop = useStore(app.store, (s) => s.webBrowser.nativeReserveTopDp ?? 0);
-  const activeFollowup = useStore(app.store, (s) => (s.sessionId ? s.followups[s.sessionId] ?? null : null));
-  const stickyPx = settings.ui.stickyScrollPx;
 
-  const listRef = useRef<HTMLDivElement>(null);
-  const threadRef = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
-  const [showToBottom, setShowToBottom] = useState(false);
-
-  const activeTurn = sessionId ? turns[sessionId] ?? null : null;
   const bgStreamingCount = Object.keys(turns).filter((id) => id !== sessionId).length;
 
-  // 多窗口轮播集合：selector 只取稳定引用（ids / sessions 均为 state 既有对象），
-  // 过滤投影放 useMemo —— selector 返回新数组会打爆 useSyncExternalStore 快照比较（React #185）
-  const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
-  const windowedSessions = useMemo(() => {
+  // 严格按 windowedSessionIds 自身顺序渲染（绝不按 sessions.updatedAt 重排，彻底消除窗口乱跳）
+  const orderedWindowIds = useMemo(() => {
     if (!windowedIds.length) return [];
-    const set = new Set(windowedIds);
-    return sessions.filter((x) => set.has(x.id));
+    const existing = new Set(sessions.map((s) => s.id));
+    return windowedIds.filter((id) => existing.has(id));
   }, [windowedIds, sessions]);
-  const pagerMode = windowedSessions.length > 1;
-  const pagerRef = useRef<HTMLDivElement>(null);
-  const pagerAlignRef = useRef<() => void>(() => {});
 
-  // pager 停格 → 激活该会话（滚到哪格哪格激活，与桌面网格语义一致）
-  const pagerIndex = useMemo(
-    () => Math.max(0, windowedSessions.findIndex((x) => x.id === sessionId)),
-    [windowedSessions, sessionId],
+  // 虚拟草稿格：已有窗口且用户点击「+ 新对话」(sessionId === null) 时，在末尾出现临时空白新对话格
+  const showDraftCell = sessionId === null && orderedWindowIds.length > 0;
+  const displayKeys = useMemo(
+    () => (showDraftCell ? [...orderedWindowIds, DRAFT_KEY] : orderedWindowIds),
+    [orderedWindowIds, showDraftCell],
   );
-  // 格子步进宽用 DOM 实测（首个格子宽度，含边距），不用 clientWidth 猜
-  const pagerStepWidth = useCallback((): number => {
+  const pagerMode = displayKeys.length > 1;
+  const activeKey = sessionId ?? (showDraftCell ? DRAFT_KEY : null);
+  const activeIdx = useMemo(
+    () => (activeKey ? displayKeys.indexOf(activeKey) : -1),
+    [displayKeys, activeKey],
+  );
+
+  // ----- 双向滚动同步状态机（零抢手、零回弹、免疫 DOM 增删导致的浏览器自动重吸附）-----
+  const pagerRef = useRef<HTMLDivElement>(null);
+  const userTouchingRef = useRef(false);
+  /** 门卫：仅当真实发生过用户手势（触摸/指针/滚轮）后的滚动停稳，才允许反推切换激活会话 */
+  const userInitiatedScrollRef = useRef(false);
+  const programScrollUntilRef = useRef(0);
+  const skipNextAlignForRef = useRef<string | null>(null);
+  const prevPagerModeRef = useRef(false);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const displayKeysRef = useRef(displayKeys);
+  displayKeysRef.current = displayKeys;
+
+  const scrollToKey = useCallback((idx: number, behavior: ScrollBehavior): void => {
     const el = pagerRef.current;
-    const first = el?.firstElementChild as HTMLElement | null;
-    if (!el || !first) return 0;
-    return Math.max(1, first.getBoundingClientRect().width);
+    if (!el || idx < 0) return;
+    const cell = el.children[idx] as HTMLElement | undefined;
+    if (!cell) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const target = Math.min(maxScroll, Math.max(0, cell.offsetLeft - PAGER_PAD_X));
+    clearTimeout(settleTimerRef.current);
+    userInitiatedScrollRef.current = false;
+    programScrollUntilRef.current = Date.now() + (behavior === 'instant' ? 180 : 520);
+    if (Math.abs(el.scrollLeft - target) < 2) return;
+    el.scrollTo({ left: target, behavior });
   }, []);
-  const pagerAlign = useCallback(() => {
+
+  // 结算当前最靠近吸附位的格子：仅在「确实由用户手势发起」且「已停稳」且「非程序滚动期间」提交激活
+  const settleActiveFromScroll = useCallback((): void => {
     const el = pagerRef.current;
-    const step = pagerStepWidth();
-    if (!el || !step) return;
-    el.scrollTo({ left: pagerIndex * step, behavior: 'smooth' });
-  }, [pagerIndex, pagerStepWidth]);
-  pagerAlignRef.current = pagerAlign;
+    if (
+      !el ||
+      !userInitiatedScrollRef.current ||
+      userTouchingRef.current ||
+      Date.now() < programScrollUntilRef.current
+    ) {
+      return;
+    }
+    userInitiatedScrollRef.current = false;
+    const keys = displayKeysRef.current;
+    if (keys.length <= 1) return;
+    const anchor = el.scrollLeft + PAGER_PAD_X;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < el.children.length && i < keys.length; i++) {
+      const child = el.children[i] as HTMLElement;
+      const d = Math.abs(child.offsetLeft - anchor);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    const targetKey = keys[bestIdx];
+    const curKey = app.state.sessionId ?? DRAFT_KEY;
+    if (!targetKey || targetKey === curKey) return;
+    // 原生 scroll-snap 已将页面停在精准格位，标记跳过随后由 selectSession 触发的程序对齐
+    skipNextAlignForRef.current = targetKey;
+    if (targetKey === DRAFT_KEY) {
+      app.newSession();
+    } else {
+      void app.selectSession(targetKey);
+    }
+  }, []);
 
-  // 激活会话变化（含窗口集合变化导致格子位移）时对齐到居中格。
-  // selectSession 会整包替换 messages 导致 pager 重渲染，单次 smooth scrollTo 常被冲掉；
-  // 策略：rAF 下一帧先 smooth 滚，350ms 后复查，未到位则 instant 强制对齐（兜底，必然收敛）。
-  const pagerAlignTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(pagerAlignTimer.current), []);
+  // 监听原生 scrollend（现代 Chromium / Android WebView 支持）+ 清理定时器
   useEffect(() => {
-    if (!pagerMode) return;
-    // 窗口集合或激活会话变化时补齐非激活格的消息缓存（幂等）
-    app.ensureWindowedMessagesCached();
-    const alignTo = (behavior: ScrollBehavior): void => {
-      const el = pagerRef.current;
-      const step = pagerStepWidth();
-      if (!el || !step) return;
-      const target = pagerIndex * step;
-      if (Math.abs(el.scrollLeft - target) < 2) return;
-      el.scrollTo({ left: target, behavior });
+    const el = pagerRef.current;
+    if (!pagerMode || !el) return;
+    const onScrollEnd = (): void => {
+      clearTimeout(settleTimerRef.current);
+      settleActiveFromScroll();
     };
-    const raf = window.requestAnimationFrame(() => alignTo('smooth'));
-    clearTimeout(pagerAlignTimer.current);
-    pagerAlignTimer.current = setTimeout(() => alignTo('instant'), 350);
+    el.addEventListener('scrollend', onScrollEnd);
     return () => {
-      window.cancelAnimationFrame(raf);
-      clearTimeout(pagerAlignTimer.current);
+      el.removeEventListener('scrollend', onScrollEnd);
+      clearTimeout(settleTimerRef.current);
     };
-  }, [pagerIndex, pagerMode, windowedSessions.length, pagerStepWidth]);
+  }, [pagerMode, settleActiveFromScroll]);
 
-  // 滚动停格提交：等滚动静默 140ms 后再按四舍五入格位切换激活会话，
-  // 避免平滑滚动/拖拽中途的中间格位提交与对齐 effect 互相触发
-  const pagerScrollTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(pagerScrollTimer.current), []);
-  const onPagerScroll = (e: React.UIEvent<HTMLDivElement>): void => {
+  // 外部变更（抽屉/绿球/点顶栏/前置/关窗/底部滑切/新建）时同步锁门卫并滚动到目标格，
+  // 在浏览器因 DOM 增删格子触发 scroll-snap 自发重吸附之前抢先接管控制权
+  const orderSignature = displayKeys.join('|');
+  useLayoutEffect(() => {
+    if (!pagerMode) {
+      prevPagerModeRef.current = false;
+      return;
+    }
+    app.ensureWindowedMessagesCached();
+    if (activeKey && skipNextAlignForRef.current === activeKey) {
+      skipNextAlignForRef.current = null;
+      prevPagerModeRef.current = true;
+      return;
+    }
+    skipNextAlignForRef.current = null;
+    const enteringPager = !prevPagerModeRef.current;
+    prevPagerModeRef.current = true;
+    const behavior: ScrollBehavior = enteringPager ? 'instant' : 'smooth';
+    // 先同步置位程序滚动门卫，阻止 DOM 孩子增删触发的 browser auto-resnap 误反推切会话
+    userInitiatedScrollRef.current = false;
+    programScrollUntilRef.current = Date.now() + 520;
+    scrollToKey(activeIdx, behavior);
+    const raf = window.requestAnimationFrame(() => scrollToKey(activeIdx, behavior));
+    return () => window.cancelAnimationFrame(raf);
+  }, [pagerMode, activeKey, activeIdx, orderSignature, scrollToKey]);
+
+  const onPagerScroll = useCallback((): void => {
     if (!pagerMode) return;
-    const el = e.currentTarget;
-    clearTimeout(pagerScrollTimer.current);
-    pagerScrollTimer.current = setTimeout(() => {
-      const step = pagerStepWidth();
-      if (!step) return;
-      const idx = Math.round(el.scrollLeft / step);
-      const target = windowedSessions[idx];
-      if (target && target.id !== app.state.sessionId) void app.selectSession(target.id);
-    }, 140);
-  };
+    if (!userInitiatedScrollRef.current || userTouchingRef.current || Date.now() < programScrollUntilRef.current) return;
+    clearTimeout(settleTimerRef.current);
+    settleTimerRef.current = setTimeout(settleActiveFromScroll, 160);
+  }, [pagerMode, settleActiveFromScroll]);
+
+  const onPagerTouchStart = useCallback((): void => {
+    userTouchingRef.current = true;
+    userInitiatedScrollRef.current = true;
+    clearTimeout(settleTimerRef.current);
+  }, []);
+
+  const onPagerTouchEnd = useCallback((): void => {
+    userTouchingRef.current = false;
+    clearTimeout(settleTimerRef.current);
+    settleTimerRef.current = setTimeout(settleActiveFromScroll, 180);
+  }, [settleActiveFromScroll]);
+
+  const onPagerWheel = useCallback((): void => {
+    userInitiatedScrollRef.current = true;
+    clearTimeout(settleTimerRef.current);
+    settleTimerRef.current = setTimeout(settleActiveFromScroll, 180);
+  }, [settleActiveFromScroll]);
+
+  const handleActivateWindow = useCallback((sid: string): void => {
+    clearTimeout(settleTimerRef.current);
+    userInitiatedScrollRef.current = false;
+    skipNextAlignForRef.current = null;
+    void app.selectSession(sid);
+  }, []);
+
+  const handleMoveWindowFront = useCallback((sid: string): void => {
+    clearTimeout(settleTimerRef.current);
+    userInitiatedScrollRef.current = false;
+    skipNextAlignForRef.current = null;
+    app.moveWindowToFront(sid);
+  }, []);
+
+  const handleCloseWindow = useCallback((sid: string): void => {
+    clearTimeout(settleTimerRef.current);
+    userInitiatedScrollRef.current = false;
+    skipNextAlignForRef.current = null;
+    app.closeWindowedSession(sid);
+  }, []);
+
+  const handleCancelDraft = useCallback((): void => {
+    const lastId = orderedWindowIds[orderedWindowIds.length - 1];
+    if (lastId) {
+      clearTimeout(settleTimerRef.current);
+      userInitiatedScrollRef.current = false;
+      skipNextAlignForRef.current = null;
+      void app.selectSession(lastId);
+    }
+  }, [orderedWindowIds]);
 
   // 跨会话待办检测：后台有会话正在等用户审批或填写交互表单
   const bgAttention = useMemo(() => {
@@ -494,233 +480,20 @@ export function ChatScreen(): React.JSX.Element {
     return null;
   }, [turns, awaitingMap, sessionId, sessions]);
 
-  const toolMap = useMemo(() => new Map<string, ToolDef>(caps.flatMap((c) => c.tools.map((t) => [t.name, t] as const))), [caps]);
-  const curMeta = sessions.find((s) => s.id === sessionId);
+  const toolMap = useMemo(
+    () => new Map<string, ToolDef>(caps.flatMap((c) => c.tools.map((t) => [t.name, t] as const))),
+    [caps],
+  );
+  const curMeta = useMemo(() => (sessionId ? sessions.find((s) => s.id === sessionId) ?? null : null), [sessions, sessionId]);
   const title = curMeta?.title ?? '新对话';
   const resolvedModel = useMemo(
     () => resolveActiveModel(settings, curMeta?.modelRef, curMeta?.providerId),
     [settings, curMeta?.modelRef, curMeta?.providerId],
   );
 
-  // 切换会话时重置跟滚状态
-  useEffect(() => {
-    stick.current = true;
-    setShowToBottom(false);
-    const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [sessionId]);
-
-  // 贴底跟滚：语音自动跟滚激活时让步，避免与朗读定位争抢滚动条
-  const mark = useRef(0);
-  useEffect(() => {
-    const el = listRef.current;
-    if (!el || !stick.current || app.isVoiceScrollLocked()) return;
-    if (mark.current) return;
-    mark.current = window.requestAnimationFrame(() => {
-      mark.current = 0;
-      if (listRef.current && stick.current && !app.isVoiceScrollLocked()) {
-        listRef.current.scrollTop = listRef.current.scrollHeight;
-      }
-    });
-    return () => {
-      if (mark.current) window.cancelAnimationFrame(mark.current);
-      mark.current = 0;
-    };
-  }, [messages, activeTurn, inbox, warning, activeFollowup]);
-
-  const visibleMessages = useMemo(
-    () => (activeTurn ? messages.filter((m) => m.id !== activeTurn.assistantId) : messages),
-    [messages, activeTurn],
-  );
-
-  const lastAssistantId = useMemo(() => {
-    for (let i = visibleMessages.length - 1; i >= 0; i--) if (visibleMessages[i].role === 'assistant') return visibleMessages[i].id;
-    return null;
-  }, [visibleMessages]);
-
-  const showEmpty = visibleMessages.length === 0 && !activeTurn;
-
-  // 异步图片/卡片撑高跟滚：仅当用户处于贴底态且未被语音跟滚接管时生效
-  useEffect(() => {
-    const thread = threadRef.current;
-    const list = listRef.current;
-    if (!thread || !list || typeof ResizeObserver === 'undefined') return;
-    let raf = 0;
-    const ro = new ResizeObserver(() => {
-      if (raf || !stick.current || app.isVoiceScrollLocked()) return;
-      raf = window.requestAnimationFrame(() => {
-        raf = 0;
-        if (listRef.current && stick.current && !app.isVoiceScrollLocked()) {
-          listRef.current.scrollTop = listRef.current.scrollHeight;
-        }
-      });
-    });
-    ro.observe(thread);
-    return () => {
-      ro.disconnect();
-      if (raf) window.cancelAnimationFrame(raf);
-    };
-  }, [sessionId, showEmpty]);
-
   const hasBgWallpaper = settings.galleryDock.position === 'background';
   const glassClass = hasBgWallpaper && settings.appearance.bubbleGlass ? ' is-wallpaper-glass' : '';
-
-  const scrollToBottom = (): void => {
-    const el = listRef.current;
-    if (!el) return;
-    stick.current = true;
-    setShowToBottom(false);
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  };
-
-  const scrollToMessageEl = useCallback((target: HTMLElement, opts?: { flash?: boolean; onlyIfAbove?: boolean }): void => {
-    const list = listRef.current;
-    if (!list) return;
-    const relTop = Math.round(target.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop);
-    const targetTop = Math.max(0, relTop - 10);
-    if (opts?.onlyIfAbove && targetTop >= list.scrollTop - 4) return;
-    stick.current = false;
-    list.scrollTo({ top: targetTop, behavior: 'smooth' });
-    if (opts?.flash) {
-      target.classList.remove('pp-msg-flash');
-      void target.offsetWidth;
-      target.classList.add('pp-msg-flash');
-      window.setTimeout(() => target.classList.remove('pp-msg-flash'), 800);
-    }
-  }, []);
-
-  const ensureBubbleTopVisible = useCallback(
-    (target: HTMLElement): void => scrollToMessageEl(target, { onlyIfAbove: true }),
-    [scrollToMessageEl],
-  );
-
-  const scrollToAssistantTop = useCallback(
-    (target: HTMLElement): void => scrollToMessageEl(target, { flash: true }),
-    [scrollToMessageEl],
-  );
-
-  const scrollToMessageId = useCallback(
-    (msgId: string): void => {
-      const list = listRef.current;
-      if (!list) return;
-      for (const el of list.querySelectorAll<HTMLElement>('[data-msg-id]')) {
-        if (el.dataset.msgId === msgId) {
-          scrollToMessageEl(el, { flash: true });
-          break;
-        }
-      }
-    },
-    [scrollToMessageEl],
-  );
-
-  // 激活会话消息流主体（pp-list-wrap 整段）。以 ChatScreen 内闭包定义，
-  // 单窗口时直接挂 pp-screen 下（与历史 DOM 完全一致，flex 链不断），
-  // 多窗口时作为 pager 中激活格的格子内容。两种形态同一时刻只挂载一处，listRef 等引用安全共享。
-  function ActiveThread(): React.JSX.Element {
-    return (
-      <div className="pp-list-wrap" style={browserReserveTop > 0 ? { paddingTop: browserReserveTop } : undefined}>
-        <div
-          className="pp-list"
-          ref={listRef}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-            stick.current = dist < stickyPx;
-            setShowToBottom(dist > 220);
-          }}
-        >
-          {showEmpty ? (
-            studyActive ? (
-              <div className="pp-studio-chat-hint">
-                在上方演播台选个主题，或在下方直接说你想直观搞懂什么
-              </div>
-            ) : (
-              <EmptyState />
-            )
-          ) : (
-            <div
-              ref={threadRef}
-              className="pp-thread"
-              onClick={(e) => {
-                if (!settings.tts.tapToPlay || !sessionId) return;
-                const sel = window.getSelection?.();
-                if (sel && sel.toString().trim().length > 0) return;
-                const anchor = resolveClickToSpeechAnchor(e.target, e.clientX, e.clientY);
-                if (!anchor) return;
-                void app.playVoiceFromMessage(sessionId, anchor.messageId, {
-                  continuous: settings.tts.continuous,
-                  textBlockIdx: anchor.textBlockIdx,
-                  mdBlockIdx: anchor.mdBlockIdx,
-                  listItemIdx: anchor.listItemIdx,
-                  charOffset: anchor.charOffset,
-                });
-              }}
-              onDoubleClick={(e) => {
-                if (settings.tts.tapToPlay || !sessionId) return;
-                const anchor = resolveClickToSpeechAnchor(e.target, e.clientX, e.clientY);
-                if (!anchor) return;
-                void app.playVoiceFromMessage(sessionId, anchor.messageId, {
-                  continuous: settings.tts.continuous,
-                  textBlockIdx: anchor.textBlockIdx,
-                  mdBlockIdx: anchor.mdBlockIdx,
-                  listItemIdx: anchor.listItemIdx,
-                  charOffset: anchor.charOffset,
-                });
-              }}
-            >
-              {visibleMessages.map((m) =>
-                m.role === 'user' ? (
-                  <UserBubble key={m.id} msg={m} busy={!!activeTurn} onEnsureTopVisible={ensureBubbleTopVisible} />
-                ) : (
-                  <AssistantBlock
-                    key={m.id}
-                    msg={m}
-                    toolMap={toolMap}
-                    onScrollToTop={scrollToAssistantTop}
-                    onRegenerate={m.id === lastAssistantId && !activeTurn ? () => app.regenerate() : undefined}
-                    onContinue={
-                      m.id === lastAssistantId && !activeTurn && m.stopped === 'max_steps'
-                        ? (boostSteps) => app.continueAfterMaxSteps({ boostSteps, sessionId })
-                        : undefined
-                    }
-                  />
-                ),
-              )}
-              {activeTurn && (
-                <AssistantBlock
-                  key={`live-${activeTurn.assistantId}`}
-                  turn={{
-                    text: activeTurn.text,
-                    reasoning: activeTurn.reasoning,
-                    tools: activeTurn.tools,
-                    blocks: activeTurn.blocks,
-                    firstTokenAt: activeTurn.firstTokenAt,
-                    startedAt: activeTurn.startedAt,
-                  }}
-                  toolMap={toolMap}
-                />
-              )}
-              <FollowupChips lastAssistantId={lastAssistantId} />
-            </div>
-          )}
-        </div>
-
-        <ChatProgressRail
-          listRef={listRef}
-          messages={visibleMessages}
-          disabled={showEmpty}
-          onJumpToMessage={scrollToMessageId}
-        />
-
-        {showToBottom && !showEmpty && (
-          <button type="button" className={`pp-tobottom${activeTurn ? ' is-live' : ''}`} onClick={scrollToBottom} aria-label="回到底部">
-            <Icon name="down" size={15} />
-            <span>{activeTurn ? '跟随最新输出' : '回到底部'}</span>
-          </button>
-        )}
-      </div>
-    );
-  }
+  const emptyNode = useMemo(() => <EmptyState />, []);
 
   return (
     <div className={`pp-screen${glassClass}${studyActive ? ' is-study-focus' : ''}`}>
@@ -771,7 +544,7 @@ export function ChatScreen(): React.JSX.Element {
         <div className="pp-attn-bar" role="status">
           <span className="pp-attn-dot" />
           <span className="pp-attn-text">{bgAttention.text}</span>
-          <button type="button" className="pp-mini-btn on" onClick={() => void app.selectSession(bgAttention.sid)}>
+          <button type="button" className="pp-mini-btn on" onClick={() => handleActivateWindow(bgAttention.sid)}>
             去处理
           </button>
         </div>
@@ -780,25 +553,67 @@ export function ChatScreen(): React.JSX.Element {
       <WebBrowserDock />
       {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
 
-      {/* 单窗口：ActiveThread 直接作为 pp-screen 的 flex 子元素，DOM 与历史版本完全一致。
-          多窗口：pp-pager 横滚容器，格子与 windowedSessions 一一对应（无空格，无索引错位），
-          激活会话的格子就是完整消息流。 */}
       {pagerMode ? (
-        <div ref={pagerRef} className="pp-pager" onScroll={onPagerScroll}>
-          {windowedSessions.map((x) => (
-            <div key={x.id} className={`pp-pager-cell${x.id === sessionId ? ' pp-pager-cell-active' : ''}`}>
-              {x.id === sessionId ? (
-                <ActiveThread />
-              ) : (
-                <div className="pp-pager-cell-body" onClick={() => void app.selectSession(x.id)}>
-                  <WindowThread sid={x.id} />
+        <div
+          ref={pagerRef}
+          className="pp-pager"
+          style={browserReserveTop > 0 ? { paddingTop: browserReserveTop } : undefined}
+          onScroll={onPagerScroll}
+          onTouchStart={onPagerTouchStart}
+          onTouchEnd={onPagerTouchEnd}
+          onTouchCancel={onPagerTouchEnd}
+          onWheel={onPagerWheel}
+        >
+          {displayKeys.map((key, idx) =>
+            key === DRAFT_KEY ? (
+              <div key={DRAFT_KEY} className="pp-pager-cell">
+                <div className="pp-win-shell is-active" data-win-sid={DRAFT_KEY}>
+                  <div className="pp-win-head">
+                    <span className="pp-win-dot is-active" />
+                    <span className="pp-win-head-title pp-ellipsis">新对话</span>
+                    <button
+                      type="button"
+                      className="pp-win-close"
+                      aria-label="取消新对话"
+                      title="返回已有窗口"
+                      onClick={handleCancelDraft}
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <div className="pp-list-wrap">
+                    <div className="pp-list">{emptyNode}</div>
+                  </div>
                 </div>
-              )}
-            </div>
-          ))}
+              </div>
+            ) : (
+              <div key={key} className="pp-pager-cell">
+                <SessionWindowCell
+                  sid={key}
+                  isActive={key === sessionId}
+                  isFirst={idx === 0}
+                  standalone={false}
+                  browserReserveTop={0}
+                  toolMap={toolMap}
+                  emptyNode={emptyNode}
+                  onActivate={handleActivateWindow}
+                  onMoveFront={handleMoveWindowFront}
+                  onClose={handleCloseWindow}
+                />
+              </div>
+            ),
+          )}
         </div>
       ) : (
-        <ActiveThread />
+        <SessionWindowCell
+          sid={sessionId}
+          isActive={true}
+          isFirst={true}
+          standalone={true}
+          browserReserveTop={browserReserveTop}
+          toolMap={toolMap}
+          emptyNode={emptyNode}
+        />
       )}
 
       <ApprovalCard />

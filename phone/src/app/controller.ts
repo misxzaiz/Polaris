@@ -716,9 +716,9 @@ export interface AppState {
   activeWorkMode: 'general' | 'computer';
   /** 当前会话优先使用的电脑工作区别名 */
   activeComputerWorkspace: string;
-  /** 多窗口对话轮播页中显示的会话 id 集合（顺序由会话排序决定：置顶优先 + updatedAt 降序）；上限 MAX_WINDOWED_SESSIONS */
+  /** 多窗口对话轮播页中显示的有序会话列表（顺序固定，发消息/回复不重排）；上限 MAX_WINDOWED_SESSIONS */
   windowedSessionIds: string[];
-  /** 各会话消息缓存（多窗口轮播格渲染用）：激活会话永远走 messages 主字段，这里只服务非激活格 */
+  /** 已打开窗口及当前激活会话的单一消息权威缓存（state.messages 始终与之同引用镜像） */
   messagesBySession: Record<string, Msg[]>;
   /** 统一快捷翻译浮卡状态（划词 / 跨 App 划词 / 轻浏览器选区共用） */
   quickTranslate: QuickTranslateState | null;
@@ -726,8 +726,8 @@ export interface AppState {
 
 const LAST_KEY = 'polaris-phone.last-session';
 const WINDOWED_KEY = 'polaris-phone.windowed-sessions';
-/** 多窗口轮播页最多同时显示的会话数（手机屏滑太远无意义，露边预览到头即止） */
-export const MAX_WINDOWED_SESSIONS = 5;
+/** 多窗口轮播页最多同时显示的会话数 */
+export const MAX_WINDOWED_SESSIONS = 8;
 const MEMORY_KEY = 'polaris-phone.memory';
 const EVENT_KEY = 'polaris-phone.event-cursor';
 const INBOX_KEY = 'polaris-phone.inbox';
@@ -920,7 +920,8 @@ export class AppController {
         getBridge: () => this.bridge,
         getTtsConfig: () => this.state.settings.tts,
         getShowIntermediateText: () => this.state.settings.ui.chrome.showIntermediateText,
-        getSessionMessages: (sid) => (sid === this.state.sessionId ? this.state.messages : []),
+        getSessionMessages: (sid) =>
+          this.state.messagesBySession[sid] ?? (sid === this.state.sessionId ? this.state.messages : []),
         getSessionTitle: (sid) => this.state.sessions.find((s) => s.id === sid)?.title || 'Polaris 对话',
         isSessionStreaming: (sid) => !!this.state.turns[sid],
         isAutoFlowActive: (sid) => {
@@ -1095,6 +1096,7 @@ export class AppController {
         ? '长期记忆存储读写异常，已保留原 localStorage 镜像，建议尽快重启或检查存储空间。'
         : null;
 
+    const initialWindowed = this.loadWindowedSessions(sessions.map((s) => s.id));
     this.store.set({
       sessions,
       artifacts,
@@ -1102,10 +1104,13 @@ export class AppController {
       galleryPersonas,
       inbox: this.pendingInbox(),
       storageAnomaly: anomaly,
-      windowedSessionIds: this.loadWindowedSessions(sessions.map((s) => s.id)),
+      windowedSessionIds: initialWindowed,
       ...(nextWarning && !this.state.warning ? { warning: nextWarning } : {}),
       ready: true,
     });
+    if (!anomaly && initialWindowed.length > 0) {
+      void this.preloadWindowedMessages(initialWindowed);
+    }
     this.store.set({ recorderPrefs: loadRecorderPrefs(kv) });
     void this.loadPhoneControlState().catch((e) => console.error('[polaris-phone] 手机中枢状态加载失败', e));
     void this.loadChatroomState(true).catch((e) => console.error('[polaris-phone] 聊天室状态加载失败', e));
@@ -2573,49 +2578,49 @@ export class AppController {
     }
   }
 
+  private selectSeq = 0;
+
   async selectSession(id: string | null): Promise<void> {
     if (!this.repo) return;
+    const seq = ++this.selectSeq;
     if (!id) {
       this.kv.remove(LAST_KEY);
-      this.store.set((s) => ({
-        sessionId: null,
-        messages: [],
-        turn: null,
-        queuedTexts: [],
-        novelState: IDLE_NOVEL,
-        studyActive: false,
-        studyState: null,
-        activeWorkMode: 'general',
-        activeComputerWorkspace: '',
-        drawerOpen: false,
-        page: 'chat',
-        turns: s.turns,
-      }));
+      this.store.set((s) => {
+        const nextCache = this.pruneMessageCache(s.messagesBySession, s.windowedSessionIds, null);
+        return {
+          sessionId: null,
+          messages: [],
+          turn: null,
+          queuedTexts: [],
+          novelState: IDLE_NOVEL,
+          studyActive: false,
+          studyState: null,
+          activeWorkMode: 'general',
+          activeComputerWorkspace: '',
+          drawerOpen: false,
+          page: 'chat',
+          turns: s.turns,
+          ...(nextCache !== s.messagesBySession ? { messagesBySession: nextCache } : {}),
+        };
+      });
       return;
     }
     const doc = await this.repo.get(id);
-    if (!doc) return;
-    const prevId = this.state.sessionId !== id ? this.state.sessionId : null;
+    if (!doc || seq !== this.selectSeq) return;
     this.kv.set(LAST_KEY, id);
     const insight = this.computeSessionInsight(doc);
     const loadedStudy = await loadStudyState(this.studyKv(), id).catch(() => null);
+    if (seq !== this.selectSeq) return;
+    let persistedWindowed: string[] | null = null;
     this.store.set((s) => {
-      // 统一计算窗口消息缓存（一次合并，避免两个 spread 都产 messagesBySession 键时后者覆盖前者）：
-      // 1) 切走的旧会话若在窗口集合中，用其最新消息覆盖缓存——激活期间 state.messages
-      //    永远是该会话最新权威数据；若因已有缓存而跳过，窗口格会停留旧内容（内容缺失）
-      // 2) 切入的会话此后走 messages 主字段，清掉其窗口缓存
-      let messagesBySession = s.messagesBySession;
-      if (s.sessionId && s.sessionId !== id && s.windowedSessionIds.includes(s.sessionId)) {
-        messagesBySession = { ...messagesBySession, [s.sessionId]: [...s.messages] };
-      }
-      if (messagesBySession[id]) {
-        const next = { ...messagesBySession };
-        delete next[id];
-        messagesBySession = next;
-      }
+      const nextWindowed = this.computeOpenInWindowIds(s, id);
+      if (nextWindowed !== s.windowedSessionIds) persistedWindowed = nextWindowed;
+      const freshMsgs = [...doc.messages];
+      const baseCache = { ...s.messagesBySession, [id]: freshMsgs };
+      const messagesBySession = this.pruneMessageCache(baseCache, nextWindowed, id);
       return {
         sessionId: id,
-        messages: doc.messages,
+        messages: freshMsgs,
         turn: s.turns[id] ?? null,
         queuedTexts: s.queuedBySession[id] ?? [],
         novelState: s.novelBySession[id] ?? IDLE_NOVEL,
@@ -2626,11 +2631,11 @@ export class AppController {
         ctxBySession: { ...s.ctxBySession, [id]: insight },
         drawerOpen: false,
         page: 'chat',
+        windowedSessionIds: nextWindowed,
         messagesBySession,
       };
     });
-    // 切走的旧会话若无缓存（如新开窗后从未激活过），懒加载补上
-    if (prevId) void this.ensureSessionMessagesCached(prevId);
+    if (persistedWindowed) this.persistWindowedSessions(persistedWindowed);
   }
 
   /** 切换当前或指定会话的工作模式（常规全能 / 电脑专注模式） */
@@ -2720,7 +2725,7 @@ export class AppController {
       doc.updatedAt = Date.now();
       await this.repo!.put(doc);
       this.clearFollowup(sessionId);
-      if (this.state.sessionId === sessionId) this.store.set({ messages: [...doc.messages] });
+      this.setSessionMessages(sessionId, doc.messages);
       this.refreshSessionInsight(doc);
     });
     await this.syncList();
@@ -2747,7 +2752,7 @@ export class AppController {
       if (idx === 0) doc.title = titleFrom(updatedContent);
       doc.updatedAt = Date.now();
       await this.repo!.put(doc);
-      if (this.state.sessionId === sessionId) this.store.set({ messages: [...doc.messages] });
+      this.setSessionMessages(sessionId, doc.messages);
     });
     if (updatedContent === null) return;
     await this.syncList();
@@ -3004,16 +3009,16 @@ export class AppController {
     if (stripped > 0) {
       doc.updatedAt = Date.now();
       await this.repo.put(doc);
-      if (this.state.sessionId === id) this.store.set({ messages: [...doc.messages] });
+      this.setSessionMessages(id, doc.messages);
       this.refreshSessionInsight(doc);
       await this.syncList();
     }
     return stripped;
   }
 
-  // ------------------------------------------------------------ 多窗口对话轮播页（windowedSessionIds）
+  // ------------------------------------------------------------ 多窗口对话轮播页（windowedSessionIds + 单一消息权威）
 
-  /** 从 kv 读取窗口会话集合并对账：剔除已删除/不存在的 id，防止陈旧残留 */
+  /** 从 kv 读取窗口有序列表并对账：去重、剔除已删除/不存在的 id、截断到上限 */
   private loadWindowedSessions(validIds: string[]): string[] {
     let raw: unknown = null;
     try {
@@ -3023,7 +3028,16 @@ export class AppController {
     }
     if (!Array.isArray(raw)) return [];
     const valid = new Set(validIds);
-    return raw.filter((x): x is string => typeof x === 'string' && valid.has(x));
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const x of raw) {
+      if (typeof x === 'string' && valid.has(x) && !seen.has(x)) {
+        seen.add(x);
+        out.push(x);
+        if (out.length >= MAX_WINDOWED_SESSIONS) break;
+      }
+    }
+    return out;
   }
 
   private persistWindowedSessions(ids: string[]): void {
@@ -3035,21 +3049,83 @@ export class AppController {
   }
 
   private setWindowedSessions(ids: string[]): void {
-    this.store.set({ windowedSessionIds: ids });
+    this.store.set((s) => {
+      const nextCache = this.pruneMessageCache(s.messagesBySession, ids, s.sessionId);
+      return {
+        windowedSessionIds: ids,
+        ...(nextCache !== s.messagesBySession ? { messagesBySession: nextCache } : {}),
+      };
+    });
     this.persistWindowedSessions(ids);
   }
 
-  /** 开关某会话的多窗口显示（抽屉入口）。不切换激活会话；超上限拒绝并提示 */
+  /** 清理离开窗口集合且非当前激活的会话消息缓存，防止内存滞留 */
+  private pruneMessageCache(
+    cache: Record<string, Msg[]>,
+    windowedIds: string[],
+    activeId: string | null,
+  ): Record<string, Msg[]> {
+    const keep = new Set(windowedIds);
+    if (activeId) keep.add(activeId);
+    let dirty = false;
+    for (const k of Object.keys(cache)) {
+      if (!keep.has(k)) {
+        dirty = true;
+        break;
+      }
+    }
+    if (!dirty) return cache;
+    const next: Record<string, Msg[]> = {};
+    for (const k of Object.keys(cache)) {
+      if (keep.has(k)) next[k] = cache[k];
+    }
+    return next;
+  }
+
+  /** 计算将 id 纳入有序窗口列表后的新数组（已在列表中保持原位；超上限自动淘汰最早的非激活/非流式/非置顶窗口） */
+  private computeOpenInWindowIds(s: AppState, id: string): string[] {
+    const cur = s.windowedSessionIds;
+    if (cur.includes(id)) return cur;
+    if (cur.length < MAX_WINDOWED_SESSIONS) return [...cur, id];
+    const pinnedSet = new Set(s.sessions.filter((x) => !!x.pinned).map((x) => x.id));
+    let victimIdx = cur.findIndex((x) => x !== s.sessionId && !s.turns[x] && !pinnedSet.has(x));
+    if (victimIdx < 0) victimIdx = cur.findIndex((x) => x !== s.sessionId && !s.turns[x]);
+    if (victimIdx < 0) victimIdx = cur.findIndex((x) => x !== s.sessionId);
+    if (victimIdx < 0) victimIdx = 0;
+    const next = [...cur];
+    next.splice(victimIdx, 1);
+    next.push(id);
+    return next;
+  }
+
+  /** 单一消息写入口：所有处于窗口中或当前激活的会话，同步更新 messagesBySession[sid] 与兼容字段 state.messages */
+  private setSessionMessages(sid: string, msgs: Msg[]): void {
+    const copy = [...msgs];
+    this.store.set((s) => {
+      const isCurrent = s.sessionId === sid;
+      const inWindow = s.windowedSessionIds.includes(sid);
+      if (!isCurrent && !inWindow) return {};
+      return {
+        messagesBySession: { ...s.messagesBySession, [sid]: copy },
+        ...(isCurrent ? { messages: copy } : {}),
+      };
+    });
+  }
+
+  /** 将指定窗口移至首位（调整位置：一键前置） */
+  moveWindowToFront(id: string): void {
+    const cur = this.state.windowedSessionIds;
+    const idx = cur.indexOf(id);
+    if (idx <= 0) return;
+    const next = [id, ...cur.slice(0, idx), ...cur.slice(idx + 1)];
+    this.setWindowedSessions(next);
+  }
+
+  /** 开关某会话的多窗口显示（抽屉 / 绿球入口）。移出时复用关窗焦点衔接；加入时超上限拒绝并提示 */
   toggleWindowedSession(id: string): void {
     const cur = this.state.windowedSessionIds;
     if (cur.includes(id)) {
-      this.setWindowedSessions(cur.filter((x) => x !== id));
-      // 移出窗口时清理消息缓存，防内存滞留
-      if (this.state.messagesBySession[id]) {
-        const next = { ...this.state.messagesBySession };
-        delete next[id];
-        this.store.set({ messagesBySession: next });
-      }
+      this.closeWindowedSession(id);
       return;
     }
     if (cur.length >= MAX_WINDOWED_SESSIONS) {
@@ -3057,49 +3133,103 @@ export class AppController {
       return;
     }
     this.setWindowedSessions([...cur, id]);
-    // 开窗时懒加载消息缓存（激活会话不缓存——它走 messages 主字段）
-    if (this.state.sessionId !== id && !this.state.messagesBySession[id]) {
+    if (!this.state.messagesBySession[id]) {
       void this.ensureSessionMessagesCached(id);
     }
   }
 
-  /** 拉取指定会话消息进多窗口缓存（仅在窗口集合内且非激活时保留） */
+  /** 启动时并发预加载所有窗口会话的完整消息，首帧即可渲染无需等待划过去 */
+  private async preloadWindowedMessages(ids: string[]): Promise<void> {
+    if (!this.repo || ids.length === 0) return;
+    const pairs = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const doc = await this.repo!.get(id);
+          return doc ? ([id, [...doc.messages]] as [string, Msg[]]) : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    this.store.set((s) => {
+      const allowed = new Set(s.windowedSessionIds);
+      if (s.sessionId) allowed.add(s.sessionId);
+      let next = s.messagesBySession;
+      let changed = false;
+      for (const item of pairs) {
+        if (!item) continue;
+        const [id, msgs] = item;
+        if (!allowed.has(id) || next[id]) continue;
+        if (!changed) {
+          next = { ...next };
+          changed = true;
+        }
+        next[id] = msgs;
+      }
+      if (!changed) return {};
+      return {
+        messagesBySession: next,
+        ...(s.sessionId && !s.messages.length && next[s.sessionId]?.length ? { messages: next[s.sessionId] } : {}),
+      };
+    });
+  }
+
+  /** 拉取单个会话完整消息进统一缓存 */
   private async ensureSessionMessagesCached(id: string): Promise<void> {
     if (!this.repo) return;
     const st = this.state;
-    if (!st.windowedSessionIds.includes(id) || st.sessionId === id || st.messagesBySession[id]) return;
+    if ((!st.windowedSessionIds.includes(id) && st.sessionId !== id) || st.messagesBySession[id]) return;
     try {
       const doc = await this.repo.get(id);
       if (!doc) return;
       const now = this.state;
-      if (!now.windowedSessionIds.includes(id) || now.sessionId === id || now.messagesBySession[id]) return;
-      this.store.set({ messagesBySession: { ...now.messagesBySession, [id]: [...doc.messages] } });
+      if ((!now.windowedSessionIds.includes(id) && now.sessionId !== id) || now.messagesBySession[id]) return;
+      const copy = [...doc.messages];
+      this.store.set({
+        messagesBySession: { ...now.messagesBySession, [id]: copy },
+        ...(now.sessionId === id ? { messages: copy } : {}),
+      });
     } catch (e) {
       console.warn('[polaris-phone] 加载窗口会话消息失败', e);
     }
   }
 
-  /** 批量补齐窗口集合内非激活会话的消息缓存（pager 挂载时调用，幂等） */
+  /** 批量补齐窗口集合内缺失的消息缓存（幂等） */
   ensureWindowedMessagesCached(): void {
-    const { windowedSessionIds, sessionId, messagesBySession } = this.state;
+    const { windowedSessionIds, messagesBySession } = this.state;
     for (const id of windowedSessionIds) {
-      if (id !== sessionId && !messagesBySession[id]) void this.ensureSessionMessagesCached(id);
+      if (!messagesBySession[id]) void this.ensureSessionMessagesCached(id);
     }
   }
 
-  /** 关闭某会话的窗口显示：仅移出集合，不删会话、不影响后台流式 */
+  /** 关闭某会话的窗口显示：仅移出窗口列表，不删会话、不影响后台流式；若关闭的是当前激活窗，自动切到相邻窗 */
   closeWindowedSession(id: string): void {
-    if (!this.state.windowedSessionIds.includes(id)) return;
-    this.setWindowedSessions(this.state.windowedSessionIds.filter((x) => x !== id));
+    const cur = this.state.windowedSessionIds;
+    const idx = cur.indexOf(id);
+    if (idx < 0) return;
+    const next = [...cur.slice(0, idx), ...cur.slice(idx + 1)];
+    const wasActive = this.state.sessionId === id;
+    const neighborId = wasActive ? (next[idx] ?? next[idx - 1] ?? null) : null;
+    this.setWindowedSessions(next);
+    if (wasActive) {
+      void this.selectSession(neighborId);
+    }
   }
 
-  /** 删除会话时同步剔除窗口集合与消息缓存（deleteSession 调用） */
-  private removeWindowedSession(id: string): void {
-    if (!this.state.windowedSessionIds.includes(id)) return;
+  /** 删除会话时同步剔除窗口列表与消息缓存，并返回原位置相邻窗口 id */
+  private removeWindowedSession(id: string): string | null {
+    const cur = this.state.windowedSessionIds;
+    const idx = cur.indexOf(id);
+    const nextIds = idx >= 0 ? [...cur.slice(0, idx), ...cur.slice(idx + 1)] : cur;
+    const neighborId = idx >= 0 ? (nextIds[idx] ?? nextIds[idx - 1] ?? null) : null;
     const nextCache = { ...this.state.messagesBySession };
     delete nextCache[id];
-    this.store.set({ windowedSessionIds: this.state.windowedSessionIds.filter((x) => x !== id), messagesBySession: nextCache });
-    this.persistWindowedSessions(this.state.windowedSessionIds);
+    this.store.set({
+      ...(idx >= 0 ? { windowedSessionIds: nextIds } : {}),
+      messagesBySession: nextCache,
+    });
+    if (idx >= 0) this.persistWindowedSessions(nextIds);
+    return neighborId;
   }
 
   async togglePinSession(id: string): Promise<void> {
@@ -3108,6 +3238,10 @@ export class AppController {
     if (!doc) return;
     doc.pinned = !doc.pinned;
     await this.repo.put(doc);
+    // 置顶联动：置顶某会话时若在多窗口中，同步前置到首位
+    if (doc.pinned && this.state.windowedSessionIds.includes(id)) {
+      this.moveWindowToFront(id);
+    }
     await this.syncList();
   }
 
@@ -3116,7 +3250,7 @@ export class AppController {
     if (this.state.turns[id]) this.stop(id);
     this.stopNovel(id);
     this.clearFollowup(id);
-    this.removeWindowedSession(id);
+    const neighborId = this.removeWindowedSession(id);
     await this.repo.remove(id);
     this.store.set((s) => {
       const nextQ = { ...s.queuedBySession };
@@ -3129,7 +3263,7 @@ export class AppController {
         ...(s.sessionId === id ? { queuedTexts: [] } : {}),
       };
     });
-    if (this.state.sessionId === id) await this.selectSession(null);
+    if (this.state.sessionId === id) await this.selectSession(neighborId);
     await this.syncList();
     if (this.state.sessions.length === 0) {
       this.explicitSessionsCleared = true;
@@ -3142,14 +3276,18 @@ export class AppController {
   private async syncList(): Promise<void> {
     if (!this.repo) return;
     const sessions = await this.repo.list();
-    // 窗口集合对账：会话可能被跨端/其他入口删除，剔除陈旧 id
+    // 窗口列表对账：会话可能被跨端/其他入口删除，剔除陈旧 id 并清理缓存
     const validIds = new Set(sessions.map((s) => s.id));
     const windowed = this.state.windowedSessionIds.filter((id) => validIds.has(id));
-    this.store.set({
-      sessions,
-      ...(windowed.length !== this.state.windowedSessionIds.length
-        ? { windowedSessionIds: (this.persistWindowedSessions(windowed), windowed) }
-        : {}),
+    const changed = windowed.length !== this.state.windowedSessionIds.length;
+    if (changed) this.persistWindowedSessions(windowed);
+    this.store.set((s) => {
+      const nextCache = changed ? this.pruneMessageCache(s.messagesBySession, windowed, s.sessionId) : s.messagesBySession;
+      return {
+        sessions,
+        ...(changed ? { windowedSessionIds: windowed } : {}),
+        ...(nextCache !== s.messagesBySession ? { messagesBySession: nextCache } : {}),
+      };
     });
     if (sessions.length > 0 && !this.state.storageAnomaly) {
       this.explicitSessionsCleared = false;
@@ -3245,11 +3383,26 @@ export class AppController {
     }
     if (isCurrentView) {
       this.kv.set(LAST_KEY, preparedDoc.id);
-      // 新会话自动加入多窗口轮播（历史恢复不开窗，这里只覆盖新建）
-      if (!this.state.windowedSessionIds.includes(preparedDoc.id) && this.state.windowedSessionIds.length < MAX_WINDOWED_SESSIONS) {
-        this.setWindowedSessions([...this.state.windowedSessionIds, preparedDoc.id]);
-      }
-      this.store.set({ sessionId: preparedDoc.id, messages: [...preparedDoc.messages], page: 'chat', drawerOpen: false });
+      let persistedWindowed: string[] | null = null;
+      const freshMsgs = [...preparedDoc.messages];
+      this.store.set((s) => {
+        const nextWindowed = this.computeOpenInWindowIds(s, preparedDoc.id);
+        if (nextWindowed !== s.windowedSessionIds) persistedWindowed = nextWindowed;
+        const baseCache = { ...s.messagesBySession, [preparedDoc.id]: freshMsgs };
+        const messagesBySession = this.pruneMessageCache(baseCache, nextWindowed, preparedDoc.id);
+        return {
+          sessionId: preparedDoc.id,
+          messages: freshMsgs,
+          windowedSessionIds: nextWindowed,
+          messagesBySession,
+          page: 'chat',
+          drawerOpen: false,
+        };
+      });
+      if (persistedWindowed) this.persistWindowedSessions(persistedWindowed);
+    } else {
+      // 后台发送（如排队追问 / 跨会话触发）：同步刷新该会话在多窗口中的用户消息
+      this.setSessionMessages(preparedDoc.id, preparedDoc.messages);
     }
     try {
       await this.syncList();
@@ -4294,15 +4447,15 @@ export class AppController {
       this.store.set((s) => {
         const nextTurns = { ...s.turns };
         delete nextTurns[sid];
+        const isCurrent = s.sessionId === sid;
+        const keepCache = isCurrent || s.windowedSessionIds.includes(sid);
+        const copy = keepCache ? [...latest.messages] : null;
         return {
           turns: nextTurns,
           sessions,
           ctxBySession: { ...s.ctxBySession, [sid]: finalInsight },
-          ...(s.sessionId === sid ? { turn: null, messages: [...latest.messages] } : {}),
-          // 多窗口轮播格：后台会话终态消息进缓存（激活会话走 messages 主字段，不重复存）
-          ...(s.sessionId !== sid && s.windowedSessionIds.includes(sid)
-            ? { messagesBySession: { ...s.messagesBySession, [sid]: [...latest.messages] } }
-            : {}),
+          ...(isCurrent ? { turn: null, messages: copy! } : {}),
+          ...(copy ? { messagesBySession: { ...s.messagesBySession, [sid]: copy } } : {}),
         };
       });
       if (sessions.length > 0 && !this.state.storageAnomaly) {
@@ -4314,17 +4467,14 @@ export class AppController {
       this.store.set((s) => {
         const nextTurns = { ...s.turns };
         delete nextTurns[sid];
+        const isCurrent = s.sessionId === sid;
+        const keepCache = isCurrent || s.windowedSessionIds.includes(sid);
+        const base = isCurrent ? s.messages : (s.messagesBySession[sid] ?? []);
+        const fallback = keepCache ? [...base.filter((m) => m.id !== msg.id), msg] : null;
         return {
           turns: nextTurns,
-          ...(s.sessionId === sid ? { turn: null, messages: [...s.messages.filter((m) => m.id !== msg.id), msg] } : {}),
-          ...(s.sessionId !== sid && s.windowedSessionIds.includes(sid)
-            ? {
-                messagesBySession: {
-                  ...s.messagesBySession,
-                  [sid]: [...(s.messagesBySession[sid] ?? []).filter((m) => m.id !== msg.id), msg],
-                },
-              }
-            : {}),
+          ...(isCurrent ? { turn: null, messages: fallback! } : {}),
+          ...(fallback ? { messagesBySession: { ...s.messagesBySession, [sid]: fallback } } : {}),
         };
       });
       this.toast(this.formatStorageError(e, '这条回复没能保存'), 'error');
@@ -4788,12 +4938,13 @@ export class AppController {
     cur?.resolve(allow);
   }
 
-  regenerate(): void {
-    const sid = this.state.sessionId;
-    const doc = this.state.messages;
-    if (!doc.length || (sid && this.state.turns[sid])) return;
+  regenerate(sessionId?: string | null): void {
+    const sid = sessionId !== undefined ? sessionId : this.state.sessionId;
+    if (!sid || this.state.turns[sid]) return;
+    const doc = this.state.messagesBySession[sid] ?? (sid === this.state.sessionId ? this.state.messages : []);
+    if (!doc.length) return;
     const lastUser = [...doc].reverse().find((m) => m.role === 'user');
-    if (lastUser) void this.send(lastUser.content, { resend: true, sessionId: sid ?? undefined });
+    if (lastUser) void this.send(lastUser.content, { resend: true, sessionId: sid });
   }
 
   /** 达到工具轮数上限后一键继续执行；boostSteps=true 时临时放宽本轮上限（不改永久配置） */
@@ -8804,7 +8955,22 @@ export class AppController {
       await this.repo.put(doc);
       sid = doc.id;
       this.kv.set(LAST_KEY, sid);
-      this.store.set({ sessionId: sid, messages: [], sessions: await this.repo.list(), studyActive: true });
+      const nextSessions = await this.repo.list();
+      let persistedWindowed: string[] | null = null;
+      this.store.set((s) => {
+        const nextWindowed = this.computeOpenInWindowIds(s, sid!);
+        if (nextWindowed !== s.windowedSessionIds) persistedWindowed = nextWindowed;
+        const emptyMsgs: Msg[] = [];
+        return {
+          sessionId: sid,
+          messages: emptyMsgs,
+          sessions: nextSessions,
+          studyActive: true,
+          windowedSessionIds: nextWindowed,
+          messagesBySession: this.pruneMessageCache({ ...s.messagesBySession, [sid!]: emptyMsgs }, nextWindowed, sid!),
+        };
+      });
+      if (persistedWindowed) this.persistWindowedSessions(persistedWindowed);
       return sid;
     }
     if (sid && this.repo) {

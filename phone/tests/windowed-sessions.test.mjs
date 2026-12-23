@@ -1,4 +1,4 @@
-/** 多窗口对话轮播页（windowedSessionIds）单测：开关/上限/关闭不删会话/持久化对账/新会话自动加入/删除剔除 */
+/** 多窗口对话轮播页（windowedSessionIds + 单一消息权威）单测 */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AppController, MAX_WINDOWED_SESSIONS } from '../src/app/controller.ts';
@@ -34,43 +34,164 @@ function memKv() {
   };
 }
 
-const WINDOWED_KEY = 'polaris-phone.windowed-sessions';
-
-function makeRepo() {
-  return new MemoryRepo();
+function sseReply(text) {
+  const enc = new TextEncoder();
+  const payload = `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`;
+  let sent = false;
+  return new Response(
+    new ReadableStream({
+      pull(ctrl) {
+        if (!sent) {
+          sent = true;
+          ctrl.enqueue(enc.encode(payload));
+        } else {
+          ctrl.close();
+        }
+      },
+    }),
+    { status: 200, headers: { 'content-type': 'text/event-stream' } },
+  );
 }
 
-test('开关窗口显示：toggle 加入/移出，不切换激活会话', async () => {
+const WINDOWED_KEY = 'polaris-phone.windowed-sessions';
+
+test('打开历史对话自动追加至窗口末尾，且不打乱已有窗口顺序', async () => {
   installNodeGlobals();
-  const repo = makeRepo();
+  const repo = new MemoryRepo();
   const a = createSession('A');
   const b = createSession('B');
+  const c = createSession('C');
+  a.messages.push({ id: 'ma', role: 'user', at: 1, content: 'A旧消息' });
+  b.messages.push({ id: 'mb', role: 'user', at: 2, content: 'B旧消息' });
+  c.messages.push({ id: 'mc', role: 'user', at: 3, content: 'C旧消息' });
   await repo.put(a);
   await repo.put(b);
+  await repo.put(c);
+
   const kv = memKv();
   const ctrl = new AppController();
   await ctrl.init(repo, kv);
+  assert.deepEqual(ctrl.state.windowedSessionIds, [], '启动时未显式打开的历史对话默认不在多窗口内');
+
   await ctrl.selectSession(a.id);
+  await ctrl.selectSession(b.id);
+  await ctrl.selectSession(c.id);
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, b.id, c.id], '按打开顺序追加到末尾');
+  assert.equal(kv.get(WINDOWED_KEY), JSON.stringify([a.id, b.id, c.id]));
 
-  ctrl.toggleWindowedSession(a.id);
-  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id], 'toggle 应加入集合');
-  assert.equal(ctrl.state.sessionId, a.id, 'toggle 不切换激活会话');
-  assert.equal(kv.get(WINDOWED_KEY), JSON.stringify([a.id]), '集合应持久化到 kv');
-
-  ctrl.toggleWindowedSession(b.id);
-  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, b.id]);
-
-  ctrl.toggleWindowedSession(a.id);
-  assert.deepEqual(ctrl.state.windowedSessionIds, [b.id], '再 toggle 应移出');
-  assert.equal(kv.get(WINDOWED_KEY), JSON.stringify([b.id]));
+  // 切回已在窗口中的 A，顺序保持固定不动
+  await ctrl.selectSession(a.id);
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, b.id, c.id], '切回已有窗口不改变位置');
 });
 
-test('上限约束：超过 MAX_WINDOWED_SESSIONS 拒绝并提示，不静默截断', async () => {
+test('顺序固定：在末位窗口发消息并收到回复，窗口顺序绝不乱跳', async () => {
   installNodeGlobals();
-  const repo = makeRepo();
+  const repo = new MemoryRepo();
+  const a = createSession('A');
+  const b = createSession('B');
+  const c = createSession('C');
+  await repo.put(a);
+  await repo.put(b);
+  await repo.put(c);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/~native/')) return new Response('nope', { status: 404 });
+    return sseReply('收到回复');
+  };
+  try {
+    const ctrl = new AppController();
+    await ctrl.init(repo, memKv());
+    ctrl.updateSettings({
+      providers: [{ id: 'p1', name: 'Test', baseUrl: 'https://mock.local/v1', apiKey: 'k', model: 'gpt-4o' }],
+      activeProvider: 'p1',
+    });
+
+    await ctrl.selectSession(a.id);
+    await ctrl.selectSession(b.id);
+    await ctrl.selectSession(c.id);
+    assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, b.id, c.id]);
+
+    // 在 C 发消息并等待完成
+    await ctrl.send('C发的新消息');
+    assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, b.id, c.id], '发消息更新 updatedAt 后窗口顺序仍保持 [A, B, C]');
+    assert.ok(ctrl.state.messagesBySession[c.id]?.some((m) => m.content === '收到回复'), '单一消息权威含最新回复');
+    assert.equal(ctrl.state.messages, ctrl.state.messagesBySession[c.id], 'state.messages 与 messagesBySession[sid] 同引用镜像');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('调整位置：moveWindowToFront 与 togglePinSession 置顶联动移至首位', async () => {
+  installNodeGlobals();
+  const repo = new MemoryRepo();
+  const a = createSession('A');
+  const b = createSession('B');
+  const c = createSession('C');
+  await repo.put(a);
+  await repo.put(b);
+  await repo.put(c);
+
+  const ctrl = new AppController();
+  await ctrl.init(repo, memKv());
+  await ctrl.selectSession(a.id);
+  await ctrl.selectSession(b.id);
+  await ctrl.selectSession(c.id);
+
+  ctrl.moveWindowToFront(c.id);
+  assert.deepEqual(ctrl.state.windowedSessionIds, [c.id, a.id, b.id], '一键前置应移到第 1 位');
+
+  await ctrl.togglePinSession(b.id);
+  assert.deepEqual(ctrl.state.windowedSessionIds, [b.id, c.id, a.id], '置顶会话时同步前置到第 1 位');
+});
+
+test('关闭窗口：仅移出视图不删会话；关闭当前激活窗自动切相邻窗口', async () => {
+  installNodeGlobals();
+  const repo = new MemoryRepo();
+  const a = createSession('A');
+  const b = createSession('B');
+  const c = createSession('C');
+  a.messages.push({ id: 'm1', role: 'user', at: 1, content: '保留内容' });
+  await repo.put(a);
+  await repo.put(b);
+  await repo.put(c);
+
+  const ctrl = new AppController();
+  await ctrl.init(repo, memKv());
+  await ctrl.selectSession(a.id);
+  await ctrl.selectSession(b.id);
+  await ctrl.selectSession(c.id);
+  await ctrl.selectSession(b.id);
+
+  // 关闭当前激活的中间窗口 B → 优先切右侧 C
+  ctrl.closeWindowedSession(b.id);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, c.id]);
+  assert.equal(ctrl.state.sessionId, c.id, '关闭中间激活窗应自动切到右侧窗口 C');
+  assert.equal(ctrl.state.messagesBySession[b.id], undefined, '关闭窗口后应释放其消息缓存');
+
+  // 关闭当前激活的末尾窗口 C → 无右则切左侧 A
+  ctrl.closeWindowedSession(c.id);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id]);
+  assert.equal(ctrl.state.sessionId, a.id, '关闭末尾激活窗应自动切到左侧窗口 A');
+
+  // 关闭最后一个窗口 A → 进入空态但会话档案仍在
+  ctrl.closeWindowedSession(a.id);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(ctrl.state.windowedSessionIds, []);
+  assert.equal(ctrl.state.sessionId, null);
+  const doc = await repo.get(a.id);
+  assert.ok(doc && doc.messages.length === 1, '关闭窗口绝不删除会话档案');
+});
+
+test('上限策略：toggleWindowedSession 超上限拒绝提示；selectSession 打开历史自动淘汰最早非激活/非置顶窗口', async () => {
+  installNodeGlobals();
+  const repo = new MemoryRepo();
   const docs = [];
   for (let i = 0; i < MAX_WINDOWED_SESSIONS + 2; i++) {
     const d = createSession(`会话${i}`);
+    if (i === 0) d.pinned = true;
     docs.push(d);
     await repo.put(d);
   }
@@ -82,130 +203,108 @@ test('上限约束：超过 MAX_WINDOWED_SESSIONS 拒绝并提示，不静默截
   }
   assert.equal(ctrl.state.windowedSessionIds.length, MAX_WINDOWED_SESSIONS);
 
+  // 抽屉手动开关超上限拒绝并提示
   ctrl.toggleWindowedSession(docs[MAX_WINDOWED_SESSIONS].id);
-  assert.equal(ctrl.state.windowedSessionIds.length, MAX_WINDOWED_SESSIONS, '超上限应被拒绝');
-  assert.equal(ctrl.state.windowedSessionIds.includes(docs[MAX_WINDOWED_SESSIONS].id), false);
-  assert.ok(ctrl.state.toast, '超上限应有 toast 提示');
+  assert.equal(ctrl.state.windowedSessionIds.length, MAX_WINDOWED_SESSIONS);
+  assert.ok(ctrl.state.toast, '超上限应弹出提示');
+
+  // 直接打开一个不在窗口内的历史对话：应淘汰最早的非置顶/非激活窗口（跳过已置顶的 docs[0]，淘汰 docs[1]）
+  await ctrl.selectSession(docs[MAX_WINDOWED_SESSIONS].id);
+  assert.equal(ctrl.state.windowedSessionIds.length, MAX_WINDOWED_SESSIONS);
+  assert.equal(ctrl.state.windowedSessionIds.includes(docs[0].id), true, '置顶窗口应优先保留');
+  assert.equal(ctrl.state.windowedSessionIds.includes(docs[1].id), false, '最早非置顶窗口应被淘汰');
+  assert.equal(ctrl.state.windowedSessionIds[MAX_WINDOWED_SESSIONS - 1], docs[MAX_WINDOWED_SESSIONS].id, '新打开会话追加至末尾');
 });
 
-test('关闭窗口不删会话：closeWindowedSession 仅移出集合，会话数据保留', async () => {
+test('启动对账与预加载：剔除已删 id 并并发预加载所有窗口会话消息', async () => {
   installNodeGlobals();
-  const repo = makeRepo();
-  const a = createSession('A');
-  a.messages.push({ id: 'm1', role: 'user', at: 1, content: '历史消息' });
-  await repo.put(a);
-  const ctrl = new AppController();
-  await ctrl.init(repo, memKv());
-  await ctrl.selectSession(a.id);
-  ctrl.toggleWindowedSession(a.id);
-
-  ctrl.closeWindowedSession(a.id);
-  assert.deepEqual(ctrl.state.windowedSessionIds, [], '关闭仅移出集合');
-  const doc = await repo.get(a.id);
-  assert.ok(doc, '会话档案仍存在');
-  assert.equal(doc.messages.length, 1, '会话消息不删');
-});
-
-test('持久化对账：kv 中已删除会话的陈旧 id 在启动时剔除', async () => {
-  installNodeGlobals();
-  const repo = makeRepo();
+  const repo = new MemoryRepo();
   const a = createSession('A');
   const b = createSession('B');
+  a.messages.push({ id: 'ma', role: 'user', at: 1, content: 'A历史' });
+  b.messages.push({ id: 'mb', role: 'user', at: 2, content: 'B历史' });
   await repo.put(a);
   await repo.put(b);
+
   const kv = memKv();
-  kv.set(WINDOWED_KEY, JSON.stringify([a.id, b.id, 'ghost-id']));
-  await repo.remove(b.id);
+  kv.set(WINDOWED_KEY, JSON.stringify([a.id, b.id, 'ghost-id', a.id]));
 
   const ctrl = new AppController();
   await ctrl.init(repo, kv);
-  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id], '启动对账剔除不存在与已删除的 id');
+  assert.deepEqual(ctrl.state.windowedSessionIds, [a.id, b.id], '去重并剔除 ghost-id');
+
+  // 等启动预加载完成
+  for (let k = 0; k < 30 && (!ctrl.state.messagesBySession[a.id] || !ctrl.state.messagesBySession[b.id]); k++) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(ctrl.state.messagesBySession[a.id]?.[0]?.content, 'A历史');
+  assert.equal(ctrl.state.messagesBySession[b.id]?.[0]?.content, 'B历史');
 });
 
-test('删除会话同步剔除窗口集合', async () => {
+test('多路径写入同步：deleteMessage / 后台 send 均实时同步至 messagesBySession，切换不丢内容', async () => {
   installNodeGlobals();
-  const repo = makeRepo();
+  const repo = new MemoryRepo();
+  const a = createSession('A');
+  const b = createSession('B');
+  a.messages.push(
+    { id: 'm1', role: 'user', at: 1, content: '第一句' },
+    { id: 'm2', role: 'assistant', at: 2, content: '第一答' },
+  );
+  await repo.put(a);
+  await repo.put(b);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/~native/')) return new Response('nope', { status: 404 });
+    return sseReply('后台答复');
+  };
+  try {
+    const ctrl = new AppController();
+    await ctrl.init(repo, memKv());
+    ctrl.updateSettings({
+      providers: [{ id: 'p1', name: 'Test', baseUrl: 'https://mock.local/v1', apiKey: 'k', model: 'gpt-4o' }],
+      activeProvider: 'p1',
+    });
+
+    await ctrl.selectSession(a.id);
+    await ctrl.selectSession(b.id);
+    assert.equal(ctrl.state.messagesBySession[a.id]?.length, 2, '切走后 A 的完整消息保留在单一缓存');
+
+    // 在 B 激活时删除非激活窗口 A 的一条消息
+    await ctrl.deleteMessage(a.id, 'm2');
+    assert.equal(ctrl.state.messagesBySession[a.id]?.length, 1, '非激活窗口删消息应实时同步');
+
+    // 在 B 激活时往非激活窗口 A 后台发消息
+    await ctrl.send('后台追问', { sessionId: a.id });
+    assert.ok(
+      ctrl.state.messagesBySession[a.id]?.some((m) => m.content === '后台追问'),
+      '后台发的用户消息应同步进窗口缓存',
+    );
+    assert.ok(
+      ctrl.state.messagesBySession[a.id]?.some((m) => m.content === '后台答复'),
+      '后台回复应同步进窗口缓存',
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('删除会话：同步剔除窗口列表并切换到相邻窗口', async () => {
+  installNodeGlobals();
+  const repo = new MemoryRepo();
   const a = createSession('A');
   const b = createSession('B');
   await repo.put(a);
   await repo.put(b);
+
   const ctrl = new AppController();
   await ctrl.init(repo, memKv());
-  ctrl.toggleWindowedSession(a.id);
-  ctrl.toggleWindowedSession(b.id);
+  await ctrl.selectSession(a.id);
+  await ctrl.selectSession(b.id);
+  await ctrl.selectSession(a.id);
 
   await ctrl.deleteSession(a.id);
-  assert.deepEqual(ctrl.state.windowedSessionIds, [b.id], '删除会话后窗口集合同步剔除');
-});
-
-test('切走会话时窗口缓存同步最新消息（内容缺失回归）', async () => {
-  installNodeGlobals();
-  const repo = makeRepo();
-  const a = createSession('A');
-  const b = createSession('B');
-  a.messages.push({ id: 'm1', role: 'user', at: 1, content: '旧消息' });
-  await repo.put(a);
-  await repo.put(b);
-  const ctrl = new AppController();
-  const kv = memKv();
-  globalThis.fetch = async () => new Response('{}', { status: 404 });
-  await ctrl.init(repo, kv);
-
-  // A 激活并开窗，B 开窗（B 触发懒加载缓存）
-  await ctrl.selectSession(a.id);
-  ctrl.toggleWindowedSession(a.id);
-  ctrl.toggleWindowedSession(b.id);
-
-  // 激活期间 A 新增消息（模拟 state.messages 更新后的切走场景）
-  // 直接预置 B 的缓存（旧数据），然后激活 A 发消息，切到 B，再验证 A 的缓存被覆盖为最新
-  await ctrl.selectSession(b.id); // B 激活触发 A 缓存写入（含旧消息）
-  const cachedA_old = ctrl.state.messagesBySession[a.id];
-  assert.ok(Array.isArray(cachedA_old), 'A 应有窗口缓存');
-
-  // 激活 A，往 state.messages 塞新消息（模拟激活期间新内容），再切走
-  await ctrl.selectSession(a.id);
-  ctrl.store.set((s) => ({
-    messages: [...s.messages, { id: 'm2', role: 'user', at: 2, content: '激活期间新消息' }],
-  }));
-  await ctrl.selectSession(b.id);
-
-  const cachedA_new = ctrl.state.messagesBySession[a.id];
-  assert.ok(cachedA_new, '切走后 A 缓存应存在');
-  assert.ok(
-    cachedA_new.some((m) => m.id === 'm2'),
-    '切走时 A 缓存必须覆盖为最新消息（旧缓存不跳过）——窗口格内容缺失回归',
-  );
-  assert.ok(cachedA_new.length >= (cachedA_old?.length ?? 0), '缓存消息数不应减少');
-});
-
-test('新会话 send 自动加入窗口集合；历史恢复（selectSession）不自动加入', async () => {
-  installNodeGlobals();
-  const repo = makeRepo();
-  const old = createSession('历史会话');
-  old.messages.push({ id: 'm1', role: 'user', at: 1, content: '旧消息' });
-  await repo.put(old);
-
-  const ctrl = new AppController();
-  const kv = memKv();
-  globalThis.fetch = async () => new Response('{}', { status: 404 });
-  await ctrl.init(repo, kv);
-  ctrl.updateSettings({
-    providers: [{ id: 'p1', name: 'Test', baseUrl: 'https://mock.local/v1', apiKey: 'k', model: 'gpt-4o' }],
-    activeProvider: 'p1',
-  });
-
-  // 历史恢复：只激活，不开窗
-  await ctrl.selectSession(old.id);
-  assert.deepEqual(ctrl.state.windowedSessionIds, [], 'selectSession 历史会话不自动入窗口集合');
-
-  // 新会话：发消息创建后自动入集合
-  await ctrl.newSession();
-  const sendP = ctrl.send('新会话第一条');
-  // send 内部先落库再流式；轮询等 sessionId 出现
-  for (let k = 0; k < 40 && !ctrl.state.sessionId; k++) {
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  assert.ok(ctrl.state.sessionId, 'send 后应有激活会话');
-  assert.deepEqual(ctrl.state.windowedSessionIds, [ctrl.state.sessionId], '新会话自动加入窗口集合');
-  await sendP.catch(() => {});
+  assert.deepEqual(ctrl.state.windowedSessionIds, [b.id]);
+  assert.equal(ctrl.state.sessionId, b.id, '删除激活会话后自动切到相邻窗口 B');
+  assert.equal(ctrl.state.messagesBySession[a.id], undefined);
 });

@@ -4030,18 +4030,24 @@ h6.md-h {
   flex-direction: column;
 }
 
-/* ===== 多窗口对话轮播页（v12.2）：一格 ~90% 宽 + 露出相邻格边缘，像素对齐 ===== */
+/* ===== 多窗口对话轮播页（v12.3 重构版）：原生 scroll-snap 吸附 + 统一窗口壳 ===== */
 .pp-pager {
   display: flex;
   flex: 1;
   min-height: 0;
+  gap: 8px;
+  padding: 6px 12px;
   overflow-x: auto;
   overflow-y: hidden;
-  /* 注意：不要设 scroll-behavior:smooth —— Android WebView/IAB 下 CSS smooth 会覆盖
-     JS 编程滚动参数（scrollLeft 赋值与 scrollTo 默认行为被吞），对齐滚动统一走
-     ChatScreen 的 scrollTo({behavior:'smooth'|'instant'}) */
+  /* 原生横向吸附：稳稳停格不飞页；不设 CSS scroll-behavior:smooth 避免与 Android WebView 编程滚动冲突 */
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 12px;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.pp-pager::-webkit-scrollbar {
+  display: none;
 }
 .pp-pager-cell {
   flex: 0 0 calc(100% - 28px);
@@ -4051,55 +4057,88 @@ h6.md-h {
   display: flex;
   flex-direction: column;
   height: 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
 }
-/* 激活格：消息流本体，占满格子（pp-list-wrap 原有的 flex:1 在格子内正常生效） */
-.pp-pager-cell-active {
-  /* 无额外样式，仅作标记类便于定位 */
-}
-/* 非激活格主体：点击整格切换会话 */
-.pp-pager-cell-body {
+/* 统一窗口卡片壳：激活与非激活共用同一壳结构，切换时零变形、零闪烁 */
+.pp-win-shell {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  cursor: pointer;
-}
-/* 完整消息流窗口格（对齐桌面 SessionCell：每格都是真窗口） */
-.pp-win-thread {
-  flex: 1;
-  min-height: 0;
-  margin: 8px 4px;
   border: 1px solid var(--border);
   border-radius: 14px;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  display: flex;
-  flex-direction: column;
+  background: var(--bg);
   overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
-.pp-win-thread-head {
+.pp-win-shell.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.pp-win-shell .pp-list {
+  padding: 10px 12px 6px;
+}
+/* 统一 36px 紧凑窗口顶栏（仅点顶栏切窗口，不抢消息区浏览） */
+.pp-win-head {
+  flex: none;
+  height: 36px;
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 8px 10px;
+  padding: 0 8px 0 11px;
   border-bottom: 1px solid var(--border);
-  flex: none;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  cursor: pointer;
+  user-select: none;
 }
-.pp-win-thread-title {
+.pp-win-shell.is-active .pp-win-head {
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-bottom-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+}
+.pp-win-head-title {
   flex: 1;
   min-width: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
 }
+.pp-win-shell:not(.is-active) .pp-win-head-title {
+  opacity: 0.78;
+}
 .pp-win-pin {
   flex-shrink: 0;
   font-size: 10px;
-  padding: 1px 6px;
+  line-height: 1.4;
+  padding: 0 5px;
   border-radius: 999px;
   border: 1px solid var(--border);
+  color: var(--muted);
+}
+.pp-win-act {
+  flex-shrink: 0;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.pp-win-act:active {
   color: var(--text);
-  opacity: 0.75;
+  background: color-mix(in srgb, var(--border) 45%, transparent);
+}
+.pp-win-act.is-danger {
+  color: var(--danger, #e5484d);
+  background: color-mix(in srgb, var(--danger, #e5484d) 12%, transparent);
 }
 .pp-win-close {
   flex-shrink: 0;
@@ -4108,42 +4147,33 @@ h6.md-h {
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: var(--text);
-  opacity: 0.55;
-  font-size: 16px;
+  color: var(--muted);
+  font-size: 17px;
   line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  cursor: pointer;
 }
 .pp-win-close:active {
-  opacity: 1;
+  color: var(--text);
   background: color-mix(in srgb, var(--border) 45%, transparent);
 }
-.pp-win-thread-list {
+.pp-win-loading {
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  padding: 8px 10px;
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  font-size: 13px;
-}
-.pp-win-thread-list .pp-msg { font-size: 13px; }
-.pp-win-empty {
+  align-items: center;
+  justify-content: center;
   color: var(--muted);
   font-size: 13px;
-  text-align: center;
-  padding: 24px 0;
+  padding: 28px 0;
 }
 .pp-win-approval {
   flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-top: 1px solid var(--border);
   background: color-mix(in srgb, #f0a13a 12%, var(--surface));
 }
@@ -4153,27 +4183,15 @@ h6.md-h {
   font-size: 12px;
   color: var(--text);
 }
-.pp-win-tobottom {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  width: 30px;
-  height: 30px;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  color: var(--text);
-  font-size: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
 .pp-win-dot {
   flex-shrink: 0;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--border);
+}
+.pp-win-dot.is-active {
+  background: color-mix(in srgb, var(--accent, #4f9cf9) 65%, var(--border));
 }
 .pp-win-dot.is-live {
   background: var(--accent, #4f9cf9);
@@ -4187,7 +4205,7 @@ h6.md-h {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
-/* 抽屉会话项的多窗口标记 */
+/* 抽屉与绿球会话项的多窗口标记 */
 .pp-win-mark {
   margin-left: 4px;
   font-size: 11px;

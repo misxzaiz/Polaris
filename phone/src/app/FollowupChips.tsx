@@ -8,11 +8,18 @@ import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import type { FollowupItem } from '../core/followup.ts';
 
-export function FollowupChips({ lastAssistantId }: { lastAssistantId: string | null }): React.JSX.Element | null {
-  const sessionId = useStore(app.store, (s) => s.sessionId);
-  const activeTurn = useStore(app.store, (s) => (s.sessionId ? s.turns[s.sessionId] ?? null : null));
+export function FollowupChips({
+  lastAssistantId,
+  sessionId: sessionIdProp,
+}: {
+  lastAssistantId: string | null;
+  sessionId?: string | null;
+}): React.JSX.Element | null {
+  const globalSessionId = useStore(app.store, (s) => s.sessionId);
+  const sessionId = sessionIdProp !== undefined ? sessionIdProp : globalSessionId;
+  const activeTurn = useStore(app.store, (s) => (sessionId ? s.turns[sessionId] ?? null : null));
   const studyActive = useStore(app.store, (s) => s.studyActive);
-  const followup = useStore(app.store, (s) => (s.sessionId ? s.followups[s.sessionId] ?? null : null));
+  const followup = useStore(app.store, (s) => (sessionId ? s.followups[sessionId] ?? null : null));
 
   if (!sessionId || activeTurn || studyActive || !followup) return null;
   if (lastAssistantId && followup.messageId !== lastAssistantId) return null;

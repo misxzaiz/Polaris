@@ -1,12 +1,13 @@
 /**
  * 输入条隐形横滑切会话手势（useSessionSwipe）：
  * 零常驻占位；在输入区左右横滑时，显示顶缘进度线与目标会话胶囊，过阈值释放即无感切换相邻会话。
- * 多窗口轮播模式下切换目标限定为窗口集合内的相邻会话（与 pager 格序一致）；
- * 无窗口集合时回退为会话全表相邻（行为兜底，单格退化场景与旧版一致）。
+ * 多窗口轮播模式下切换目标严格按 windowedSessionIds 自身固定顺序（与 pager 格序 100% 一致）；
+ * 无多窗口集合时回退为会话全表相邻（行为兜底，单格退化场景与旧版一致）。
  */
-import { useRef, useState, type TouchEvent } from 'react';
+import { useMemo, useRef, useState, type TouchEvent } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
+import type { SessionMeta } from '../core/types.ts';
 
 const THRESHOLD_PX = 64;
 
@@ -25,13 +26,16 @@ export function useSessionSwipe() {
   const startRef = useRef<{ x: number; y: number; locked: 'x' | 'y' | null } | null>(null);
   const targetRef = useRef<string | null>(null);
 
-  // 轮播模式：导航序列 = 窗口集合按会话排序（置顶优先 + updatedAt 降序）的投影
-  const navList = windowedIds.length > 1
-    ? (() => {
-      const set = new Set(windowedIds);
-      return sessions.filter((s) => set.has(s.id));
-    })()
-    : sessions;
+  // 多窗口模式：导航序列严格按 windowedSessionIds 固定顺序映射，不按 updatedAt 重排
+  const navList = useMemo<SessionMeta[]>(() => {
+    if (windowedIds.length > 1) {
+      const byId = new Map(sessions.map((s) => [s.id, s] as const));
+      const ordered = windowedIds.map((id) => byId.get(id)).filter((s): s is SessionMeta => !!s);
+      if (ordered.length > 1) return ordered;
+    }
+    return sessions;
+  }, [sessions, windowedIds]);
+
   const curIdx = sessionId ? navList.findIndex((s) => s.id === sessionId) : -1;
 
   const onTouchStart = (e: TouchEvent): void => {

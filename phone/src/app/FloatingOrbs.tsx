@@ -132,6 +132,7 @@ export function FloatingOrbs(): React.JSX.Element | null {
   const orbs = ui.orbs ?? DEFAULT_ORBS;
   const sessions = useStore(app.store, (s) => s.sessions);
   const sessionId = useStore(app.store, (s) => s.sessionId);
+  const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
   const turns = useStore(app.store, (s) => s.turns);
   const bgAttention = useStore(app.store, (s) => s.awaitingInteractiveBySession);
   const plugins = useStore(app.store, (s) => s.plugins);
@@ -463,6 +464,7 @@ export function FloatingOrbs(): React.JSX.Element | null {
                       <div className="pp-forb-stitle">
                         {turns[s.id] && <span className="pp-forb-live" />}
                         <span className="pp-ellipsis">{s.title}</span>
+                        {windowedIds.includes(s.id) && <span className="pp-win-mark" title="多窗口显示中">▦</span>}
                       </div>
                       <div className="pp-forb-smeta">
                         {relativeTime(s.updatedAt)} · {s.count} 条
@@ -511,6 +513,7 @@ export function FloatingOrbs(): React.JSX.Element | null {
                   <div className="pp-forb-stitle">
                     {turns[s.id] && <span className="pp-forb-live" />}
                     <span className="pp-ellipsis">{s.title}</span>
+                    {windowedIds.includes(s.id) && <span className="pp-win-mark" title="多窗口显示中">▦</span>}
                   </div>
                   <div className="pp-forb-smeta">
                     {relativeTime(s.updatedAt)} · {s.count} 条
@@ -550,6 +553,16 @@ export function FloatingOrbs(): React.JSX.Element | null {
                   }}
                 >
                   {target.pinned ? '取消置顶' : '置顶'}
+                </button>
+                <button
+                  type="button"
+                  className="pp-mini-btn"
+                  onClick={() => {
+                    app.toggleWindowedSession(target.id);
+                    setMenuSessionId(null);
+                  }}
+                >
+                  {windowedIds.includes(target.id) ? '移出窗口' : '多窗口'}
                 </button>
                 <button
                   type="button"
