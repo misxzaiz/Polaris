@@ -1,13 +1,18 @@
 /**
  * 打包 Android 安装包（APK）。
  *
- *   npm run apk                 构建网页 → 放进 Android 工程 → Gradle 打包 → 拷到 release/
+ *   npm run apk                 构建网页 → 放入工具箱 → Gradle 打包 → 拷到 release/
  *   npm run apk -- --skip-web   不重新构建网页（网页没改时省时间）
  *   npm run apk -- --online     强制联网解析 Gradle 依赖（默认先离线，缺东西才联网）
+ *   npm run apk -- --with-x86   工具箱额外带上 x86_64（给模拟器跑端到端测试用；真机只需要 arm64）
+ *   npm run apk -- --no-toolbox 不带内置工具箱（终端会降级成系统自带的 sh，只在调试打包时用）
  *
  * 需要本机有 JDK 17+（环境变量 JAVA_HOME）和 Android SDK（platforms;android-35、build-tools）。
  * Gradle 的找法：环境变量 GRADLE_BIN（可执行文件）或 GRADLE_HOME → 本机 Gradle 缓存里已下载的
  * 发行版 → PATH 里的 gradle。打出来的是调试签名的包，可以直接安装，行为与正式包一致。
+ *
+ * 内置工具箱（终端能力的随包层）由 scripts/build-toolbox.mjs 按 toolbox.lock.json 构建，产物缓存在
+ * .build/toolbox/out/；这里只负责把它拷进安装包，缺产物时会自动构建一次（首次需要联网取包）。
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
@@ -20,9 +25,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ANDROID = path.join(ROOT, 'android');
 const WWW = path.join(ANDROID, 'app', 'src', 'main', 'assets', 'www');
 const RELEASE = path.join(ROOT, 'release');
+const TOOLBOX_OUT = path.join(ROOT, '.build', 'toolbox', 'out');
+const TOOLBOX_ASSETS = path.join(ANDROID, 'app', 'src', 'main', 'assets', 'toolbox');
 const IS_WIN = process.platform === 'win32';
 const SKIP_WEB = process.argv.includes('--skip-web');
 const FORCE_ONLINE = process.argv.includes('--online');
+const WITH_X86 = process.argv.includes('--with-x86');
+const NO_TOOLBOX = process.argv.includes('--no-toolbox');
 
 const log = (msg) => console.log(msg);
 const die = (msg) => {
@@ -51,6 +60,40 @@ log('② 把网页放进 Android 工程…');
 await rm(WWW, { recursive: true, force: true });
 await mkdir(WWW, { recursive: true });
 await cp(dist, WWW, { recursive: true });
+
+// ---------- 2b. 内置工具箱 ----------
+
+/** 安装包 ABI → Termux 包仓库架构名（见 scripts/build-toolbox.mjs） */
+const TOOLBOX_ARCH = { 'arm64-v8a': 'aarch64', x86_64: 'x86_64' };
+
+if (NO_TOOLBOX) {
+  log('②b 跳过内置工具箱（--no-toolbox）');
+  await rm(TOOLBOX_ASSETS, { recursive: true, force: true });
+} else {
+  log('②b 放入内置工具箱…');
+  const abis = (process.env.PHONE_TOOLBOX_ABIS || (WITH_X86 ? 'arm64-v8a,x86_64' : 'arm64-v8a'))
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  await rm(TOOLBOX_ASSETS, { recursive: true, force: true });
+  await mkdir(TOOLBOX_ASSETS, { recursive: true });
+  let toolBytes = 0;
+  for (const abi of abis) {
+    const arch = TOOLBOX_ARCH[abi];
+    if (!arch) die(`不认识的工具箱 ABI：${abi}（可选 ${Object.keys(TOOLBOX_ARCH).join(' / ')}）`);
+    const zip = path.join(TOOLBOX_OUT, `${abi}.zip`);
+    if (!existsSync(zip)) {
+      log(`   缓存里没有 ${abi}.zip，先构建（首次需要联网取包）…`);
+      run(process.execPath, [path.join(ROOT, 'scripts', 'build-toolbox.mjs'), '--arch', arch]);
+    }
+    if (!existsSync(zip)) die(`工具箱产物缺失：${zip}`);
+    await cp(zip, path.join(TOOLBOX_ASSETS, `${abi}.zip`));
+    toolBytes += statSync(zip).size;
+  }
+  const index = path.join(TOOLBOX_OUT, 'toolbox.json');
+  if (existsSync(index)) await cp(index, path.join(TOOLBOX_ASSETS, 'toolbox.json'));
+  log(`   ${abis.join(' + ')}，共 ${(toolBytes / 1024 / 1024).toFixed(1)} MB`);
+}
 
 // ---------- 2. 找 JDK、SDK、Gradle ----------
 

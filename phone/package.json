@@ -15,6 +15,7 @@
     "test:e2e:android": "node dev/e2e-android.mjs",
     "mock": "node dev/mock-model.mjs",
     "companion": "node computer/companion.mjs",
+    "toolbox": "node scripts/build-toolbox.mjs",
     "apk": "node scripts/build-apk.mjs"
   },
   "dependencies": {
