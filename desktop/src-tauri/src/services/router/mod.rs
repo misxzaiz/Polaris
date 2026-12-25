@@ -34,6 +34,7 @@ mod voice_capability;
 #[cfg(feature = "git")]
 mod git_capability;
 mod kv_capability;
+mod memory_capability;
 mod policy_permission;
 pub mod permission_prompt;
 pub mod prompt_snippet_capability;
@@ -70,6 +71,7 @@ pub use history_capability::HistoryCapability;
 pub use demo_capability::{EchoCapability, FaultyCapability};
 pub use event_adapter::{EventAdapter, static_perm::StaticPermission};
 pub use kv_capability::KvCapability;
+pub use memory_capability::MemoryCapability;
 pub use policy_permission::PolicyPermission;
 pub use permission_prompt::PermissionPromptRegistry;
 pub use prompt_snippet_capability::PromptSnippetCapability;

@@ -186,6 +186,28 @@ and do not assume the user is on a desktop app."
     }
 }
 
+/// 长期记忆注入（docs/global-memory-kv-sync-spec.md §5）。
+///
+/// SimpleAI 自己在首轮上下文消息里注入并内置 `memory_*` 工具，这里跳过；
+/// 其余引擎（Claude CLI / 插件引擎）向 `append_system_prompt` 追加既有记忆作为背景资料，
+/// 并提示可经总线能力 `cap.memory` 读写。关闭或无记忆时不占提示词。
+/// 记忆是本地 KV 读，失败只会得到 None，不会阻塞会话启动。
+fn inject_memory_context(session_opts: &mut SessionOptions, engine_str: &str, first_message: &str) {
+    if engine_str == "simple-ai" {
+        return;
+    }
+    let Some(block) = crate::services::memory::context_block(first_message) else {
+        return;
+    };
+    let text = format!(
+        "\n\n{block}\n\n（需要更多背景或要更新记忆时，可经总线能力 cap.memory 的 recall / save / update / forget 动作操作。）"
+    );
+    match &mut session_opts.append_system_prompt {
+        Some(prompt) => prompt.push_str(&text),
+        None => session_opts.append_system_prompt = Some(text.trim().to_string()),
+    }
+}
+
 /// 附件处理结果
 struct ProcessedAttachment {
     /// 需要嵌入到消息中的文本段落
@@ -1377,6 +1399,7 @@ pub async fn start_chat_inner(
         session_opts.client_message_id = Some(id.clone());
     }
     inject_client_context(&mut session_opts, &options, &engine.as_str());
+    inject_memory_context(&mut session_opts, &engine.as_str(), &message);
     // 统一 MCP 注入
     launcher::inject_mcp_into_session_opts(&mut session_opts, &engine, &mcp_config);
     if let Some(ref dirs) = options.additional_dirs {
@@ -1981,6 +2004,7 @@ pub async fn continue_chat_inner(
         session_opts.client_message_id = Some(id.clone());
     }
     inject_client_context(&mut session_opts, &options, &engine.as_str());
+    inject_memory_context(&mut session_opts, &engine.as_str(), &message);
     // 统一 MCP 注入
     launcher::inject_mcp_into_session_opts(&mut session_opts, &engine, &mcp_config);
     if let Some(ref dirs) = options.additional_dirs {

@@ -17,6 +17,7 @@ mod browser;
 mod computer;
 mod file_state;
 mod fs;
+mod memory;
 mod plan;
 mod search;
 mod skill;
@@ -161,6 +162,8 @@ impl ToolRegistry {
         // 故 Windows 主程序内的 SimpleAI 默认可用；其它平台不提供。
         #[cfg(windows)]
         tools.push(Box::new(computer::ComputerTool));
+        // 长期记忆工具（memory_save/recall/update/forget）：业务在 services::memory。
+        memory::register(&mut tools);
         Self {
             tools,
             mcp_pool: None,

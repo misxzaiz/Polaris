@@ -391,7 +391,7 @@ pub fn create_app_state(
     let router = {
         use crate::contracts::Router as _; // dispatch / register_handle / subscribe
         use crate::services::router::{
-            BashCapability, EventAdapter, FileAuditSink, FsCapability, KvCapability, PolicyPermission,
+            BashCapability, EventAdapter, FileAuditSink, FsCapability, KvCapability, MemoryCapability, PolicyPermission,
             ContextCapability, ConfigCapability, DataRootCapability, HttpCapability,
             PluginDiscoveryCapability, PluginServiceManagerCapability, PromptSnippetCapability,
             RouterBus, StreamEchoCapability, TodoCapability, audit_sink, prompt_snippet_capability,
@@ -406,6 +406,8 @@ pub fn create_app_state(
         let hook_adapter = adapter.clone();
         let storage: Arc<dyn crate::contracts::Storage> =
             Arc::new(SqliteStorage::new(&config_dir).expect("SqliteStorage 初始化失败"));
+        // 长期记忆注入点（SimpleAI 提示词/内置工具）经进程级句柄取同一份存储
+        crate::services::memory::set_storage(Arc::clone(&storage));
 
         // 权限 gate：config.json `permissions.rules` 覆盖（装配时载入，缺省全放行）
         let initial_permissions = config_store_arc
@@ -498,6 +500,9 @@ pub fn create_app_state(
             put_mcp_tool_gates(gates_map);
         }
         let _ = bus.register_handle(Box::new(KvCapability));
+        // cap.memory —— 长期记忆（docs/global-memory-kv-sync-spec.md §5）：AI 与面板读写记忆，
+        // 与 cap.kv 同库（memory.* 前缀），经同一条同步链路漫游。
+        let _ = bus.register_handle(Box::new(MemoryCapability));
         // cap.http —— 通用 HTTP 转发（替代插件自启 node 代理：relay-devkit 的
         // server.js / __proxy 迁此。插件面板（主窗口 Bootstrap）与 AI（Plugin，
         // bus_dispatch 白名单）均经此触达。SSRF 校验见 http_capability.rs）

@@ -33,7 +33,7 @@ use crate::services::context_core::ContextMemoryStore;
 use crate::services::mcp_server_common::{self, McpServerHandler};
 use crate::services::router::{
     audit_sink, BashCapability, DataRootCapability, DynamicCapability, EventAdapter,
-    FileAuditSink, FsCapability, HookCapability, HelpCapability, HttpCapability, KvCapability,
+    FileAuditSink, FsCapability, HookCapability, HelpCapability, HttpCapability, KvCapability, MemoryCapability,
     PolicyPermission, PromptSnippetCapability, RegistryCapability, RouterBus,
     SelfInspectCapability, SelfMutateCapability, TodoCapability, UiChatCapability,
     UiInputCapability, UiThemeCapability,
@@ -138,6 +138,8 @@ pub fn run_bus_mcp_server(config_dir: &str) -> Result<()> {
         let _ = router.register_handle(Box::new(BashCapability::new()));
         // cap.kv —— 键值存储（应用持久化 KV，与本 server/主应用共享存储域）。
         let _ = router.register_handle(Box::new(KvCapability));
+        // cap.memory —— 长期记忆（memory.* 前缀，与本 server/主应用共享存储域；AI 经 bus_dispatch 读写）。
+        let _ = router.register_handle(Box::new(MemoryCapability));
         // cap.prompt_snippet —— 快捷片段 CRUD（存储走 ctx.storage()，零宿主依赖）。
         let _ = router.register_handle(Box::new(PromptSnippetCapability));
         // cap.data_root —— 数据根查询/扫描（只读动作可用；set_root 等管理面动作

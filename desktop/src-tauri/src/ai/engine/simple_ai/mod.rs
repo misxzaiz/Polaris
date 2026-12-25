@@ -383,6 +383,11 @@ impl AIEngine for SimpleAIEngine {
         ) {
             messages.push(ctx_msg);
         }
+        // 长期记忆（docs/global-memory-kv-sync-spec.md §5）：首轮把既有记忆作为背景资料注入
+        //（关闭或无记忆时不占位）；后续轮由模型经内置 memory_* 工具自取。
+        if let Some(memory_block) = crate::services::memory::context_block(message) {
+            messages.push(json!({ "role": "user", "content": memory_block }));
+        }
         if let Some(skill_index) = skill::build_skill_index_message(&skills_list) {
             messages.push(skill_index);
         }
