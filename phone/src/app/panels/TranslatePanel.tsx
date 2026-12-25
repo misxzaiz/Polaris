@@ -18,11 +18,12 @@ import {
 } from '../../core/translate.ts';
 import { Button, Field, Icon, Toggle } from '../ui.tsx';
 
-export function TranslatePanel(): React.JSX.Element {
+export function TranslatePanel({ initialData }: { initialData?: Record<string, unknown> } = {}): React.JSX.Element {
   const settings = useStore(app.store, (s) => s.settings);
   const trCfg = settings.translate;
   const webBrowser = useStore(app.store, (s) => s.webBrowser);
   const panelProps = useStore(app.store, (s) => s.panelProps);
+  const effectiveProps = initialData ?? panelProps;
 
   const kv = useMemo(
     () => ({
@@ -101,26 +102,29 @@ export function TranslatePanel(): React.JSX.Element {
     [to],
   );
 
-  // 接收外部直达参数（浮卡「打开面板」或网页版「译页」）
+  // 接收外部直达参数（对话内嵌卡片 initialData、浮卡「打开面板」或网页版「译页」）
   useEffect(() => {
-    if (!panelProps) return;
-    if (typeof panelProps.text === 'string' && panelProps.text.trim()) {
+    if (!effectiveProps) return;
+    if (typeof effectiveProps.text === 'string' && effectiveProps.text.trim()) {
       setSubTab('text');
-      setText(panelProps.text.trim());
+      setText(effectiveProps.text.trim());
     }
-    if (typeof panelProps.url === 'string' && panelProps.url.trim()) {
-      const u = panelProps.url.trim();
+    if (typeof effectiveProps.url === 'string' && effectiveProps.url.trim()) {
+      const u = effectiveProps.url.trim();
       setSubTab('page');
       setPageUrl(u);
-      const overrideTo = typeof panelProps.to === 'string' && panelProps.to ? panelProps.to : undefined;
+      const overrideTo = typeof effectiveProps.to === 'string' && effectiveProps.to ? effectiveProps.to : undefined;
       if (overrideTo) setTo(overrideTo);
       const key = `${u}|${overrideTo ?? ''}`;
-      if (panelProps.autoRun && autoRunHandled.current !== key) {
+      // 历史消息卡片带 autoRunAt 时仅对 60 秒内新生成的卡片自动发请求，回看历史时只预填 URL 避免重复扣费
+      const autoRunAt = typeof effectiveProps.autoRunAt === 'number' ? effectiveProps.autoRunAt : null;
+      const freshAutoRun = autoRunAt === null || Date.now() - autoRunAt < 60_000;
+      if (effectiveProps.autoRun && freshAutoRun && autoRunHandled.current !== key) {
         autoRunHandled.current = key;
         void runPageUrlTranslate(u, overrideTo);
       }
     }
-  }, [panelProps, runPageUrlTranslate]);
+  }, [effectiveProps, runPageUrlTranslate]);
 
   const doTranslate = async (): Promise<void> => {
     const clean = text.trim();

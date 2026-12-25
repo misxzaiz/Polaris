@@ -180,7 +180,7 @@ export interface TranslateDeps {
   relay: (req: RelayRequest) => Promise<Response>;
   aiComplete: (prompt: string, system: string, maxTokens?: number) => Promise<string>;
   getDefaults?: () => TranslateDefaults;
-  translatePage?: (params: { url?: string; to?: string }) => Promise<string>;
+  translatePage?: (params: { url?: string; to?: string }) => Promise<string | ToolOutput>;
 }
 
 async function callBaiduRaw(
@@ -491,11 +491,11 @@ export function buildTranslateTool(deps: TranslateDeps): ToolDef {
     summary: (a) => String(a.url ? `译页 ${a.url}` : a.text ?? '').slice(0, 40),
     run: async (a): Promise<ToolOutput> => {
       if (typeof a.url === 'string' && a.url.trim() && deps.translatePage) {
-        const summary = await deps.translatePage({
+        const out = await deps.translatePage({
           url: a.url.trim(),
           to: typeof a.to === 'string' ? a.to : undefined,
         });
-        return { text: summary };
+        return typeof out === 'string' ? { text: out } : out;
       }
       const r = await runTranslate(deps, {
         text: String(a.text ?? ''),

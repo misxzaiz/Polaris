@@ -129,15 +129,16 @@ function CompassLevelCanvas({ azimuth = 0, pitch = 0, roll = 0 }: { azimuth?: nu
   return <canvas ref={ref} className="pp-pc-canvas" />;
 }
 
-export function PhoneControlPanel(): React.JSX.Element {
+export function PhoneControlPanel({ initialData }: { initialData?: Record<string, unknown> } = {}): React.JSX.Element {
   const panelProps = useStore(app.store, (s) => s.panelProps);
+  const effectiveProps = initialData ?? panelProps;
   const device = useStore(app.store, (s) => s.device);
   const phonePrefs = useStore(app.store, (s) => s.phonePrefs);
   const liveNotifs = useStore(app.store, (s) => s.recentNotifications);
   const lastNfc = useStore(app.store, (s) => s.lastNfcTag);
   const crossAppTask = useStore(app.store, (s) => s.crossAppTask);
 
-  const initTab = (panelProps?.tab as TabId | undefined) ?? 'remote';
+  const initTab = (effectiveProps?.tab as TabId | undefined) ?? 'remote';
   const [tab, setTab] = useState<TabId>(initTab);
 
   // Remote state
@@ -226,8 +227,8 @@ export function PhoneControlPanel(): React.JSX.Element {
   const [notifs, setNotifs] = useState<RawNotificationItem[]>([]);
 
   useEffect(() => {
-    if (panelProps?.tab) setTab(panelProps.tab as TabId);
-  }, [panelProps]);
+    if (effectiveProps?.tab) setTab(effectiveProps.tab as TabId);
+  }, [effectiveProps]);
 
   const safeCall = async <T,>(action: string, args?: Record<string, unknown>, silent = false): Promise<T | null> => {
     try {

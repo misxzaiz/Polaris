@@ -10,6 +10,7 @@
 import type { Capability } from './capabilities.ts';
 import type { RelayRequest } from './bridge.ts';
 import type { ToolDef, ToolOutput } from './loop.ts';
+import { panelRuntime } from './panel-runtime.ts';
 
 export interface HttpToolSpec {
   url: string;
@@ -360,7 +361,7 @@ export function pluginToCapability(
       const v = key !== undefined ? a[key] : undefined;
       return v !== undefined && (typeof v === 'string' || typeof v === 'number') ? String(v).slice(0, 80) : '';
     },
-    run: async (args): Promise<string | ToolOutput> => {
+    run: async (args, ctx): Promise<string | ToolOutput> => {
       const rt = getOpts?.() ?? {};
       const maxChars = rt.maxResultChars ?? 20_000;
       const defaultCardH = rt.defaultCardHeight ?? 280;
@@ -383,33 +384,42 @@ export function pluginToCapability(
         return text;
       }
 
-      // 2) 面板动作直通工具（panel_act 一等化）
+      // 2) 面板动作直通工具（panel_act 一等化；统一对话内嵌，绝不强弹工作台 Sheet）
       if (t.panelAction) {
         if (!rt.local?.panelAct) throw new Error('当前运行环境未挂载插件面板动作执行器');
-        const mode = t.panelAction.openMode === 'sheet' ? 'sheet' : 'inline';
-        const out = await rt.local.panelAct(m.id, t.panelAction.action, args, mode);
-        const text = typeof out === 'string' ? out : JSON.stringify(out ?? { ok: true }, null, 1).slice(0, maxChars);
-        if (mode === 'inline' && m.uiPath) {
-          return {
-            text,
-            card: {
-              kind: 'panel',
+        const panelId = `plugin:${m.id}`;
+        const inlineCard = m.uiPath
+          ? {
+              kind: 'panel' as const,
               title: m.name,
-              data: { panelId: `plugin:${m.id}`, pluginId: m.id, height: m.uiHeight ?? defaultCardH },
-            },
-          };
+              data: {
+                panelId,
+                pluginId: m.id,
+                height: m.uiHeight ?? defaultCardH,
+                eager: true,
+              },
+            }
+          : null;
+        if (!panelRuntime.get(panelId) && inlineCard && ctx?.setCard) {
+          ctx.setCard(inlineCard);
+          await panelRuntime.waitFor(panelId, 4500);
+        }
+        const out = await rt.local.panelAct(m.id, t.panelAction.action, args, 'inline');
+        const text = typeof out === 'string' ? out : JSON.stringify(out ?? { ok: true }, null, 1).slice(0, maxChars);
+        if (inlineCard) {
+          return { text, card: inlineCard };
         }
         return text;
       }
 
-      // 3) 带参打开插件交互视图工具
+      // 3) 带参打开插件交互视图工具（除显式 dock 外一律对话内嵌展示，不再弹工作台 Sheet）
       if (t.openView) {
         const mode = t.openView.mode ?? 'inline';
         const initData = t.openView.passArgsAsInitialData === false ? undefined : args;
         const cardTitle = t.openView.title || t.label || m.name;
-        if (mode === 'sheet' || mode === 'dock') {
-          rt.local?.openPanel?.(`plugin:${m.id}`, mode, initData);
-          return `已在${mode === 'dock' ? '停靠区' : '工作台'}打开插件「${m.name}」。`;
+        if (mode === 'dock') {
+          rt.local?.openPanel?.(`plugin:${m.id}`, 'dock', initData);
+          return `已在停靠区打开插件「${m.name}」。`;
         }
         return {
           text: `已在对话中内嵌展示插件「${cardTitle}」。`,

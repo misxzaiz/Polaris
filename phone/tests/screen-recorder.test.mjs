@@ -204,7 +204,11 @@ test('screen-recorder v3.4: safe zones & AI screen_recorder tool work cleanly', 
   assert.match(await tool.run({ action: 'showcase', enabled: true }), /已开启宣传演出视觉层/);
   assert.match(await tool.run({ action: 'mark', label: '关键亮点时刻' }), /关键亮点时刻/);
   assert.match(await tool.run({ action: 'list' }), /高德导航演示/);
-  assert.match(await tool.run({ action: 'open_panel' }), /已打开/);
-  assert.equal(opened, true);
+  const openOut = await tool.run({ action: 'open_panel' });
+  assert.equal(typeof openOut, 'object');
+  assert.match(openOut.text, /已在对话中打开/);
+  assert.equal(openOut.card?.kind, 'panel');
+  assert.equal(openOut.card?.data?.panelId, 'recorder');
+  assert.equal(opened, false, 'AI 侧 open_panel 应返回对话内嵌卡片，不再弹出工作台上拉面板');
   assert.ok(calls.some(([a]) => a === 'screen.record.mark'));
 });

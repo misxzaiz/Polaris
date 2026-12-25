@@ -34,7 +34,11 @@ export function EmbeddedPanelCard({ card }: { card: ToolCardData }): React.JSX.E
   const [collapsed, setCollapsed] = useState(false);
   const [reloadSeq, setReloadSeq] = useState(0);
   const [legacyHeight, setLegacyHeight] = useState<number>(Math.min(maxInlineH, card.data.height ?? defaultH));
-  const [activated, setActivated] = useState<boolean>(() => typeof IntersectionObserver === 'undefined');
+  const [activated, setActivated] = useState<boolean>(() => Boolean(card.data.eager) || typeof IntersectionObserver === 'undefined');
+
+  useEffect(() => {
+    if (card.data.eager && !activated) setActivated(true);
+  }, [card.data.eager, activated]);
 
   const cardRef = useRef<HTMLDivElement>(null);
   const fs = useFullscreenLayer(cardRef, {
@@ -140,7 +144,13 @@ export function EmbeddedPanelCard({ card }: { card: ToolCardData }): React.JSX.E
               <button
                 type="button"
                 className="pp-mini-btn on"
-                onClick={() => app.openPanelHub(hubTargetId)}
+                onClick={() => {
+                  const initProps =
+                    card.data.initialData && typeof card.data.initialData === 'object' && !Array.isArray(card.data.initialData)
+                      ? (card.data.initialData as Record<string, unknown>)
+                      : undefined;
+                  app.openPanelHub(hubTargetId, initProps);
+                }}
               >
                 工作台
               </button>

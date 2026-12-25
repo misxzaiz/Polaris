@@ -180,6 +180,8 @@ export interface ToolCardData {
     panelId?: string;
     pluginId?: string;
     initialData?: unknown;
+    /** true 时忽略视口懒挂载，立即激活组件（供 panel_act 实时原位挂载后立即执行动作） */
+    eager?: boolean;
     props?: Record<string, unknown>;
     actions?: CardActionItem[];
     interactive?: InteractiveCardPayload;

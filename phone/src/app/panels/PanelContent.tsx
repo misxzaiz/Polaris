@@ -615,6 +615,10 @@ export function PanelContent({
   const plugin = panelId.startsWith('plugin:')
     ? plugins.find((p) => p.id === panelId.slice('plugin:'.length)) ?? null
     : null;
+  const initRecord =
+    initialData && typeof initialData === 'object' && !Array.isArray(initialData)
+      ? (initialData as Record<string, unknown>)
+      : undefined;
 
   return (
     <PanelBoundary key={`${panelId}-${reloadKey}`}>
@@ -623,11 +627,11 @@ export function PanelContent({
         {panelId === 'browser' && <LazyBrowserPanel />}
         {panelId === 'recorder' && <LazyRecorderPanel />}
         {panelId === 'files' && <LazyTempFilesPanel />}
-        {panelId === 'phone' && <LazyPhoneControlPanel />}
+        {panelId === 'phone' && <LazyPhoneControlPanel initialData={initRecord} />}
         {panelId === 'ledger' && <LazyLedgerPanel />}
         {panelId === 'map' && <LazyMapTransitPanel />}
         {panelId === 'gallery' && <LazyGalleryPanel />}
-        {panelId === 'translate' && <LazyTranslatePanel />}
+        {panelId === 'translate' && <LazyTranslatePanel initialData={initRecord} />}
         {panelId === 'token-ledger' && <LazyTokenLedgerPanel />}
         {panelId === 'suggestions' && <LazySuggestionsPanel />}
         {panelId === 'personal-hub' && <LazyPersonalHubPanel />}

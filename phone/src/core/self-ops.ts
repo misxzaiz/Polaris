@@ -13,7 +13,7 @@ import type { PluginManifest } from './plugins.ts';
 import { getProviderFailover, getProviderKeys, getProviderModels, normalizeSettings, resolveImageGenConfig, type Settings } from './settings.ts';
 import { formatDistance, formatDuration, g2w, w2g } from './map-engine.ts';
 import { panelRuntime } from './panel-runtime.ts';
-import type { ArtifactDoc, GalleryItemDoc, InteractiveCardPayload, InteractiveField, ModelRef, ThinkingEffort } from './types.ts';
+import type { ArtifactDoc, GalleryItemDoc, InteractiveCardPayload, InteractiveField, ModelRef, ThinkingEffort, ToolCardData } from './types.ts';
 import { buildMemoryTools, type MemoryToolsHost } from './memory/tools.ts';
 import {
   ALL_BUILTIN_TEMPLATES,
@@ -1436,10 +1436,57 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
     status: async () => ({ available: true, detail: '支持单选/多选/表单/确认' }),
   };
 
+  const listKnownPanels = (): Array<{ id: string; title: string; kind: 'builtin' | 'plugin' }> =>
+    host.listKnownPanels
+      ? host.listKnownPanels()
+      : [
+          { id: 'map', title: '地图·地铁', kind: 'builtin' },
+          { id: 'ledger', title: '日常记账', kind: 'builtin' },
+          { id: 'translate', title: '多语翻译', kind: 'builtin' },
+          { id: 'browser', title: '轻浏览器', kind: 'builtin' },
+          { id: 'personal-hub', title: '个人空间', kind: 'builtin' },
+          { id: 'gallery', title: '本地画廊', kind: 'builtin' },
+          { id: 'apps', title: 'HTML应用架', kind: 'builtin' },
+          { id: 'pet', title: '桌宠工坊', kind: 'builtin' },
+          { id: 'recorder', title: '录屏演播', kind: 'builtin' },
+          { id: 'phone', title: '手机中枢', kind: 'builtin' },
+          { id: 'files', title: '临时文件箱', kind: 'builtin' },
+          { id: 'memory', title: '长期记忆', kind: 'builtin' },
+          { id: 'token-ledger', title: 'Token台账', kind: 'builtin' },
+          { id: 'suggestions', title: '开场建议', kind: 'builtin' },
+          ...host
+            .listPlugins()
+            .filter((p) => !!p.uiPath)
+            .map((p) => ({ id: `plugin:${p.id}`, title: p.name, kind: 'plugin' as const })),
+        ];
+
+  const buildInlinePanelCard = (
+    panelId: string,
+    opts?: { title?: string; height?: number; initialData?: Record<string, unknown>; eager?: boolean },
+  ): ToolCardData => {
+    const known = listKnownPanels();
+    const matched = known.find((p) => p.id === panelId);
+    const pluginId = panelId.startsWith('plugin:') ? panelId.slice('plugin:'.length) : undefined;
+    const plugin = pluginId ? host.listPlugins().find((p) => p.id === pluginId) : undefined;
+    const customH = typeof opts?.height === 'number' && Number.isFinite(opts.height) ? opts.height : undefined;
+    return {
+      kind: 'panel',
+      title: opts?.title || matched?.title || plugin?.name || panelId,
+      data: {
+        panelId,
+        ...(pluginId ? { pluginId } : {}),
+        ...(plugin?.uiPath ? { src: plugin.uiPath } : {}),
+        height: customH ?? plugin?.uiHeight ?? host.getSettings().ui.defaultCardHeight,
+        ...(opts?.initialData ? { initialData: opts.initialData } : {}),
+        ...(opts?.eager ? { eager: true } : {}),
+      },
+    };
+  };
+
   const selfOps: Capability = {
     id: 'self_ops',
     title: 'AI 自主控制与热部署',
-    desc: '热改自身配置（自动快照可回滚）、管理模型与记忆、热部署新插件与面板、打开交互工作台',
+    desc: '热改自身配置（自动快照可回滚）、管理模型与记忆、热部署新插件与面板、在对话中原位内嵌交互面板',
     tools: [
       {
         name: 'config_get',
@@ -1798,45 +1845,22 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         },
       },
       (() => {
-        const listPanels = (): Array<{ id: string; title: string; kind: 'builtin' | 'plugin' }> =>
-          host.listKnownPanels
-            ? host.listKnownPanels()
-            : [
-                { id: 'map', title: '地图·地铁', kind: 'builtin' },
-                { id: 'ledger', title: '日常记账', kind: 'builtin' },
-                { id: 'translate', title: '多语翻译', kind: 'builtin' },
-                { id: 'browser', title: '轻浏览器', kind: 'builtin' },
-                { id: 'personal-hub', title: '个人空间', kind: 'builtin' },
-                { id: 'gallery', title: '本地画廊', kind: 'builtin' },
-                { id: 'apps', title: 'HTML应用架', kind: 'builtin' },
-                { id: 'pet', title: '桌宠工坊', kind: 'builtin' },
-                { id: 'recorder', title: '录屏演播', kind: 'builtin' },
-                { id: 'phone', title: '手机中枢', kind: 'builtin' },
-                { id: 'files', title: '临时文件箱', kind: 'builtin' },
-                { id: 'memory', title: '长期记忆', kind: 'builtin' },
-                { id: 'token-ledger', title: 'Token台账', kind: 'builtin' },
-                { id: 'suggestions', title: '开场建议', kind: 'builtin' },
-                ...host
-                  .listPlugins()
-                  .filter((p) => !!p.uiPath)
-                  .map((p) => ({ id: `plugin:${p.id}`, title: p.name, kind: 'plugin' as const })),
-              ];
-        const descPanels = listPanels()
+        const descPanels = listKnownPanels()
           .map((p) => `${p.id}(${p.title})`)
           .join('、')
           .slice(0, 1200);
         return {
           name: 'panel_open',
-          label: '打开/内嵌交互面板',
-          description: `把任意内置面板或已装插件面板直接内嵌展示在 AI 对话中（默认 mode="inline"，用户可在对话里直接交互、折叠、全屏，也可切到工作台或停靠主屏）。可用面板：${descPanels}`,
+          label: '对话内嵌交互面板',
+          description: `把任意内置面板或已装插件面板直接内嵌展示在当前 AI 对话流中（不会弹出上拉工作台遮挡聊天；用户可在卡片内直接交互、折叠、全屏，或自行点工作台）。可用面板：${descPanels}`,
           parameters: {
             type: 'object',
             properties: {
               panelId: { type: 'string', description: `面板 ID（内置或 plugin:<id>），可用：${descPanels}` },
-              mode: { type: 'string', enum: ['inline', 'sheet', 'dock'], description: 'inline=直接嵌在 AI 对话中（默认，推荐），sheet=弹出工作台，dock=停靠主屏' },
+              mode: { type: 'string', enum: ['inline', 'dock'], description: 'inline=直接嵌在 AI 对话中（默认，推荐），dock=停靠主屏' },
               title: { type: 'string', description: '卡片标题（可选，缺省自动用面板名）' },
               height: { type: 'number', description: '可选初始高度（px，inline 模式下插件会自动测高适配）' },
-              initialData: { type: 'object', description: '可选：传递给插件面板的初始数据对象' },
+              initialData: { type: 'object', description: '可选：传递给面板的初始数据对象（如 translate 的 {url,to}、phone 的 {tab} 或插件数据）' },
             },
             required: ['panelId'],
           },
@@ -1851,28 +1875,19 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
               a.initialData && typeof a.initialData === 'object' && !Array.isArray(a.initialData)
                 ? (a.initialData as Record<string, unknown>)
                 : undefined;
-            if (mode === 'sheet' || mode === 'dock') {
-              host.openPanel(panelId, mode, initData);
-              return `已在${mode === 'dock' ? '停靠区' : '工作台'}打开面板「${panelId}」。`;
+            if (mode === 'dock') {
+              host.openPanel(panelId, 'dock', initData);
+              return `已在停靠区打开面板「${panelId}」。`;
             }
-            const known = listPanels();
-            const matched = known.find((p) => p.id === panelId);
-            const pluginId = panelId.startsWith('plugin:') ? panelId.slice('plugin:'.length) : undefined;
-            const plugin = pluginId ? host.listPlugins().find((p) => p.id === pluginId) : undefined;
-            const customH = typeof a.height === 'number' && Number.isFinite(a.height) ? a.height : undefined;
+            // 即便模型习惯性传 mode="sheet"，也统一落为对话内嵌卡片，不弹出遮屏工作台 Sheet
+            const card = buildInlinePanelCard(panelId, {
+              title: str(a, 'title') || undefined,
+              height: typeof a.height === 'number' ? a.height : undefined,
+              initialData: initData,
+            });
             return {
-              text: `已在对话中内嵌展示面板「${str(a, 'title') || matched?.title || plugin?.name || panelId}」。`,
-              card: {
-                kind: 'panel',
-                title: str(a, 'title') || matched?.title || plugin?.name || panelId,
-                data: {
-                  panelId,
-                  ...(pluginId ? { pluginId } : {}),
-                  ...(plugin?.uiPath ? { src: plugin.uiPath } : {}),
-                  height: customH ?? plugin?.uiHeight ?? host.getSettings().ui.defaultCardHeight,
-                  ...(initData ? { initialData: initData } : {}),
-                },
-              },
+              text: `已在对话中内嵌展示面板「${card.title}」。`,
+              card,
             };
           },
         };
@@ -1887,27 +1902,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         run: async () => {
           const running = panelRuntime.list();
           const runningIds = new Set(running.map((p) => p.id));
-          const fallbackKnown: Array<{ id: string; title: string; kind: 'builtin' | 'plugin' }> = [
-            { id: 'memory', title: '长期记忆', kind: 'builtin' },
-            { id: 'ledger', title: '日常记账', kind: 'builtin' },
-            { id: 'map', title: '地图·地铁', kind: 'builtin' },
-            { id: 'gallery', title: '本地画廊', kind: 'builtin' },
-            { id: 'translate', title: '多语翻译', kind: 'builtin' },
-            { id: 'browser', title: '轻浏览器', kind: 'builtin' },
-            { id: 'personal-hub', title: '个人空间', kind: 'builtin' },
-            { id: 'apps', title: 'HTML应用架', kind: 'builtin' },
-            { id: 'pet', title: '桌宠工坊', kind: 'builtin' },
-            { id: 'recorder', title: '录屏演播', kind: 'builtin' },
-            { id: 'phone', title: '手机中枢', kind: 'builtin' },
-            { id: 'files', title: '临时文件箱', kind: 'builtin' },
-            { id: 'token-ledger', title: 'Token台账', kind: 'builtin' },
-            { id: 'suggestions', title: '开场建议', kind: 'builtin' },
-            ...host
-              .listPlugins()
-              .filter((p) => !!p.uiPath)
-              .map((p) => ({ id: `plugin:${p.id}`, title: p.name, kind: 'plugin' as const })),
-          ];
-          const known = host.listKnownPanels ? host.listKnownPanels() : fallbackKnown;
+          const known = listKnownPanels();
           const allKnown = [
             ...running,
             ...known
@@ -1920,7 +1915,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
       {
         name: 'panel_state',
         label: '读取面板状态',
-        description: '读取某个面板（如 map / gallery / plugin:<id>）当前的实时状态快照（例如当前列表数据、选中项、地图中心、画廊张数等），便于 AI 了解画面后再操作。',
+        description: '读取某个面板（如 map / gallery / plugin:<id>）当前的实时状态快照（例如当前列表数据、选中项、地图中心、画廊张数等）。只读查询，不会弹出上拉工作台打断对话。',
         parameters: {
           type: 'object',
           properties: { panelId: { type: 'string', description: '面板 ID，如 map / gallery / plugin:<id>' } },
@@ -1932,20 +1927,17 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         run: async (a) => {
           const panelId = str(a, 'panelId');
           if (!panelId) throw new Error('缺少参数：panelId');
-          let st = panelRuntime.getState(panelId);
-          if (!st) {
-            host.openPanel(panelId, 'sheet');
-            await panelRuntime.waitFor(panelId, 3500);
-            st = panelRuntime.getState(panelId);
-          }
-          return st ? JSON.stringify(st, null, 2) : `面板「${panelId}」暂未上报状态快照。`;
+          const st = panelRuntime.getState(panelId);
+          return st
+            ? JSON.stringify(st, null, 2)
+            : `面板「${panelId}」当前未挂载，暂未上报状态快照；如需在对话中展示并交互，请调用 panel_open({ panelId: "${panelId}" })。`;
         },
       },
       {
         name: 'panel_act',
         label: 'AI 操控面板',
         description:
-          '向任意内建面板或 AI 热部署插件面板直接发送动作指令并获取执行结果！例如：操作 map（focus/search/route/weather/setLayer/toggleMeasure）、操作 gallery（generate/setPosition/toggleAuto/toggleMask/addScene/setPrompt），或操作插件通过 polaris.panel.registerActions 注册的任何自定义动作。若面板未打开会自动拉起并等待就绪后执行。',
+          '向任意内建面板或 AI 热部署插件面板直接发送动作指令并获取执行结果！例如：操作 map（focus/search/route/weather/setLayer/toggleMeasure）、操作 gallery（generate/setPosition/toggleAuto/toggleMask/addScene/setPrompt），或操作插件通过 polaris.panel.registerActions 注册的任何自定义动作。若面板尚未挂载，会自动在当前 AI 对话中内嵌挂载该面板（绝不弹出上拉工作台遮挡对话）。',
         parameters: {
           type: 'object',
           properties: {
@@ -1958,18 +1950,51 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         capability: 'self_ops',
         risk: 'safe-write',
         summary: (a) => `${str(a, 'panelId')}.${str(a, 'action')}`,
-        run: async (a) => {
+        run: async (a, ctx): Promise<string | ToolOutput> => {
           const panelId = str(a, 'panelId');
           const action = str(a, 'action');
           const params = a.params && typeof a.params === 'object' && !Array.isArray(a.params) ? (a.params as Record<string, unknown>) : {};
           if (!panelId || !action) throw new Error('缺少 panelId 或 action');
+
+          let mountedCard: ToolCardData | null = null;
           if (!panelRuntime.get(panelId)) {
-            host.openPanel(panelId, 'sheet');
-            const reg = await panelRuntime.waitFor(panelId, 4500);
-            if (!reg) throw new Error(`面板「${panelId}」未在 4.5 秒内完成挂载或未注册动作处理器`);
+            // 绝不调用 host.openPanel(panelId, 'sheet') 强弹上拉工作台；改为在当前对话中原位挂载
+            const inlineCard = buildInlinePanelCard(panelId, { eager: true });
+            if (ctx?.setCard) {
+              ctx.setCard(inlineCard);
+              const reg = await panelRuntime.waitFor(panelId, 4500);
+              if (!reg) {
+                return {
+                  text: `面板「${inlineCard.title}」已在对话中内嵌打开（尚未注册即时动作处理器「${action}」），用户可直接在对话卡片内交互。`,
+                  card: inlineCard,
+                };
+              }
+              mountedCard = inlineCard;
+            } else {
+              return {
+                text: `面板「${inlineCard.title}」已内嵌展示在对话中，待前端挂载后即可交互。`,
+                card: inlineCard,
+              };
+            }
           }
+
           const res = await panelRuntime.act(panelId, action, params);
-          return typeof res === 'string' ? res : JSON.stringify(res ?? { ok: true }, null, 2);
+          if (res && typeof res === 'object' && !Array.isArray(res) && '__embedPanel' in (res as Record<string, unknown>)) {
+            const rawObj = res as Record<string, unknown>;
+            const embed = rawObj.__embedPanel as { panelId?: string; title?: string; initialData?: Record<string, unknown> } | undefined;
+            const { __embedPanel: _drop, ...rest } = rawObj;
+            const targetId = embed?.panelId || panelId;
+            const card = buildInlinePanelCard(targetId, {
+              title: embed?.title,
+              initialData: embed?.initialData,
+            });
+            return {
+              text: JSON.stringify(Object.keys(rest).length ? rest : { ok: true, embedded: targetId }, null, 2),
+              card,
+            };
+          }
+          const text = typeof res === 'string' ? res : JSON.stringify(res ?? { ok: true }, null, 2);
+          return mountedCard ? { text, card: mountedCard } : text;
         },
       },
       {
@@ -1990,7 +2015,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         description:
           '让 AI 直接热调整几乎所有 App 界面与交互操作（修改前自动留快照可回滚）：\n' +
           '- 界面与外观：ui.preset({preset:"minimal"|"standard"|"full"})、ui.set_chrome({showOrbs?,showEmptyCards?,showResumePill?,showTopbarModel?,showTopbarBadge?,compactMessages?,reduceMotion?,density?,showContextRing?,showIntermediateText?})、ui.set_theme({theme?,scheme?,fontSize?,bubbleGlass?})、ui.set_css({css,append?})、ui.set_panels({panels:string[]|add?:string|remove?:string|reset?:true})、ui.toast({text,kind?})\n' +
-          '- 页面与弹层导航：nav.page({page:"chat"|"settings",section?})、nav.settings({section})、nav.drawer({open})、nav.panel_open({panelId,mode?,props?})、nav.panel_close({})、nav.session_settings({open,tab?})、nav.context_meter({open})\n' +
+          '- 页面与导航：nav.page({page:"chat"|"settings",section?})、nav.settings({section})、nav.drawer({open})、nav.panel_open({panelId,mode?:"inline"|"dock",props?})（默认在对话中原位内嵌展示，不弹工作台 Sheet）、nav.panel_close({})、nav.session_settings({open,tab?})、nav.context_meter({open})\n' +
           '- 会话与上下文：session.list({})、session.new({})、session.select({sessionId})、session.rename({title,sessionId?})、session.pin({pinned?,sessionId?})、session.fork({upToMsgId?,sessionId?})、session.delete({sessionId})、session.unlock_model({sessionId?})、session.compact({sessionId?})、session.compact_images({keepRecent?,sessionId?})、session.set_ctx_policy({autoCompact?,threshold?,keepRecent?,sessionId?})、session.export_markdown({sessionId?})、session.clear_queue({sessionId?})、session.stop({sessionId?})\n' +
           '- 插件/应用/斜杠/学习/小说/模型/能力：plugin.read_file / plugin.edit_file({pluginId,file?,oldText,newText,replaceAll?})（局部精准改码，优先使用）/ plugin.patch_file（整文件覆写）/ plugin.rollback({pluginId}) / plugin.set_enabled({pluginId,enabled}) / plugin.col_op({pluginId,collection,op,id?,doc?,patch?,filter?}) / plugin.kv_get / plugin.kv_set / plugin.kv_keys / plugin.kv_clear / plugin.export_bundle；artifact.pin / artifact.delete / artifact.upgrade_to_plugin；slash.list / slash.upsert / slash.remove；study.toggle_mode / study.start；novel.stop；gallery.remove_item / gallery.remove_persona；model.test / model.probe / model.remove；caps.refresh / caps.status；backup.export。',
         parameters: {
@@ -2005,10 +2030,28 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         mutating: true,
         risk: 'safe-write',
         summary: (a) => str(a, 'action'),
-        run: async (a) => {
+        run: async (a): Promise<string | ToolOutput> => {
           const action = str(a, 'action');
           if (!action) throw new Error('缺少参数：action');
           const params = a.params && typeof a.params === 'object' && !Array.isArray(a.params) ? (a.params as Record<string, unknown>) : {};
+          if (action === 'nav.panel_open') {
+            const panelId = typeof params.panelId === 'string' ? params.panelId.trim() : '';
+            const mode = typeof params.mode === 'string' ? params.mode.trim() : 'inline';
+            if (mode !== 'dock') {
+              if (!panelId) {
+                return '请指定具体 panelId 并调用 panel_open 在当前对话中内嵌展示对应功能面板（不主动弹出上拉工作台）。';
+              }
+              const props =
+                params.props && typeof params.props === 'object' && !Array.isArray(params.props)
+                  ? (params.props as Record<string, unknown>)
+                  : undefined;
+              const card = buildInlinePanelCard(panelId, { initialData: props });
+              return {
+                text: `已在对话中内嵌展示面板「${card.title}」。`,
+                card,
+              };
+            }
+          }
           if (!host.runAppAction) throw new Error('当前宿主未接入 app_act 执行器');
           const out = await host.runAppAction(action, params);
           return typeof out === 'string' ? out : JSON.stringify(out ?? { ok: true }, null, 2);

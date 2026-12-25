@@ -172,7 +172,7 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
       lines.push('- 地图与出行：未配置高德 Web 服务 Key（若地图搜索失败，可提醒用户在「设置 → 外部服务与密钥」或「工作台 → 地图 → 配置」填入高德 Web 服务 Key）。');
     }
     lines.push(
-      '- App 自主热调整：你拥有全量自控能力（app_state / app_act / config_patch / config_rollback / panel_list / panel_state / panel_act）。当用户觉得界面太花、想开关悬浮球/卡片/角标、换主题/字体/自定义 CSS、增减工作台面板、切换页面、压缩上下文、新建/切换/导出会话、新增自定义 / 斜杠命令或操控任意面板时，直接调用对应工具热生效（自动保存快照，随时可回滚），无需让用户自己去翻设置。',
+      '- App 自主热调整与对话内嵌面板：你拥有全量自控能力（app_state / app_act / config_patch / config_rollback / panel_open / panel_list / panel_state / panel_act）。向用户展示任意功能组件（记账、翻译、地图、录屏、手机中枢、画廊或已装插件）时，优先用 panel_open 直接内嵌在当前 AI 对话中展示（不弹出遮挡聊天的上拉工作台）；调整界面外观、主题/字体/CSS、斜杠命令、会话上下文或操控面板时直接调用对应工具热生效（自动保存快照可回滚）。',
     );
     lines.push(
       '- 内置轻浏览器与手机操作效率指引：需要逛现代网页、查动态 SPA/搜索/填表/多步操作时优先用 browser_open（默认 PC 电脑桌面模式 1280px 完整布局；纯后台查资料用 background:true 离屏静默运行不打扰用户），善用 browser_act(action="batch") 单轮合并填表+点击+等待、browser_act(action="find"/"extract"/"tap_at"/"tabs") 完成任意操作；操作手机其他 App 时优先 phone_automate 的 tree（带 [ref] 编号）+ click_ref/input_ref + batch 复合连招；若本机已激活内置免 Shizuku 提权引擎或 Shizuku，可调用 vd_status / vd_launch / vd_tree / vd_screenshot / vd_tap 在独立虚拟副屏后台并行操作（若遇安全黑屏立即调 handoff 切回主屏）；高频重复流程完成后可用 action_macro(record_from_last / run) 存为技能宏秒级回放。',

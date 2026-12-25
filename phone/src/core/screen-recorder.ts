@@ -590,7 +590,8 @@ export function buildScreenRecorderTool(deps: {
   getPrefs: () => ScreenRecorderPrefs;
   updatePrefs: (patch: Partial<ScreenRecorderPrefs>) => ScreenRecorderPrefs;
   getLiveState: () => RecorderLiveState;
-  openRecorderPanel: () => void;
+  /** 可选兼容回调（历史版本用于弹窗，现已改为对话内嵌面板卡片） */
+  openRecorderPanel?: () => void;
 }): ToolDef {
   return {
     name: 'screen_recorder',
@@ -605,7 +606,7 @@ export function buildScreenRecorderTool(deps: {
         action: {
           type: 'string',
           enum: ['status', 'showcase', 'mark', 'config', 'list', 'open_panel'],
-          description: 'status 查录制状态；showcase 开关宣传视觉层；mark 在当前录屏打字幕/章节标记；config 调整画质/预设；list 列已录视频；open_panel 打开演播台',
+          description: 'status 查录制状态；showcase 开关宣传视觉层；mark 在当前录屏打字幕/章节标记；config 调整画质/预设；list 列已录视频；open_panel 在对话中内嵌打开录屏演播面板',
         },
         enabled: { type: 'boolean', description: 'showcase 开关状态' },
         preset: { type: 'string', enum: ['douyin_hd', 'bilibili_60', 'voiceover', 'quick_share'] },
@@ -625,8 +626,14 @@ export function buildScreenRecorderTool(deps: {
       const action = String(a.action ?? 'status');
       const bridge = deps.bridge();
       if (action === 'open_panel') {
-        deps.openRecorderPanel();
-        return '已打开「录屏演播」面板，可一键开始跨应用录屏。';
+        return {
+          text: '已在对话中打开「录屏演播」面板，可直接在卡片内一键开始跨应用录屏。',
+          card: {
+            kind: 'panel',
+            title: '录屏演播',
+            data: { panelId: 'recorder' },
+          },
+        };
       }
       if (action === 'status') {
         const st = deps.getLiveState();

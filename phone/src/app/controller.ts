@@ -1267,8 +1267,13 @@ export class AppController {
       }),
       invoke: async (action, params = {}) => {
         if (action === 'openTab') {
-          this.openPanelHub('phone', { tab: String(params.tab || 'remote') });
-          return { ok: true };
+          const tab = String(params.tab || 'remote');
+          // 不弹工作台上拉面板，改由 panel_act 转成对话内嵌「手机中枢」卡片
+          return {
+            ok: true,
+            tab,
+            __embedPanel: { panelId: 'phone', title: '手机中枢', initialData: { tab } },
+          };
         }
         if (action === 'setKeepAlive') {
           await this.updatePhonePrefs({ bgKeepAlive: params.on !== false });
@@ -1661,6 +1666,9 @@ export class AppController {
       templateKv: this.studyKv(),
       openPanel: (panelId, mode, props) => {
         if (mode === 'dock') {
+          if (props !== undefined) {
+            this.store.set({ panelProps: props });
+          }
           this.updateSettings({
             ui: { ...this.state.settings.ui, dockPanelId: panelId },
             galleryDock: {
@@ -1669,9 +1677,8 @@ export class AppController {
               collapsed: false,
             },
           });
-        } else {
-          this.openPanelHub(panelId, props);
         }
+        // AI 侧不再通过 openPanel 弹出上拉工作台 Sheet，对话内嵌由工具返回 card 承载
       },
       getCurrentSessionId: () => this.state.sessionId,
       manageSession: async (op) => {
@@ -1986,7 +1993,6 @@ export class AppController {
             getPrefs: () => this.state.recorderPrefs,
             updatePrefs: (patch) => this.updateRecorderPrefs(patch),
             getLiveState: () => this.state.recorderState,
-            openRecorderPanel: () => this.openPanelHub('recorder'),
           }),
         ],
         status: async () => ({
@@ -5825,17 +5831,11 @@ export class AppController {
         maxResultChars: this.state.settings.runtime.maxResultChars,
         local: {
           storageOp: (pid, spec, args) => this.runPluginStorageTool(pid, spec, args),
-          panelAct: async (pid, action, params, openMode) => {
+          panelAct: async (pid, action, params) => {
             const panelId = `plugin:${pid}`;
             if (!panelRuntime.get(panelId)) {
-              if (openMode === 'sheet') {
-                this.openPanelHub(panelId);
-                const reg = await panelRuntime.waitFor(panelId, 4500);
-                if (!reg) throw new Error(`插件面板「${panelId}」未能在 4.5 秒内就绪`);
-              } else {
-                // inline 模式下若尚未挂载，则避免强弹全屏工作台打断聊天，返回就绪提示并由卡片挂载
-                return { ok: true, pendingMount: true, note: `插件面板「${m.name}」尚未挂载，已内嵌展示在对话中。` };
-              }
+              // 绝不强弹工作台上拉 Sheet 打断聊天，由对话内嵌卡片挂载后交互
+              return { ok: true, pendingMount: true, note: `插件面板「${m.name}」尚未挂载，已内嵌展示在对话中。` };
             }
             return await panelRuntime.act(panelId, action, params);
           },
@@ -5852,8 +5852,6 @@ export class AppController {
                   collapsed: false,
                 },
               });
-            } else {
-              this.openPanelHub(panelId, initialData);
             }
           },
         },
@@ -7223,17 +7221,16 @@ export class AppController {
     }
     if (action === 'nav.panel_open') {
       const panelId = strP('panelId', '');
-      const props = params.props && typeof params.props === 'object' ? (params.props as Record<string, unknown>) : undefined;
       if (strP('mode') === 'dock') {
         const dockId = panelId || 'map';
         this.updateSettings({
           ui: { ...s.ui, dockPanelId: dockId },
           galleryDock: { ...s.galleryDock, position: s.galleryDock.position === 'hidden' ? 'top' : s.galleryDock.position, collapsed: false },
         });
-      } else {
-        this.openPanelHub(panelId || undefined, props);
+        return { ok: true, panelId: dockId, mode: 'dock' };
       }
-      return { ok: true, panelId: panelId || 'home' };
+      // AI 侧不再弹工作台上拉面板；由 app_act/panel_open 在对话中直接内嵌卡片
+      return { ok: true, panelId: panelId || 'home', mode: 'inline' };
     }
     if (action === 'nav.panel_close') {
       this.closePanelHub();
@@ -8318,19 +8315,29 @@ export class AppController {
       }),
       translatePage: async ({ url, to }) => {
         const clean = (url || '').trim();
+        let targetUrl = clean;
         if (!clean || clean === 'current') {
           if (this.supports('browser.translate')) {
             const count = await this.translateActiveBrowserPage({ to });
             return count > 0 ? `已启动轻浏览器整页翻译，共处理 ${count} 个段落。` : '当前轻浏览器没有可翻译的新段落。';
           }
-          if (this.state.webBrowser.url) {
-            this.openPanelHub('translate', { url: this.state.webBrowser.url, autoRun: true, to });
-            return `已在翻译面板打开当前网页（${this.state.webBrowser.url}）并开始整页双语翻译。`;
+          if (!this.state.webBrowser.url) {
+            throw new Error('当前没有已打开的轻浏览器网页');
           }
-          throw new Error('当前没有已打开的轻浏览器网页');
+          targetUrl = this.state.webBrowser.url;
         }
-        this.openPanelHub('translate', { url: clean, autoRun: true, to });
-        return `已在翻译面板打开 ${clean} 并开始整页双语翻译。`;
+        // 不再弹出工作台上拉面板，直接在 AI 对话中内嵌多语翻译卡片并自动开始译页
+        return {
+          text: `已在对话中内嵌打开网页双语翻译（${targetUrl}）并开始整页翻译。`,
+          card: {
+            kind: 'panel',
+            title: '网页双语翻译',
+            data: {
+              panelId: 'translate',
+              initialData: { url: targetUrl, autoRun: true, autoRunAt: Date.now(), ...(to ? { to } : {}) },
+            },
+          },
+        };
       },
     };
   }
