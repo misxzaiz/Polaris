@@ -130,6 +130,7 @@ export interface ComputerConfig {
 }
 
 export type PromptMode = 'full' | 'compact' | 'bare';
+export type CapExposure = 'direct' | 'cap' | 'off';
 
 export interface PromptTag {
   id: string;
@@ -457,8 +458,10 @@ export interface Settings {
   contextChars: number;
   /** 请求超时上限（秒）：0 = 不限制（默认，适配本地小模型长推理与生图）；> 0 时按秒生效 */
   requestTimeoutSec: number;
-  /** 能力开关：能力 id → 是否交给 AI 使用 */
+  /** 能力开关：能力 id → 是否交给 AI 使用（旧二态兼容） */
   caps: Record<string, boolean>;
+  /** 能力暴露模式（三态）：direct=直出工具Schema / cap=按需经cap_help+cap_call调用 / off=关闭 */
+  capExposure: Record<string, CapExposure>;
   computer: ComputerConfig;
   /** AI 自主操作权限档位：strict=保守确认 / balanced=标准（默认）/ yolo=全自动自由 */
   autonomyMode: AutonomyMode;
@@ -725,6 +728,7 @@ export const DEFAULT_SETTINGS: Settings = {
   contextChars: 80_000,
   requestTimeoutSec: 0,
   caps: {},
+  capExposure: {},
   computer: {
     baseUrl: '',
     token: '',
@@ -1022,6 +1026,10 @@ export function normalizeSettings(raw: unknown): Settings {
   const workspaces = normalizeWorkspaces(c.workspaces);
   const caps: Record<string, boolean> = {};
   for (const [k, v] of Object.entries(rec(r.caps))) caps[k] = bool(v, true);
+  const capExposure: Record<string, CapExposure> = {};
+  for (const [k, v] of Object.entries(rec(r.capExposure))) {
+    if (v === 'direct' || v === 'cap' || v === 'off') capExposure[k] = v;
+  }
 
   const rawRef = rec(r.activeModelRef);
   let activeProviderId = str(r.activeProvider) || str(rawRef.providerId) || null;
@@ -1459,6 +1467,7 @@ export function normalizeSettings(raw: unknown): Settings {
     contextChars: Math.round(clamp(num(r.contextChars, 80_000), 8_000, 1_000_000)),
     requestTimeoutSec: Math.round(clamp(num(r.requestTimeoutSec, 0), 0, 86_400)),
     caps,
+    capExposure,
     computer: (() => {
       const baseUrl = str(c.baseUrl).trim();
       const token = sstr(c.token).trim();
@@ -1656,9 +1665,11 @@ export function validateProvider(p: Provider): string | null {
   return null;
 }
 
-/** 能力开关默认值：没显式关过就是开。 */
+/** 能力开关默认值：没显式关过就是开（同时兼容旧 caps:false 与三态 capExposure:off）。 */
 export function capEnabled(s: Settings, id: string): boolean {
-  return s.caps[id] !== false;
+  if (s.caps[id] === false) return false;
+  if (s.capExposure?.[id] === 'off') return false;
+  return true;
 }
 
 export function toModelConfig(

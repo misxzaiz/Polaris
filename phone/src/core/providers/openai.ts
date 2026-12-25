@@ -47,6 +47,8 @@ export interface ChatOptions {
   signal?: AbortSignal;
   /** 请求超时毫秒数；0 或省略表示不限制 */
   timeoutMs?: number;
+  /** 流式读取单次空闲超时（毫秒）：期间收不到任何字节/心跳即判定半开死链并断开；默认 180_000，0 表示禁用 */
+  idleTimeoutMs?: number;
   onDelta?: (text: string) => void;
   onReasoning?: (text: string) => void;
   /** 流式工具调用参数增量（供 HTML 实时预览等在生成参数期间边收边渲染） */
@@ -90,6 +92,59 @@ export function modelsUrl(base: string): string {
 
 function pickString(v: unknown): string {
   return typeof v === 'string' ? v : '';
+}
+
+/** 兼容多家 OpenAI 网关的思考字段：reasoning_content / reasoning / thinking / reasoning_text / reasoning_details[] */
+export function extractReasoningText(delta: Raw): string {
+  const direct = pickString(delta.reasoning_content ?? delta.reasoning ?? delta.thinking ?? delta.reasoning_text);
+  if (direct) return direct;
+  if (Array.isArray(delta.reasoning_details)) {
+    const parts: string[] = [];
+    for (const item of delta.reasoning_details as Raw[]) {
+      if (!item || typeof item !== 'object') continue;
+      const t = pickString(item.text ?? item.summary ?? item.thinking);
+      if (t) parts.push(t);
+    }
+    return parts.join('');
+  }
+  return '';
+}
+
+/** 默认流式读空闲上限（3 分钟无任何字节即判定网络半开假死） */
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 180_000;
+
+/** 带空闲超时保护的单次 reader.read()：只要持续有字节或 SSE 心跳即重置，不误杀长推理，但能打破半开死链 */
+export async function readChunkWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleTimeoutMs: number,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) {
+    return reader.read();
+  }
+  return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      void reader.cancel().catch(() => {});
+      const sec = Math.max(1, Math.round(idleTimeoutMs / 1000));
+      reject(new ModelError(`模型响应已连续 ${sec} 秒无任何数据，连接可能已静默断开，请重试`));
+    }, idleTimeoutMs);
+    reader.read().then(
+      (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 function errMessage(e: unknown): string {
@@ -199,7 +254,7 @@ function resultFromChoice(choice: Raw | undefined, usage: unknown): ChatResult {
   for (const tc of Array.isArray(msg.tool_calls) ? (msg.tool_calls as unknown[]) : []) mergeToolCall(calls, tc);
   return {
     text: textOf(msg.content).join(''),
-    reasoning: pickString(msg.reasoning_content ?? msg.reasoning),
+    reasoning: extractReasoningText(msg),
     toolCalls: calls.map((c) => ({ id: c.id || genId(), name: c.name, argsText: c.args || '{}' })),
     finishReason: pickString(choice?.finish_reason) || null,
     usage: normUsage(usage),
@@ -223,14 +278,20 @@ async function readStream(body: ReadableStream<Uint8Array>, opts: ChatOptions): 
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const parser = createSseParser();
+  const idleMs = opts.idleTimeoutMs !== undefined ? opts.idleTimeoutMs : DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   let text = '';
   let reasoning = '';
   let finish: string | null = null;
   let usage: Usage | undefined;
+  let gotDone = false;
   const calls: PartCall[] = [];
 
   const eat = (ev: SseEvent): void => {
-    if (ev.data.trim() === '[DONE]') return;
+    if (ev.data.trim() === '[DONE]') {
+      // 根因修复：收到 [DONE] 即标记流已完结，不再死等代理关闭 TCP EOF（防假死 + 立即归还 WebView 连接池槽位）
+      gotDone = true;
+      return;
+    }
     let obj: Raw;
     try {
       obj = JSON.parse(ev.data) as Raw;
@@ -245,7 +306,7 @@ async function readStream(body: ReadableStream<Uint8Array>, opts: ChatOptions): 
     if (!choice) return;
     if (pickString(choice.finish_reason)) finish = pickString(choice.finish_reason);
     const delta = (choice.delta ?? choice.message ?? {}) as Raw;
-    const r = pickString(delta.reasoning_content ?? delta.reasoning);
+    const r = extractReasoningText(delta);
     if (r) {
       reasoning += r;
       opts.onReasoning?.(r);
@@ -263,13 +324,22 @@ async function readStream(body: ReadableStream<Uint8Array>, opts: ChatOptions): 
   };
 
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await readChunkWithIdleTimeout(reader, idleMs);
     if (done) break;
-    for (const ev of parser.push(decoder.decode(value, { stream: true }))) eat(ev);
+    for (const ev of parser.push(decoder.decode(value, { stream: true }))) {
+      eat(ev);
+      if (gotDone) break;
+    }
+    if (gotDone) {
+      void reader.cancel().catch(() => {});
+      break;
+    }
   }
-  for (const ev of parser.push(decoder.decode())) eat(ev);
-  const last = parser.flush();
-  if (last) eat(last);
+  if (!gotDone) {
+    for (const ev of parser.push(decoder.decode())) eat(ev);
+    const last = parser.flush();
+    if (last) eat(last);
+  }
 
   return {
     text,
@@ -424,7 +494,18 @@ export async function chat(
           changed = true;
         }
         if ('thinking' in retryPayload && /\bthinking\b/i.test(text)) {
+          const wasDisabled =
+            typeof retryPayload.thinking === 'object' &&
+            retryPayload.thinking !== null &&
+            (retryPayload.thinking as { type?: string }).type === 'disabled';
           delete retryPayload.thinking;
+          // 禁用思考被 OpenAI 兼容网关拒绝时，优先改试 reasoning_effort: 'none'（避免退回上游默认长思考）
+          if (wasDisabled && !('reasoning_effort' in retryPayload) && learnedEffortCache.get(cacheKey) !== 'unsupported') {
+            const cachedAllowed = learnedEffortCache.get(cacheKey);
+            retryPayload.reasoning_effort = Array.isArray(cachedAllowed)
+              ? (pickNearestEffort('none', cachedAllowed) ?? 'none')
+              : 'none';
+          }
           changed = true;
         }
       }

@@ -11,7 +11,6 @@ import { BridgeError, detectBridge, describeError, type DeviceInfo, type EventCu
 import {
   buildCapabilities,
   extractCommandPrefix,
-  isComputerToolSupported,
   makeApprovalPolicy,
   type Capability,
   type CapStatus,
@@ -37,6 +36,13 @@ import {
   type ComputerProjectDoc,
 } from '../core/computer.ts';
 import { runAgentLoop, toToolSpec, type LoopResult, type ToolDef } from '../core/loop.ts';
+import {
+  buildActiveModelTools,
+  buildCapDirectoryPrompt,
+  resolveCapToolCall,
+  type CapExposure,
+  type CapRouterContext,
+} from '../core/cap-router.ts';
 import { buildSystemPrompt, buildTurnTimeNote } from '../core/prompt.ts';
 import { chat as chatOpenai, listModels, ModelError, type ChatOptions, type ChatResult } from '../core/providers/openai.ts';
 import { chat as chatAnthropic } from '../core/providers/anthropic.ts';
@@ -2346,11 +2352,18 @@ export class AppController {
     const msgs = doc?.messages ?? [];
     const existing = doc ? this.state.ctxBySession[doc.id] : undefined;
 
-    // 真实发给模型的消息 + 工具 Schema 精准估算
+    // 真实发给模型的消息 + 工具 Schema 精准估算（按 Cap 三态暴露后的实际直出工具计算，避免虚高误触自动压缩）
     const vision = !!resolved?.model.capabilities.vision;
     const toolsAllowed = resolved?.model.capabilities.tools !== false;
-    const activeTools = this.activeTools(vision, toolsAllowed);
+    const workMode: 'general' | 'computer' =
+      doc?.workMode === 'computer' || (doc && doc.id === this.state.sessionId && this.state.activeWorkMode === 'computer')
+        ? 'computer'
+        : 'general';
+    const studyActive = workMode !== 'computer' && Boolean(doc?.studyMode || (doc && doc.id === this.state.sessionId && this.state.studyActive));
+    const routerCtx = this.buildCapRouterContext(vision, toolsAllowed, workMode, studyActive);
+    const activeTools = buildActiveModelTools(routerCtx);
     const toolSpecs = activeTools.map(toToolSpec);
+    const capDirectory = buildCapDirectoryPrompt(routerCtx);
     const insightScope = this.activeMemoryScope();
     const insightAssembled = assembleMemory(this.state.memorySnapshot.items, this.state.memorySnapshot.metas, {
       scope: insightScope,
@@ -2366,6 +2379,8 @@ export class AppController {
       computer: this.state.capStatus.computer?.info ?? null,
       memory: this.state.memory,
       memoryStatic: insightAssembled.staticText,
+      workMode,
+      capDirectory,
     });
     const wire = buildContext(msgs, {
       system,
@@ -2470,7 +2485,7 @@ export class AppController {
   }
 
   /** 手动或自动触发上下文摘要压缩（非破坏：界面消息完整保留，严格按 Msg 边界对齐展开再摘要） */
-  async compactSession(sessionId: string): Promise<{ ok: boolean; error?: string; tokensBefore?: number; tokensAfter?: number }> {
+  async compactSession(sessionId: string, signal?: AbortSignal): Promise<{ ok: boolean; error?: string; tokensBefore?: number; tokensAfter?: number }> {
     if (!this.repo || !this.bridge) return { ok: false, error: '未就绪' };
     const doc = await this.repo.get(sessionId);
     if (!doc) return { ok: false, error: '会话不存在' };
@@ -2530,7 +2545,7 @@ export class AppController {
               { role: 'system', content: system },
               { role: 'user', content: user },
             ],
-            { timeoutMs: 90_000 },
+            { timeoutMs: 90_000, ...(signal ? { signal } : {}) },
             {
               maxTokens: Math.max(maxTokens, resolved.model.capabilities.thinking ? 4096 : 2048),
               notifySwitch: true,
@@ -3730,32 +3745,71 @@ export class AppController {
     'clipboard',
   ]);
 
-  private activeTools(vision: boolean, toolsAllowed: boolean, workMode: 'general' | 'computer' = 'general'): ToolDef[] {
-    const { caps, capStatus, settings } = this.state;
-    if (settings.promptMode === 'bare' || !toolsAllowed) return [];
-    const compCaps = capStatus.computer?.info?.caps;
-    return caps
-      .filter((c) => {
-        if (!capEnabled(settings, c.id) || capStatus[c.id]?.available === false) return false;
-        if (workMode === 'computer' && !AppController.COMPUTER_FOCUS_CAPS.has(c.id)) return false;
-        return true;
-      })
-      .flatMap((c) => c.tools)
-      .filter((t) => isComputerToolSupported(t.name, compCaps, vision));
+  /** 统一配置单项能力的暴露模式（三态：off / cap / direct），同时保持旧 caps boolean 同步 */
+  setCapExposure(capId: string, mode: CapExposure): void {
+    const prev = this.state.settings;
+    const nextCaps = { ...prev.caps, [capId]: mode !== 'off' };
+    const nextExposure = { ...(prev.capExposure ?? {}), [capId]: mode };
+    this.updateSettings({ caps: nextCaps, capExposure: nextExposure });
   }
 
-  private async fetchComputerDocs(cwd?: string): Promise<ComputerProjectDoc[]> {
+  private buildCapRouterContext(
+    vision: boolean,
+    toolsAllowed: boolean,
+    workMode: 'general' | 'computer' = 'general',
+    studyActive = false,
+  ): CapRouterContext {
+    const { caps, capStatus, settings, plugins } = this.state;
+    const scopedCaps =
+      workMode === 'computer'
+        ? caps.filter((c) => AppController.COMPUTER_FOCUS_CAPS.has(c.id))
+        : caps;
+    const pluginSkills: Record<string, string> = {};
+    for (const p of plugins) {
+      if (p.description) pluginSkills[p.id] = p.description;
+    }
+    return {
+      caps: scopedCaps,
+      capStatus,
+      settings,
+      vision,
+      toolsAllowed,
+      workMode,
+      studyActive,
+      pluginSkills,
+    };
+  }
+
+  activeTools(
+    vision: boolean,
+    toolsAllowed: boolean,
+    workMode: 'general' | 'computer' = 'general',
+    studyActive = false,
+  ): ToolDef[] {
+    return buildActiveModelTools(this.buildCapRouterContext(vision, toolsAllowed, workMode, studyActive));
+  }
+
+  private async fetchComputerDocs(cwd?: string, signal?: AbortSignal): Promise<ComputerProjectDoc[]> {
     if (!this.computer?.context || !this.state.capStatus.computer?.available) return [];
     const key = cwd || '__default__';
     const hit = this.computerDocsCache.get(key);
     if (hit && Date.now() - hit.at < 60_000) return hit.docs;
+    // 电脑休眠/断网时绝不让前置文档探测把「正在思考」白卡 8 秒：2.5 秒未回直接降级空数组
+    const ac = new AbortController();
+    const onOuterAbort = () => ac.abort();
+    signal?.addEventListener('abort', onOuterAbort, { once: true });
+    if (signal?.aborted) return [];
+    const timer = window.setTimeout(() => ac.abort(), 2_500);
     try {
-      const ctx = await this.computer.context(cwd);
+      const ctx = await this.computer.context(cwd, ac.signal);
       const docs = Array.isArray(ctx?.docs) ? ctx.docs : [];
       this.computerDocsCache.set(key, { at: Date.now(), docs });
       return docs;
     } catch {
       return [];
+    } finally {
+      window.clearTimeout(timer);
+      signal?.removeEventListener('abort', onOuterAbort);
     }
   }
 
@@ -3829,7 +3883,11 @@ export class AppController {
       const windowTokens = model.capabilities.maxInputTokens || 64_000;
       const preInsight = this.computeSessionInsight(doc);
       if (policy.autoCompact && !doc.compact?.exhausted && preInsight.usedTokens >= Math.floor(windowTokens * policy.threshold)) {
-        const cr = await this.compactSession(sid).catch((e) => ({ ok: false as const, error: this.errorText(e) }));
+        const cr = await this.compactSession(sid, ac.signal).catch((e) => ({ ok: false as const, error: this.errorText(e) }));
+        if (ac.signal.aborted) {
+          releasePreTurnResources();
+          return;
+        }
         if (cr.ok) {
           const refreshed = await this.repo.get(sid).catch(() => null);
           if (refreshed) doc = refreshed;
@@ -3922,10 +3980,13 @@ export class AppController {
         ? 'computer'
         : 'general';
     const activeWorkspace = doc.computerWorkspace || (sid === this.state.sessionId ? this.state.activeComputerWorkspace : '') || settings.computer.defaultWorkspace;
-    const toolsList = this.activeTools(vision, toolsAllowed, workMode);
+    const studyActive = workMode !== 'computer' && (!!doc.studyMode || (sid === this.state.sessionId && this.state.studyActive));
+    const routerCtx = this.buildCapRouterContext(vision, toolsAllowed, workMode, studyActive);
+    const toolsList = buildActiveModelTools(routerCtx);
     const toolSpecs = toolsList.map(toToolSpec);
+    const capDirectory = buildCapDirectoryPrompt(routerCtx);
     const activeWsPath = activeWorkspace ? settings.computer.workspaces[activeWorkspace] : undefined;
-    const computerDocs = capStatus.computer?.available ? await this.fetchComputerDocs(activeWsPath) : [];
+    const computerDocs = capStatus.computer?.available ? await this.fetchComputerDocs(activeWsPath, ac.signal) : [];
     const activeFlowForSid = this.state.novelBySession[sid];
     const flowArmedOnSid = !!(activeFlowForSid?.running && !activeFlowForSid.interjectPaused)
       || (settings.novel.enabled && sid === this.state.sessionId);
@@ -4002,6 +4063,7 @@ export class AppController {
       workMode,
       activeWorkspace: activeWorkspace || undefined,
       computerDocs,
+      capDirectory,
     });
 
     // 以模型真实 maxInputTokens 为主预算（不再用 80000 字符硬卡大模型），仅 bare/compact 模式按小模型上限裁剪
@@ -4192,6 +4254,7 @@ export class AppController {
         messages,
         tools: toolsList,
         signal: ac.signal,
+        resolveToolCall: (call) => resolveCapToolCall(call, routerCtx),
         config: {
           maxSteps: effectiveMaxSteps,
           maxResultChars: settings.runtime.maxResultChars,
@@ -9955,7 +10018,12 @@ export class AppController {
   private async executeRegisteredTool(toolName: string, args: Record<string, unknown>) {
     for (const cap of this.state.caps) {
       const tool = cap.tools.find((t) => t.name === toolName);
-      if (tool) return await tool.run(args);
+      if (tool) {
+        if (!capEnabled(this.state.settings, cap.id)) {
+          throw new Error(`能力「${cap.title}」已在设置中关闭，无法调用 ${toolName}`);
+        }
+        return await tool.run(args);
+      }
     }
     throw new Error(`未找到已注册的工具：${toolName}`);
   }
@@ -11212,8 +11280,11 @@ export class AppController {
     const userMessageContent: string | WireContentPart[] = call.userParts?.length ? call.userParts : call.user;
 
     if (call.allowTools && resolved.model.capabilities.tools) {
-      // 全能力 100% 开放：直接复用主对话的 activeTools()，不再阉割任何工具或插件
-      const tools = this.activeTools(resolved.model.capabilities.vision, resolved.model.capabilities.tools);
+      // 全能力 100% 开放：经统一 CapRouter 路由（直出核心 + cap_help/cap_call 按需调用一切能力与插件）
+      const chatroomRouterCtx = this.buildCapRouterContext(resolved.model.capabilities.vision, resolved.model.capabilities.tools);
+      const tools = buildActiveModelTools(chatroomRouterCtx);
+      const chatroomCapDir = buildCapDirectoryPrompt(chatroomRouterCtx);
+      const chatroomSystem = chatroomCapDir ? `${call.system}\n\n${chatroomCapDir}` : call.system;
       const needsApproval = makeApprovalPolicy(
         () => this.state.settings,
         () => this.chatroomApprovalsSuppressed,
@@ -11230,11 +11301,12 @@ export class AppController {
               { maxTokens: effectiveMaxTokens, notifySwitch: true },
             ),
           messages: [
-            { role: 'system', content: call.system },
+            { role: 'system', content: chatroomSystem },
             { role: 'user', content: userMessageContent },
           ],
           tools,
           signal: call.signal ?? new AbortController().signal,
+          resolveToolCall: (tc) => resolveCapToolCall(tc, chatroomRouterCtx),
           config: {
             maxSteps: call.deep ? 12 : Math.max(6, Math.min(12, this.state.settings.maxSteps || 8)),
             needsApproval: (tool, args) => needsApproval(tool, args),

@@ -6,6 +6,8 @@ import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { Button, IconButton, Icon, Pill } from '../ui.tsx';
 import { BUILTIN_CAP_IDS } from '../../core/capabilities.ts';
+import { estimateCapSchemaCost, resolveCapExposure } from '../../core/cap-router.ts';
+import { formatTokenCount } from '../../core/model-catalog.ts';
 
 export const SAMPLE_PLUGINS: Array<{ manifest: unknown; desc: string }> = [
   {
@@ -184,6 +186,8 @@ export function PluginsPage(): React.JSX.Element {
       {pluginCaps.map((c) => {
         const man = pluginById.get(c.id);
         const disabled = man?.enabled === false;
+        const exposure = resolveCapExposure(settings, c.id, { forSettingsUi: true });
+        const cost = estimateCapSchemaCost(c);
         return (
           <div key={c.id} className="pp-card pp-stack">
             <div className="pp-row">
@@ -195,10 +199,11 @@ export function PluginsPage(): React.JSX.Element {
                 <div className="pp-muted pp-small">
                   {c.desc}
                   {man?.source === 'import' ? ' · 外部导入' : ''}
+                  {cost.tokens > 0 ? ` · ~${formatTokenCount(cost.tokens)} tok` : ''}
                 </div>
               </div>
               <Pill tone={disabled || capStatus[c.id]?.available === false ? 'warn' : 'ok'}>
-                {disabled ? '已停用' : capStatus[c.id]?.available === false ? '不可用' : '已启用'}
+                {disabled ? '已停用' : capStatus[c.id]?.available === false ? '不可用' : exposure === 'direct' ? '直出' : '按需 Cap'}
               </Pill>
             </div>
             <div className="pp-row pp-wrap-row">
@@ -210,6 +215,30 @@ export function PluginsPage(): React.JSX.Element {
               <Button small variant="soft" onClick={() => app.setPluginEnabled(c.id, disabled)}>
                 {disabled ? '启用' : '停用'}
               </Button>
+              {!disabled && c.tools.length > 0 && (
+                <div className="pp-seg" role="radiogroup" aria-label={`插件 ${c.title} 工具集成方式`}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={exposure !== 'direct'}
+                    title="按需经 Cap 总线调用，不占常驻上下文"
+                    className={exposure !== 'direct' ? 'is-on' : ''}
+                    onClick={() => app.setCapExposure(c.id, 'cap')}
+                  >
+                    按需
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={exposure === 'direct'}
+                    title="直接集成进每轮工具定义"
+                    className={exposure === 'direct' ? 'is-on' : ''}
+                    onClick={() => app.setCapExposure(c.id, 'direct')}
+                  >
+                    直出
+                  </button>
+                </div>
+              )}
               <Button small variant="soft" onClick={() => void exportOne(c.id, false)}>
                 导出包
               </Button>

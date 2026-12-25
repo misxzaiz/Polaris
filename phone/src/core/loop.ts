@@ -236,6 +236,10 @@ function cancelOnAbort<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+export type ResolvedLoopToolCall =
+  | { ok: true; tool: ToolDef; args: Record<string, unknown>; argsText: string; viaCap?: boolean }
+  | { ok: false; error: string; displayName?: string };
+
 export async function runAgentLoop(opts: {
   model: ModelFn;
   messages: WireMessage[];
@@ -243,6 +247,8 @@ export async function runAgentLoop(opts: {
   signal: AbortSignal;
   hooks?: LoopHooks;
   config?: Partial<LoopConfig>;
+  /** 可选工具调用解包器（如把 cap_call 解包为内部真实 ToolDef，完整保留审批门、串并行调度与卡片身份） */
+  resolveToolCall?: (call: ToolCall) => ResolvedLoopToolCall | null;
 }): Promise<LoopResult> {
   const cfg: LoopConfig = { ...DEFAULT_LOOP_CONFIG, ...(opts.config ?? {}) };
   const hooks = opts.hooks ?? {};
@@ -286,25 +292,35 @@ export async function runAgentLoop(opts: {
     error,
   });
 
-  async function runTool(call: ToolCall): Promise<{ id: string; content: string; image?: ToolImage }> {
-    const tool = tools.get(call.name);
-    const args = parseArgs(call.argsText);
+  async function runTool(
+    call: ToolCall,
+    resolved: ResolvedLoopToolCall | null = null,
+  ): Promise<{ id: string; content: string; image?: ToolImage }> {
+    const tool = resolved ? (resolved.ok ? resolved.tool : undefined) : tools.get(call.name);
+    const args = resolved ? (resolved.ok ? resolved.args : null) : parseArgs(call.argsText);
+    const effectiveName = resolved
+      ? resolved.ok
+        ? resolved.tool.name
+        : resolved.displayName || call.name
+      : call.name;
+    const effectiveArgsText = resolved && resolved.ok ? resolved.argsText : call.argsText;
+
     // 若在参数流式阶段已创建预览 trace，复用它避免重复插入
     let trace = streamingTraces.get(call.id);
     if (trace) {
       streamingTraces.delete(call.id);
-      trace.name = call.name;
-      trace.args = args ?? { 原始参数: call.argsText.slice(0, 200) };
-      trace.argsText = call.argsText;
+      trace.name = effectiveName;
+      trace.args = args ?? { 原始参数: effectiveArgsText.slice(0, 200) };
+      trace.argsText = effectiveArgsText;
       trace.status = 'running';
       emitBlocks();
       hooks.onToolEnd?.(trace);
     } else {
       trace = {
         id: call.id,
-        name: call.name,
-        args: args ?? { 原始参数: call.argsText.slice(0, 200) },
-        argsText: call.argsText,
+        name: effectiveName,
+        args: args ?? { 原始参数: effectiveArgsText.slice(0, 200) },
+        argsText: effectiveArgsText,
         status: 'running',
         startedAt: Date.now(),
       };
@@ -320,15 +336,16 @@ export async function runAgentLoop(opts: {
       hooks.onToolEnd?.(trace!);
       return { id: call.id, content: result, image: trace!.image };
     };
-    if (!tool) return end('error', `没有名为 ${call.name} 的工具`);
+    if (resolved && !resolved.ok) return end('error', resolved.error);
+    if (!tool) return end('error', `没有名为 ${effectiveName} 的工具`);
     if (!args) return end('error', '参数不是合法的 JSON，请重新调用并给出合法的参数');
     // 重复相同调用护栏（排除 repeatable 轮询型工具；返回实时截图/画面类观察工具放宽）
     const repeatWin = cfg.repeatWindowMs ?? 5000;
-    const callSig = `${call.name}::${call.argsText.trim()}`;
+    const callSig = `${effectiveName}::${effectiveArgsText.trim()}`;
     if (repeatWin > 0 && !tool.repeatable) {
       const prev = recentCallStats.get(callSig);
       if (prev && !prev.hadImage && Date.now() - prev.at <= repeatWin) {
-        return end('error', `重复调用已跳过：你刚刚已经用完全相同的参数调用过 ${call.name}。请基于上一次返回的结果继续推进，或更换参数/方案，不要原地重试。`);
+        return end('error', `重复调用已跳过：你刚刚已经用完全相同的参数调用过 ${effectiveName}。请基于上一次返回的结果继续推进，或更换参数/方案，不要原地重试。`);
       }
     }
     if (hooks.beforeTool) {
@@ -352,7 +369,7 @@ export async function runAgentLoop(opts: {
     };
     try {
       const out = await raceAbort(tool.run(args, runCtx), opts.signal, tool.timeoutMs ?? cfg.toolTimeoutMs);
-      consecutiveFails.set(call.name, 0);
+      consecutiveFails.set(effectiveName, 0);
       if (typeof out !== 'string') {
         if (out.image) trace.image = out.image;
         if (out.card) trace.card = out.card;
@@ -367,15 +384,15 @@ export async function runAgentLoop(opts: {
         hooks.onToolEnd?.(trace);
         throw e;
       }
-      const fails = (consecutiveFails.get(call.name) ?? 0) + 1;
-      consecutiveFails.set(call.name, fails);
+      const fails = (consecutiveFails.get(effectiveName) ?? 0) + 1;
+      consecutiveFails.set(effectiveName, fails);
       const elapsedMs = Date.now() - t0;
       const reason = errMsg(e);
-      console.warn(`[agent-loop] tool "${call.name}" failed after ${elapsedMs}ms: ${reason}`);
+      console.warn(`[agent-loop] tool "${effectiveName}" failed after ${elapsedMs}ms: ${reason}`);
       const nudgeThreshold = cfg.consecutiveFailNudge ?? 3;
       const nudge =
         nudgeThreshold > 0 && fails >= nudgeThreshold && fails % nudgeThreshold === 0
-          ? `\n（诊断提示：${call.name} 已连续失败 ${fails} 次。请先分析失败根因——检查路径/行号/shell 语法或改用其他工具，不要原样重试。）`
+          ? `\n（诊断提示：${effectiveName} 已连续失败 ${fails} 次。请先分析失败根因——检查路径/行号/shell 语法或改用其他工具，不要原样重试。）`
           : '';
       return end('error', `工具执行出错：${reason}${nudge}`);
     } finally {
@@ -632,33 +649,40 @@ export async function runAgentLoop(opts: {
         tool_calls: res.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.argsText || '{}' } })),
       });
       // 两阶段分派：只读免审工具并行提速，需审批或变更型工具串行执行（彻底根治并发审批死锁与同文件写竞态）
+      const resolvedCalls: Array<ResolvedLoopToolCall | null> = res.toolCalls.map((c) =>
+        opts.resolveToolCall ? opts.resolveToolCall(c) : null,
+      );
       const results: Array<{ id: string; content: string; image?: ToolImage }> = new Array(res.toolCalls.length);
       const parallelIndices: number[] = [];
       const serialIndices: number[] = [];
       for (let i = 0; i < res.toolCalls.length; i += 1) {
         const c = res.toolCalls[i];
-        const t = tools.get(c.name);
-        const parsed = parseArgs(c.argsText);
+        const r = resolvedCalls[i];
+        const t = r ? (r.ok ? r.tool : undefined) : tools.get(c.name);
+        const parsed = r ? (r.ok ? r.args : null) : parseArgs(c.argsText);
         const isSerial = !!(t && (t.mutating || (parsed && cfg.needsApproval(t, parsed))));
         if (isSerial) serialIndices.push(i);
         else parallelIndices.push(i);
       }
       if (parallelIndices.length) {
-        const parOut = await Promise.all(parallelIndices.map((idx) => runTool(res.toolCalls[idx])));
+        const parOut = await Promise.all(parallelIndices.map((idx) => runTool(res.toolCalls[idx], resolvedCalls[idx])));
         for (let k = 0; k < parallelIndices.length; k += 1) results[parallelIndices[k]] = parOut[k];
       }
       if (opts.signal.aborted) return finish('cancelled');
       for (const idx of serialIndices) {
-        results[idx] = await runTool(res.toolCalls[idx]);
+        results[idx] = await runTool(res.toolCalls[idx], resolvedCalls[idx]);
         if (opts.signal.aborted) return finish('cancelled');
       }
       // 本步执行结束后记录指纹（供后续步骤检测重复调用；截屏等带图观察型调用自动标记 hadImage 放行连续观察）
       const nowAt = Date.now();
       for (let i = 0; i < res.toolCalls.length; i += 1) {
         const c = res.toolCalls[i];
-        const t = tools.get(c.name);
+        const r = resolvedCalls[i];
+        const t = r ? (r.ok ? r.tool : undefined) : tools.get(c.name);
+        const effName = r && r.ok ? r.tool.name : c.name;
+        const effArgs = r && r.ok ? r.argsText : c.argsText;
         if (t && !t.repeatable) {
-          const sig = `${c.name}::${c.argsText.trim()}`;
+          const sig = `${effName}::${effArgs.trim()}`;
           const prev = recentCallStats.get(sig);
           recentCallStats.set(sig, {
             at: nowAt,

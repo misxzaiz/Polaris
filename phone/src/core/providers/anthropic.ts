@@ -5,7 +5,16 @@
  */
 import { createSseParser, type SseEvent } from '../sse.ts';
 import type { ToolCall, Usage, WireMessage } from '../types.ts';
-import { type ChatOptions, type ChatResult, ModelError, type ProviderConfig, type Transport, type ToolSpec } from './openai.ts';
+import {
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  ModelError,
+  readChunkWithIdleTimeout,
+  type ChatOptions,
+  type ChatResult,
+  type ProviderConfig,
+  type ToolSpec,
+  type Transport,
+} from './openai.ts';
 
 type Raw = Record<string, unknown>;
 
@@ -138,6 +147,7 @@ interface AnthropicFinishState {
   reason: string | null;
   usage?: Usage;
   rawInputTokens?: number;
+  done?: boolean;
 }
 
 function applyAnthropicUsage(u: Raw, finish: AnthropicFinishState): void {
@@ -165,9 +175,12 @@ function applyAnthropicUsage(u: Raw, finish: AnthropicFinishState): void {
   };
 }
 
-/** 解析 SSE 事件（message_start / content_block_delta / message_delta / error…） */
+/** 解析 SSE 事件（message_start / content_block_delta / message_delta / message_stop / error…） */
 function eatEvent(ev: SseEvent, acc: BlockAcc, opts: ChatOptions, finish: AnthropicFinishState): void {
-  if (ev.data.trim() === '[DONE]') return;
+  if (ev.data.trim() === '[DONE]') {
+    finish.done = true;
+    return;
+  }
   let obj: Raw;
   try {
     obj = JSON.parse(ev.data) as Raw;
@@ -176,6 +189,10 @@ function eatEvent(ev: SseEvent, acc: BlockAcc, opts: ChatOptions, finish: Anthro
   }
   const type = pickString(obj.type);
   if (type === 'error') throw new ModelError(`模型服务报错：${errMessage(obj.error)}`);
+  if (type === 'message_stop') {
+    finish.done = true;
+    return;
+  }
   if (type === 'message_start') {
     const msg = (obj.message ?? {}) as Raw;
     const u = msg.usage as Raw | undefined;
@@ -301,16 +318,27 @@ export async function chat(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   const parser = createSseParser();
+  const idleMs = opts.idleTimeoutMs !== undefined ? opts.idleTimeoutMs : DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const acc: BlockAcc = { text: '', reasoning: '', toolCalls: [] };
   const finish: AnthropicFinishState = { reason: null };
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await readChunkWithIdleTimeout(reader, idleMs);
     if (done) break;
-    for (const ev of parser.push(decoder.decode(value, { stream: true }))) eatEvent(ev, acc, opts, finish);
+    for (const ev of parser.push(decoder.decode(value, { stream: true }))) {
+      eatEvent(ev, acc, opts, finish);
+      if (finish.done) break;
+    }
+    if (finish.done) {
+      // 收到 message_stop 立即退出并释放连接，不再死等代理关闭 TCP EOF
+      void reader.cancel().catch(() => {});
+      break;
+    }
   }
-  for (const ev of parser.push(decoder.decode())) eatEvent(ev, acc, opts, finish);
-  const last = parser.flush();
-  if (last) eatEvent(last, acc, opts, finish);
+  if (!finish.done) {
+    for (const ev of parser.push(decoder.decode())) eatEvent(ev, acc, opts, finish);
+    const last = parser.flush();
+    if (last) eatEvent(last, acc, opts, finish);
+  }
   return {
     text: acc.text,
     reasoning: acc.reasoning,

@@ -25,6 +25,8 @@ export interface PromptContext {
   activeWorkspace?: string;
   /** 从电脑工作区自动发现的项目规范（AGENTS.md / CLAUDE.md） */
   computerDocs?: ComputerProjectDoc[];
+  /** 轻量能力路由与 Cap 总线目录（启用省流按需模式时替代冗长的全量工具说明） */
+  capDirectory?: string;
 }
 
 export function formatNow(d: Date): string {
@@ -83,11 +85,12 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
     return parts.join('\n\n');
   }
 
-  // compact 精简模式：极简核心说明 + 多标签提示词 + 精简记忆（优先新版静态层；兜底旧数组时改为最新优先）
+  // compact 精简模式：极简核心说明 + 多标签提示词 + 精简能力目录 + 精简记忆（优先新版静态层；兜底旧数组时改为最新优先）
   if (mode === 'compact') {
     const maxMem = settings.runtime?.compactMemoryChars ?? 600;
     const parts: string[] = ['你是简洁高效的手机 AI 助手，请直接给出准确、凝练的回复。'];
     if (tags.length) parts.push(tags.join('\n\n'));
+    if (ctx.capDirectory?.trim()) parts.push(ctx.capDirectory.trim());
     if (ctx.extraSystem?.trim()) parts.push(ctx.extraSystem.trim());
     if (ctx.memoryStatic?.trim()) {
       parts.push(ctx.memoryStatic.trim());
@@ -168,23 +171,34 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
       lines.push(
         `- 地图与出行：高德 Web 服务已启用${settings.map.transitCity ? `（默认城市：${settings.map.transitCity}）` : ''}。查地点/周边用 map_search，GPS 坐标反查中文地址用 map_regeo，路线/地铁公交用 map_route（可直接传中文起终点），查天气用 map_weather。注意手机 location_get 是 WGS84 坐标，高德返回坐标是 GCJ02。`,
       );
-    } else {
+    } else if (!ctx.capDirectory) {
       lines.push('- 地图与出行：未配置高德 Web 服务 Key（若地图搜索失败，可提醒用户在「设置 → 外部服务与密钥」或「工作台 → 地图 → 配置」填入高德 Web 服务 Key）。');
     }
-    lines.push(
-      '- App 自主热调整与对话内嵌面板：你拥有全量自控能力（app_state / app_act / config_patch / config_rollback / panel_open / panel_list / panel_state / panel_act）。向用户展示任意功能组件（记账、翻译、地图、录屏、手机中枢、画廊或已装插件）时，优先用 panel_open 直接内嵌在当前 AI 对话中展示（不弹出遮挡聊天的上拉工作台）；调整界面外观、主题/字体/CSS、斜杠命令、会话上下文或操控面板时直接调用对应工具热生效（自动保存快照可回滚）。',
-    );
-    lines.push(
-      '- 内置轻浏览器与手机操作效率指引：需要逛现代网页、查动态 SPA/搜索/填表/多步操作时优先用 browser_open（默认 PC 电脑桌面模式 1280px 完整布局；纯后台查资料用 background:true 离屏静默运行不打扰用户），善用 browser_act(action="batch") 单轮合并填表+点击+等待、browser_act(action="find"/"extract"/"tap_at"/"tabs") 完成任意操作；操作手机其他 App 时优先 phone_automate 的 tree（带 [ref] 编号）+ click_ref/input_ref + batch 复合连招；若本机已激活内置免 Shizuku 提权引擎或 Shizuku，可调用 vd_status / vd_launch / vd_tree / vd_screenshot / vd_tap 在独立虚拟副屏后台并行操作（若遇安全黑屏立即调 handoff 切回主屏）；高频重复流程完成后可用 action_macro(record_from_last / run) 存为技能宏秒级回放。',
-    );
-    lines.push(
-      '- 交互面板（render_html / panel_template）与自建插件（plugin_deploy）共用完整 window.polaris v2.1 宿主内置能力：对话中展示表格/清单/看板/行程/测算/可视化时，**优先用 render_html(title, templateId, data) 纯 JSON 秒开内置模板**——日常 5 套：table（搜/排/导 Excel）、checklist（自动持久化清单）、dashboard（指标+柱图+可绑宿主工具实时刷新）、timeline（状态持久化+地点一键查地图）、calc（多参数零 eval 计算器）；可视化 6 套（与演播台互通）：curve/stepper/sandbox/match/tree/audio_lab；重复使用的自定义形态可用 panel_template(register) 沉淀复用。无合适模板时再手写 render_html(html)，需要独立常驻面板与专属 AI 工具时用 plugin_deploy（后续迭代优先 app_act(plugin.edit_file)）。**交互面板与插件享有完全相同的宿主内置能力**，鼓励直接接入真实数据与能力：polaris.files（pick/saf/temp/save）、polaris.net.http（免跨域代理）、polaris.media（parseSheet/buildSheet/takePhoto/draw）、polaris.ai（complete/translate/vision）、polaris.storage（按 appId/pluginId 自动隔离持久化 kv/collection）、polaris.device（定位/剪贴板/通知/朗读/硬件/传感器/日程/分享）、polaris.ui（confirm/prompt）以及 polaris.callTool(name, args) 直调 38 个宿主内置工具（map_search/map_weather/map_route/hot_radar/web_search/ledger/make_sheet/browser_open 等）。严守沙箱红线：禁直调 fetch/localStorage/alert/confirm/eval，必须单文件内联且适配 390px 手机屏。',
-    );
-    lines.push(
-      '- 全网信息收集与聊天室主动消息：收集网上最新动态时，善用组合拳——先用 hot_radar 一键扫 10 路全网实时榜单（政策/热榜/好玩/科技/财经），再用 web_search 精准追查关键词，用 web_fetch_batch 并发精读多篇原文交叉核实；遇 JS/SPA 动态页面用 browser_open(background:true) 离屏提取；涉及同城生活/周末好去处结合 map_search 与 map_weather。用户要调整聊天室关注话题、动态情报源（含 browser_watch）、巡检节奏或角色时，直接调用 chatroom_* 工具族热生效。',
-    );
+    if (ctx.capDirectory?.trim()) {
+      // 省流 Cap 路由模式下：长篇操作指南均按需存放在各能力的 Skill 文档中，经 cap_help({ cap }) 随用随取，常驻仅保留紧凑摘要与目录
+      lines.push(
+        '- 交互面板与自控：展示表格/清单/看板/可视化优先用 render_html(title, templateId, data) 秒开内置模板，手写 HTML/插件支持 window.polaris（polaris.files/polaris.net.http/polaris.callTool 等）与 panel_template；展示功能组件优先 panel_open 对话内嵌展示。需详细 API、无障碍自动化、桌宠、聊天室或自控参数时，先调 cap_help({ cap }) 获取对应 Skill 指南与参数定义，再经 cap_call 调用。',
+      );
+    } else {
+      lines.push(
+        '- App 自主热调整与对话内嵌面板：你拥有全量自控能力（app_state / app_act / config_patch / config_rollback / panel_open / panel_list / panel_state / panel_act）。向用户展示任意功能组件（记账、翻译、地图、录屏、手机中枢、画廊或已装插件）时，优先用 panel_open 直接内嵌在当前 AI 对话中展示（不弹出遮挡聊天的上拉工作台）；调整界面外观、主题/字体/CSS、斜杠命令、会话上下文或操控面板时直接调用对应工具热生效（自动保存快照可回滚）。',
+      );
+      lines.push(
+        '- 内置轻浏览器与手机操作效率指引：需要逛现代网页、查动态 SPA/搜索/填表/多步操作时优先用 browser_open（默认 PC 电脑桌面模式 1280px 完整布局；纯后台查资料用 background:true 离屏静默运行不打扰用户），善用 browser_act(action="batch") 单轮合并填表+点击+等待、browser_act(action="find"/"extract"/"tap_at"/"tabs") 完成任意操作；操作手机其他 App 时优先 phone_automate 的 tree（带 [ref] 编号）+ click_ref/input_ref + batch 复合连招；若本机已激活内置免 Shizuku 提权引擎或 Shizuku，可调用 vd_status / vd_launch / vd_tree / vd_screenshot / vd_tap 在独立虚拟副屏后台并行操作（若遇安全黑屏立即调 handoff 切回主屏）；高频重复流程完成后可用 action_macro(record_from_last / run) 存为技能宏秒级回放。',
+      );
+      lines.push(
+        '- 交互面板（render_html / panel_template）与自建插件（plugin_deploy）共用完整 window.polaris v2.1 宿主内置能力：对话中展示表格/清单/看板/行程/测算/可视化时，**优先用 render_html(title, templateId, data) 纯 JSON 秒开内置模板**——日常 5 套：table（搜/排/导 Excel）、checklist（自动持久化清单）、dashboard（指标+柱图+可绑宿主工具实时刷新）、timeline（状态持久化+地点一键查地图）、calc（多参数零 eval 计算器）；可视化 6 套（与演播台互通）：curve/stepper/sandbox/match/tree/audio_lab；重复使用的自定义形态可用 panel_template(register) 沉淀复用。无合适模板时再手写 render_html(html)，需要独立常驻面板与专属 AI 工具时用 plugin_deploy（后续迭代优先 app_act(plugin.edit_file)）。**交互面板与插件享有完全相同的宿主内置能力**，鼓励直接接入真实数据与能力：polaris.files（pick/saf/temp/save）、polaris.net.http（免跨域代理）、polaris.media（parseSheet/buildSheet/takePhoto/draw）、polaris.ai（complete/translate/vision）、polaris.storage（按 appId/pluginId 自动隔离持久化 kv/collection）、polaris.device（定位/剪贴板/通知/朗读/硬件/传感器/日程/分享）、polaris.ui（confirm/prompt）以及 polaris.callTool(name, args) 直调 38 个宿主内置工具（map_search/map_weather/map_route/hot_radar/web_search/ledger/make_sheet/browser_open 等）。严守沙箱红线：禁直调 fetch/localStorage/alert/confirm/eval，必须单文件内联且适配 390px 手机屏。',
+      );
+      lines.push(
+        '- 全网信息收集与聊天室主动消息：收集网上最新动态时，善用组合拳——先用 hot_radar 一键扫 10 路全网实时榜单（政策/热榜/好玩/科技/财经），再用 web_search 精准追查关键词，用 web_fetch_batch 并发精读多篇原文交叉核实；遇 JS/SPA 动态页面用 browser_open(background:true) 离屏提取；涉及同城生活/周末好去处结合 map_search 与 map_weather。用户要调整聊天室关注话题、动态情报源（含 browser_watch）、巡检节奏或角色时，直接调用 chatroom_* 工具族热生效。',
+      );
+    }
   } else {
     lines.push('- 当前处于「电脑专注模式」：优先高效完成电脑开发、文件处理、命令行运维与桌面任务，无需主动提及其他手机娱乐/生活工具。');
+  }
+
+  if (ctx.capDirectory?.trim()) {
+    lines.push('', ctx.capDirectory.trim());
   }
 
   if (ctx.computerDocs?.length) {
