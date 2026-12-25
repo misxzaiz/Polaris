@@ -1,11 +1,18 @@
 /**
- * 打包 Android 安装包（APK）。
+ * 打包 Android 安装包（APK）。同一套代码出两个版本，包名与签名相同，完整版可以直接覆盖安装到轻量版上。
  *
- *   npm run apk                 构建网页 → 放入工具箱 → Gradle 打包 → 拷到 release/
- *   npm run apk -- --skip-web   不重新构建网页（网页没改时省时间）
- *   npm run apk -- --online     强制联网解析 Gradle 依赖（默认先离线，缺东西才联网）
- *   npm run apk -- --with-x86   工具箱额外带上 x86_64（给模拟器跑端到端测试用；真机只需要 arm64）
- *   npm run apk -- --no-toolbox 不带内置工具箱（终端会降级成系统自带的 sh，只在调试打包时用）
+ *   npm run apk                 轻量版：不含内置终端 → release/polaris-phone-<版本>.apk
+ *   npm run apk -- --full       完整版：内置 bash 环境 + AI 的 bash 工具 + 终端面板 → release/polaris-phone-<版本>-full.apk
+ *
+ * 可叠加的开关：
+ *   --skip-web     不重新构建网页（网页没改时省时间）
+ *   --online       强制联网解析 Gradle 依赖（默认先离线，缺东西才联网）
+ *   --with-x86     （完整版）工具箱额外带上 x86_64，给模拟器跑端到端测试用；真机只需要 arm64
+ *   --no-toolbox   （完整版）不带内置工具箱，终端会降级成系统自带的 sh，只在调试打包时用
+ *
+ * 两个版本的差别只有三处：网页构建时的 PHONE_FULL 编译开关（决定有没有终端面板与 bash 工具）、
+ * 给 Gradle 的 -PphoneFull（决定 targetSdk 是 28 还是 35，以及原生壳装不装终端引擎）、安装包里带不带工具箱。
+ * 完整版的 targetSdk 必须是 28：Android 10 起，targetSdk ≥ 29 的应用不能执行自己数据目录里的程序。
  *
  * 需要本机有 JDK 17+（环境变量 JAVA_HOME）和 Android SDK（platforms;android-35、build-tools）。
  * Gradle 的找法：环境变量 GRADLE_BIN（可执行文件）或 GRADLE_HOME → 本机 Gradle 缓存里已下载的
@@ -28,6 +35,7 @@ const RELEASE = path.join(ROOT, 'release');
 const TOOLBOX_OUT = path.join(ROOT, '.build', 'toolbox', 'out');
 const TOOLBOX_ASSETS = path.join(ANDROID, 'app', 'src', 'main', 'assets', 'toolbox');
 const IS_WIN = process.platform === 'win32';
+const FULL = process.argv.includes('--full');
 const SKIP_WEB = process.argv.includes('--skip-web');
 const FORCE_ONLINE = process.argv.includes('--online');
 const WITH_X86 = process.argv.includes('--with-x86');
@@ -47,11 +55,13 @@ function run(cmd, args, env = process.env) {
 
 // ---------- 1. 网页 ----------
 
+// 网页里的终端面板、bash 工具等都包在 PHONE_FULL 编译开关后面，轻量版的包里连这些代码都没有
+const webEnv = { ...process.env, PHONE_FULL: FULL ? '1' : '0' };
 if (!SKIP_WEB) {
-  log('① 构建网页…');
+  log(`① 构建网页（${FULL ? '完整版' : '轻量版'}）…`);
   const vite = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
   if (!existsSync(vite)) die('缺少依赖，请先执行 npm install');
-  run(process.execPath, [vite, 'build']);
+  run(process.execPath, [vite, 'build'], webEnv);
 }
 const dist = path.join(ROOT, 'dist');
 if (!existsSync(path.join(dist, 'index.html'))) die('dist/index.html 不存在，请去掉 --skip-web 重新执行');
@@ -66,7 +76,10 @@ await cp(dist, WWW, { recursive: true });
 /** 安装包 ABI → Termux 包仓库架构名（见 scripts/build-toolbox.mjs） */
 const TOOLBOX_ARCH = { 'arm64-v8a': 'aarch64', x86_64: 'x86_64' };
 
-if (NO_TOOLBOX) {
+if (!FULL) {
+  log('②b 轻量版：不放内置工具箱');
+  await rm(TOOLBOX_ASSETS, { recursive: true, force: true });
+} else if (NO_TOOLBOX) {
   log('②b 跳过内置工具箱（--no-toolbox）');
   await rm(TOOLBOX_ASSETS, { recursive: true, force: true });
 } else {
@@ -191,7 +204,7 @@ function gradleBuild(args) {
   });
 }
 
-const task = ['assembleDebug'];
+const task = ['assembleDebug', `-PphoneFull=${FULL}`];
 log(`③ Gradle ${task.join(' ')}…`);
 let r = FORCE_ONLINE ? { ok: false, missingDeps: true } : await gradleBuild(['--offline', '--no-daemon', '-q', ...task]);
 if (!r.ok && r.missingDeps) {
@@ -207,9 +220,9 @@ const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
 const built = path.join(ANDROID, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
 if (!existsSync(built)) die('Gradle 没有产出 app-debug.apk');
 await mkdir(RELEASE, { recursive: true });
-const out = path.join(RELEASE, `polaris-phone-${pkg.version}.apk`);
+const out = path.join(RELEASE, `polaris-phone-${pkg.version}${FULL ? '-full' : ''}.apk`);
 await cp(built, out);
-log(`\n完成：${out}（${(statSync(out).size / 1024 / 1024).toFixed(1)} MB）`);
+log(`\n完成（${FULL ? '完整版' : '轻量版'}）：${out}（${(statSync(out).size / 1024 / 1024).toFixed(1)} MB）`);
 log(`安装：adb install -r "${out}"`);
 // 让调用方拿得到路径
 await writeFile(path.join(tmpdir(), 'polaris-phone-last-apk.txt'), out);

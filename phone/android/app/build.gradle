@@ -1,7 +1,15 @@
 // Android 应用模块。纯框架 API，不引入 AndroidX 或任何第三方依赖。
+
 plugins {
     id 'com.android.application'
 }
+
+// 两个发行版本共用这一份代码，靠 phoneFull 区分：
+//   轻量版（默认）：targetSdk 35，不含内置终端；
+//   完整版（gradle -PphoneFull=true）：带内置 bash 环境、AI 的 bash 工具与终端面板，targetSdk 28。
+// 完整版必须停在 28：Android 10 起，targetSdk ≥ 29 的应用不能执行自己数据目录里的程序，
+// 随包的 bash、git、tmux 等全都起不来（Termux 停在 28 是同一个原因）。
+def phoneFull = (project.findProperty('phoneFull') ?: 'false').toBoolean()
 
 android {
     namespace 'phone.polaris.app'
@@ -10,9 +18,11 @@ android {
     defaultConfig {
         applicationId 'phone.polaris.app'
         minSdk 26
-        targetSdk 35
+        targetSdk phoneFull ? 28 : 35
         versionCode 120400
         versionName '12.4.0'
+        // 页面与原生壳都靠它判断是不是完整版（R.bool.phone_full）
+        resValue 'bool', 'phone_full', phoneFull.toString()
     }
 
     signingConfigs {

@@ -16,7 +16,9 @@
     "mock": "node dev/mock-model.mjs",
     "companion": "node computer/companion.mjs",
     "toolbox": "node scripts/build-toolbox.mjs",
-    "apk": "node scripts/build-apk.mjs"
+    "apk": "node scripts/build-apk.mjs",
+    "apk:full": "node scripts/build-apk.mjs --full",
+    "apk:all": "node scripts/build-apk.mjs && node scripts/build-apk.mjs --full"
   },
   "dependencies": {
     "react": "^18.3.1",
