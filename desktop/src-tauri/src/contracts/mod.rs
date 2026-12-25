@@ -457,7 +457,83 @@ pub trait Storage: Send + Sync {
 
     /// 事务支持（预审 medium#8："同事务"红线需要）
     fn begin(&self) -> Result<Box<dyn Transaction + '_>, String>;
+
+    // ------------------------------------------------------------------
+    // KV v2（2026-12 全局记忆/同步，docs/global-memory-kv-sync-spec.md §4）
+    //
+    // 带版本元数据的键读写：`updated_at` 为毫秒时间戳，0 表示「迁移前的历史
+    // 数据」（时间未知，在任何远端记录面前让位）。默认实现返回不支持，
+    // 仅 SqliteStorage 覆写；旧实现不受影响。
+    // ------------------------------------------------------------------
+
+    /// 带时间戳写入（同步回放与记忆条目用：行时间戳由调用方给定）
+    fn kv_put(&self, _domain: &str, _record: &KvRecord) -> Result<(), String> {
+        Err("当前存储不支持 kv_put（KV v2 未实现）".into())
+    }
+
+    /// 批量读（顺序与 `keys` 一致；不存在/已删为 None）
+    fn kv_get_many(
+        &self,
+        _domain: &str,
+        _keys: &[String],
+    ) -> Result<Vec<Option<KvRecord>>, String> {
+        Err("当前存储不支持 kv_get_many（KV v2 未实现）".into())
+    }
+
+    /// 变更流：`prefix` 前缀下的活键与墓碑，按时间升序。
+    /// `since == 0` 为全量（含 `updated_at == 0` 的历史数据）。
+    fn kv_scan(
+        &self,
+        _domain: &str,
+        _prefix: &str,
+        _since: u64,
+        _limit: usize,
+    ) -> Result<Vec<KvChange>, String> {
+        Err("当前存储不支持 kv_scan（KV v2 未实现）".into())
+    }
+
+    /// 批量应用远端变更（时间戳裁决：严格大于才覆盖），单事务 + 单条审计。
+    fn kv_apply(
+        &self,
+        _domain: &str,
+        _records: &[KvRecord],
+        _deletes: &[KvChange],
+        _audit: &AuditEntry,
+    ) -> Result<KvApplyStats, String> {
+        Err("当前存储不支持 kv_apply（KV v2 未实现）".into())
+    }
 }
+
+/// KV v2：带时间戳的键记录（`updated_at` 毫秒时间戳，0 = 历史数据）
+#[derive(Debug, Clone, PartialEq)]
+pub struct KvRecord {
+    pub key: String,
+    pub value: Value,
+    pub updated_at: u64,
+}
+
+/// KV v2：变更流条目。`deleted_at` 为 None 表示活键（`updated_at` 为数据变更时间）；
+/// 为 Some 表示墓碑（`updated_at` 与之相等）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct KvChange {
+    pub key: String,
+    pub updated_at: u64,
+    pub deleted_at: Option<u64>,
+}
+
+/// KV v2：一次批量应用的统计
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KvApplyStats {
+    /// 被远端覆盖/新建的记录数
+    pub applied: usize,
+    /// 因本地时间戳不小于来者而跳过的记录数
+    pub skipped: usize,
+    /// 被远端墓碑删除的键数
+    pub deleted: usize,
+}
+
+/// KV v2：墓碑保留期（毫秒）。超过后由后续删除操作惰性清理。
+pub const KV_TOMBSTONE_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// 存储事务（审计与业务写同库同事务）
 pub trait Transaction: Send {

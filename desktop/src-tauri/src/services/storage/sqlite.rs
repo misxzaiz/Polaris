@@ -28,14 +28,74 @@
 //! - **FTS 无查询路径**：`rebuild_fts` 重建索引但无 `Storage` 查询方法触达 FTS，
 //!   后续做全文检索时补（阶段 B 外待办）。
 
-use crate::contracts::{AuditEntry, Id, Item, Query, Storage, Transaction};
+use crate::contracts::{
+    AuditEntry, Id, Item, KvApplyStats, KvChange, KvRecord, KV_TOMBSTONE_TTL_MS, Query, Storage,
+    Transaction,
+};
 use rusqlite::params;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+/// KV v2 墓碑表（docs/global-memory-kv-sync-spec.md §4）：删除留墓碑供对端感知，
+/// 同键重新写入时清除；超过 `KV_TOMBSTONE_TTL_MS` 的墓碑由后续删除操作惰性清理。
+const TOMBSTONE_SCHEMA_SQL: &str = "
+    CREATE TABLE IF NOT EXISTS item_tombstones (
+        id          TEXT PRIMARY KEY,
+        deleted_at  INTEGER NOT NULL
+    );
+";
+
+/// 当前毫秒时间戳（KV v2 行时间戳；与 `chrono::Utc::now().timestamp_millis()` 同义）
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 前缀扫描的上界：`prefix + U+10FFFF}`。任何以 prefix 开头的键都落在
+/// `[prefix, 上界)` 内——走主键范围查询，既用得上索引，又不像 LIKE 那样
+/// 把键名里的 `_`/`%` 当通配符。
+fn prefix_upper_bound(prefix: &str) -> String {
+    format!("{prefix}\u{10FFFF}")
+}
+
+/// 某键的「生效时间戳」：活键取行 `updated_at`，墓碑取 `deleted_at`，取二者较大者
+/// （两者皆无则 0）。时间戳裁决统一拿它与来者比较。
+fn effective_ts(conn: &Connection, id: &str) -> Result<u64, String> {
+    let row_ts: Option<i64> = conn
+        .query_row(
+            "SELECT updated_at FROM items WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("查询行时间戳失败: {}", e))?;
+    let tomb_ts: Option<i64> = conn
+        .query_row(
+            "SELECT deleted_at FROM item_tombstones WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("查询墓碑失败: {}", e))?;
+    let row_ts = row_ts.unwrap_or(0).max(0) as u64;
+    let tomb_ts = tomb_ts.unwrap_or(0).max(0) as u64;
+    Ok(row_ts.max(tomb_ts))
+}
+
+/// 清理过期墓碑（惰性；失败不影响主流程）
+fn purge_expired_tombstones(conn: &Connection) {
+    let cutoff = now_ms().saturating_sub(KV_TOMBSTONE_TTL_MS) as i64;
+    let _ = conn.execute(
+        "DELETE FROM item_tombstones WHERE deleted_at < ?1",
+        params![cutoff],
+    );
+}
 
 /// 每域建表 SQL（items + domain_audit 内嵌同库）
 const SCHEMA_SQL: &str = "
@@ -107,7 +167,37 @@ impl SqliteStorage {
             .map_err(|e| format!("设置 journal_size_limit 失败: {}", e))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("建表失败: {}", e))?;
+        Self::migrate_kv_v2(&conn)?;
         Ok(conn)
+    }
+
+    /// KV v2 幂等迁移（每个域库执行）：`items` 增 `updated_at` 列（存量行记 0 =
+    /// 时间未知的历史数据）+ 时间戳索引 + 墓碑表。可重复执行，开销为一次
+    /// `PRAGMA table_info`。
+    fn migrate_kv_v2(conn: &Connection) -> Result<(), String> {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(items)")
+            .map_err(|e| format!("读取 items 表结构失败: {}", e))?;
+        let has_updated_at = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("读取 items 表结构失败: {}", e))?
+            .filter_map(Result::ok)
+            .any(|name| name == "updated_at");
+        drop(stmt);
+        if !has_updated_at {
+            conn.execute(
+                "ALTER TABLE items ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("items 增 updated_at 列失败: {}", e))?;
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_items_updated_at ON items(updated_at);",
+        )
+        .map_err(|e| format!("建 updated_at 索引失败: {}", e))?;
+        conn.execute_batch(TOMBSTONE_SCHEMA_SQL)
+            .map_err(|e| format!("建墓碑表失败: {}", e))?;
+        Ok(())
     }
 
     /// 取得（或懒创建）一个域的连接，并执行操作。
@@ -279,6 +369,19 @@ impl SqliteStorage {
                 .map_err(|e| format!("审计计数失败: {}", e))
         })
     }
+
+    /// 删行 + 写墓碑 + 惰性清理过期墓碑（连接池与事务两条删除路径共用）
+    fn delete_with_tombstone(conn: &Connection, id: &str) -> Result<(), String> {
+        conn.execute("DELETE FROM items WHERE id = ?1", params![id])
+            .map_err(|e| format!("删除失败: {}", e))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO item_tombstones (id, deleted_at) VALUES (?1, ?2)",
+            params![id, now_ms() as i64],
+        )
+        .map_err(|e| format!("写墓碑失败: {}", e))?;
+        purge_expired_tombstones(conn);
+        Ok(())
+    }
 }
 
 impl Storage for SqliteStorage {
@@ -293,12 +396,19 @@ impl Storage for SqliteStorage {
         let id_str = &item.id.0;
         let data_json =
             serde_json::to_string(&item.data).map_err(|e| format!("序列化失败: {}", e))?;
+        let ts = now_ms() as i64;
         self.with_conn(domain, |conn| {
+            // KV v2：写入即盖时间戳，并清掉同键墓碑（墓碑只约束「已删除」的键）
             conn.execute(
-                "INSERT OR REPLACE INTO items (id, data) VALUES (?1, ?2)",
-                params![id_str, data_json],
+                "INSERT OR REPLACE INTO items (id, data, updated_at) VALUES (?1, ?2, ?3)",
+                params![id_str, data_json, ts],
             )
             .map_err(|e| format!("写入失败: {}", e))?;
+            conn.execute(
+                "DELETE FROM item_tombstones WHERE id = ?1",
+                params![id_str],
+            )
+            .map_err(|e| format!("清理墓碑失败: {}", e))?;
             Ok(())
         })?;
         Ok(item.id.clone())
@@ -369,10 +479,183 @@ impl Storage for SqliteStorage {
 
     fn delete(&self, domain: &str, id: &Id) -> Result<(), String> {
         self.with_conn(domain, |conn| {
-            conn.execute("DELETE FROM items WHERE id = ?1", params![id.0])
-                .map_err(|e| format!("删除失败: {}", e))?;
+            Self::delete_with_tombstone(conn, &id.0)
+        })
+    }
+
+    // ---- KV v2（docs/global-memory-kv-sync-spec.md §4）----
+
+    fn kv_put(&self, domain: &str, record: &KvRecord) -> Result<(), String> {
+        let data = serde_json::to_string(&record.value)
+            .map_err(|e| format!("序列化失败: {}", e))?;
+        self.with_conn(domain, |conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO items (id, data, updated_at) VALUES (?1, ?2, ?3)",
+                params![record.key, data, record.updated_at as i64],
+            )
+            .map_err(|e| format!("写入失败: {}", e))?;
+            conn.execute(
+                "DELETE FROM item_tombstones WHERE id = ?1",
+                params![record.key],
+            )
+            .map_err(|e| format!("清理墓碑失败: {}", e))?;
             Ok(())
         })
+    }
+
+    fn kv_get_many(
+        &self,
+        domain: &str,
+        keys: &[String],
+    ) -> Result<Vec<Option<KvRecord>>, String> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        // SQLite 变量个数有上限（旧版 999），分块查询后按入参顺序回填
+        const CHUNK: usize = 500;
+        let mut found: HashMap<String, KvRecord> = HashMap::with_capacity(keys.len());
+        for chunk in keys.chunks(CHUNK) {
+            self.with_conn(domain, |conn| {
+                let placeholders: Vec<String> =
+                    (1..=chunk.len()).map(|i| format!("?{i}")).collect();
+                let sql = format!(
+                    "SELECT id, data, updated_at FROM items WHERE id IN ({})",
+                    placeholders.join(", ")
+                );
+                let mut stmt = conn
+                    .prepare_cached(&sql)
+                    .map_err(|e| format!("准备批量查询失败: {}", e))?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
+                        let id: String = row.get(0)?;
+                        let data: String = row.get(1)?;
+                        let ts: i64 = row.get(2)?;
+                        Ok((id, data, ts))
+                    })
+                    .map_err(|e| format!("批量查询失败: {}", e))?;
+                for row in rows {
+                    let (id, data, ts) = row.map_err(|e| format!("读取行失败: {}", e))?;
+                    let value = serde_json::from_str(&data)
+                        .map_err(|e| format!("反序列化失败: {}", e))?;
+                    found.insert(
+                        id.clone(),
+                        KvRecord {
+                            key: id,
+                            value,
+                            updated_at: ts.max(0) as u64,
+                        },
+                    );
+                }
+                Ok(())
+            })?;
+        }
+        Ok(keys
+            .iter()
+            .map(|k| found.get(k).cloned())
+            .collect())
+    }
+
+    fn kv_scan(
+        &self,
+        domain: &str,
+        prefix: &str,
+        since: u64,
+        limit: usize,
+    ) -> Result<Vec<KvChange>, String> {
+        let upper = prefix_upper_bound(prefix);
+        let since_i = since as i64;
+        let limit_i = limit as i64;
+        self.with_conn(domain, |conn| {
+            // since == 0 → 全量（含 updated_at=0 的历史数据）；否则只取 updated_at > since
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT id, updated_at, deleted_at FROM (
+                        SELECT id, updated_at, NULL AS deleted_at FROM items
+                         WHERE id >= ?1 AND id < ?2 AND (updated_at > ?3 OR ?3 = 0)
+                        UNION ALL
+                        SELECT id, deleted_at, deleted_at FROM item_tombstones
+                         WHERE id >= ?1 AND id < ?2 AND deleted_at > ?3
+                     ) ORDER BY updated_at ASC, id ASC LIMIT ?4",
+                )
+                .map_err(|e| format!("准备变更流查询失败: {}", e))?;
+            let rows = stmt
+                .query_map(params![prefix, upper, since_i, limit_i], |row| {
+                    let id: String = row.get(0)?;
+                    let ts: i64 = row.get(1)?;
+                    let deleted: Option<i64> = row.get(2)?;
+                    Ok(KvChange {
+                        key: id,
+                        updated_at: ts.max(0) as u64,
+                        deleted_at: deleted.map(|d| d.max(0) as u64),
+                    })
+                })
+                .map_err(|e| format!("变更流查询失败: {}", e))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(|e| format!("读取行失败: {}", e))?);
+            }
+            Ok(out)
+        })
+    }
+
+    fn kv_apply(
+        &self,
+        domain: &str,
+        records: &[KvRecord],
+        deletes: &[KvChange],
+        audit: &AuditEntry,
+    ) -> Result<KvApplyStats, String> {
+        // 单事务：业务写与审计同连接同事务（契约红线）；审计只记一条，避免
+        // 同步回放把 domain_audit 写爆
+        let mut txn = SqliteTransaction {
+            storage: self,
+            conns: HashMap::new(),
+            finished: false,
+        };
+        let mut stats = KvApplyStats::default();
+        {
+            let conn = txn.tx_conn(domain)?;
+            for rec in records {
+                let local = effective_ts(conn, &rec.key)?;
+                if rec.updated_at <= local {
+                    stats.skipped += 1;
+                    continue;
+                }
+                let data = serde_json::to_string(&rec.value)
+                    .map_err(|e| format!("序列化失败: {}", e))?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO items (id, data, updated_at) VALUES (?1, ?2, ?3)",
+                    params![rec.key, data, rec.updated_at as i64],
+                )
+                .map_err(|e| format!("应用记录失败: {}", e))?;
+                conn.execute(
+                    "DELETE FROM item_tombstones WHERE id = ?1",
+                    params![rec.key],
+                )
+                .map_err(|e| format!("清理墓碑失败: {}", e))?;
+                stats.applied += 1;
+            }
+            for del in deletes {
+                let deleted_at = del.deleted_at.unwrap_or(del.updated_at);
+                let local = effective_ts(conn, &del.key)?;
+                if deleted_at <= local {
+                    continue;
+                }
+                conn.execute("DELETE FROM items WHERE id = ?1", params![del.key])
+                    .map_err(|e| format!("删除失败: {}", e))?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO item_tombstones (id, deleted_at) VALUES (?1, ?2)",
+                    params![del.key, deleted_at as i64],
+                )
+                .map_err(|e| format!("写墓碑失败: {}", e))?;
+                stats.deleted += 1;
+            }
+        }
+        if stats.applied + stats.deleted > 0 {
+            txn.append_audit(domain, audit)?;
+        }
+        txn.commit()?;
+        Ok(stats)
     }
 
     /// 开启一场真实事务（`BEGIN IMMEDIATE`）。
@@ -472,21 +755,25 @@ impl Transaction for SqliteTransaction<'_> {
         let conn = self.tx_conn(domain)?;
         let data = serde_json::to_string(&item.data)
             .map_err(|e| format!("序列化业务数据失败: {}", e))?;
+        // KV v2：盖时间戳并清同键墓碑
         conn.execute(
-            "INSERT INTO items (id, data) VALUES (?1, ?2)
-             ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-            params![item.id.0, data],
+            "INSERT INTO items (id, data, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
+            params![item.id.0, data, now_ms() as i64],
         )
         .map_err(|e| format!("事务业务写失败: {}", e))?;
+        conn.execute(
+            "DELETE FROM item_tombstones WHERE id = ?1",
+            params![item.id.0],
+        )
+        .map_err(|e| format!("事务清理墓碑失败: {}", e))?;
         Ok(item.id.clone())
     }
 
     fn delete(&mut self, domain: &str, id: &Id) -> Result<(), String> {
-        // 同一事务连接上的业务删 → 与 append_audit 同事务
+        // 同一事务连接上的业务删（删行 + 墓碑）→ 与 append_audit 同事务
         let conn = self.tx_conn(domain)?;
-        conn.execute("DELETE FROM items WHERE id = ?1", params![id.0])
-            .map_err(|e| format!("事务业务删失败: {}", e))?;
-        Ok(())
+        SqliteStorage::delete_with_tombstone(conn, &id.0)
     }
 }
 
@@ -895,5 +1182,179 @@ mod tests {
             })
             .unwrap();
         assert_eq!(audit, 0, "审计应已回滚（同事务，不留残留）");
+    }
+
+    // ---- KV v2（docs/global-memory-kv-sync-spec.md §4）----
+
+    fn kv_audit(storage: &SqliteStorage, domain: &str) -> i64 {
+        audit_count(storage, domain)
+    }
+
+    #[test]
+    fn kv_v2_migration_is_idempotent_and_legacy_rows_get_zero_ts() {
+        let (tmp, storage) = setup_storage();
+        let db = tmp.join("stores").join("legacy.db");
+        // 模拟迁移前的库：只有 (id, data) 两列的 items 表 + 一行历史数据
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE items (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                 INSERT INTO items (id, data) VALUES ('old.key', '\"legacy\"');",
+            )
+            .unwrap();
+        }
+        let rec = storage.kv_get_many("legacy", &["old.key".to_string()]).unwrap();
+        assert_eq!(rec[0].as_ref().unwrap().updated_at, 0, "存量行时间戳应记 0（时间未知）");
+        assert_eq!(rec[0].as_ref().unwrap().value, serde_json::json!("legacy"));
+        // 再次打开（迁移重复执行）不应报错
+        let storage2 = SqliteStorage::new(&tmp).unwrap();
+        let rec2 = storage2.kv_get_many("legacy", &["old.key".to_string()]).unwrap();
+        assert_eq!(rec2[0].as_ref().unwrap().updated_at, 0);
+    }
+
+    #[test]
+    fn kv_v2_store_stamps_time_and_clears_tombstone() {
+        let (_tmp, storage) = setup_storage();
+        let before = now_ms();
+        storage
+            .store("kvts", &Item { id: Id("a".into()), data: serde_json::json!(1) })
+            .unwrap();
+        let rec = storage.kv_get_many("kvts", &["a".to_string()]).unwrap().remove(0).unwrap();
+        assert!(rec.updated_at >= before, "store 应盖当前时间戳");
+
+        storage.delete("kvts", &Id("a".into())).unwrap();
+        assert!(storage.kv_get_many("kvts", &["a".to_string()]).unwrap()[0].is_none());
+        let changes = storage.kv_scan("kvts", "", 0, 100).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].key, "a");
+        assert!(changes[0].deleted_at.is_some(), "删除应留墓碑");
+
+        // 同键重写 → 墓碑清除，scan 只剩活键
+        storage
+            .store("kvts", &Item { id: Id("a".into()), data: serde_json::json!(2) })
+            .unwrap();
+        let changes = storage.kv_scan("kvts", "", 0, 100).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].deleted_at.is_none(), "重写后墓碑应被清除");
+    }
+
+    #[test]
+    fn kv_v2_scan_prefix_and_since_semantics() {
+        let (_tmp, storage) = setup_storage();
+        for (k, ts) in [("foo.a", 10u64), ("foo.b.c", 20), ("foobar.x", 30), ("bar.a", 40)] {
+            storage
+                .kv_put(
+                    "kvscan",
+                    &KvRecord {
+                        key: k.to_string(),
+                        value: serde_json::json!(ts),
+                        updated_at: ts,
+                    },
+                )
+                .unwrap();
+        }
+        // 前缀范围查询：foo. 命中 foo.a / foo.b.c，不含 foobar.x（LIKE 'foo%' 会误伤）
+        let keys: Vec<String> = storage
+            .kv_scan("kvscan", "foo.", 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.key)
+            .collect();
+        assert_eq!(keys, vec!["foo.a".to_string(), "foo.b.c".to_string()]);
+        // since 过滤：只取时间戳严格大于 since 的记录，升序
+        let keys: Vec<String> = storage
+            .kv_scan("kvscan", "", 20, 100)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.key)
+            .collect();
+        assert_eq!(keys, vec!["foobar.x".to_string(), "bar.a".to_string()]);
+        // 键名里的下划线不被当通配符
+        storage
+            .kv_put(
+                "kvscan",
+                &KvRecord {
+                    key: "a_b.x".to_string(),
+                    value: serde_json::json!(1),
+                    updated_at: 50,
+                },
+            )
+            .unwrap();
+        storage
+            .kv_put(
+                "kvscan",
+                &KvRecord {
+                    key: "axb.x".to_string(),
+                    value: serde_json::json!(1),
+                    updated_at: 51,
+                },
+            )
+            .unwrap();
+        let keys: Vec<String> = storage
+            .kv_scan("kvscan", "a_b.", 0, 100)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.key)
+            .collect();
+        assert_eq!(keys, vec!["a_b.x".to_string()]);
+    }
+
+    #[test]
+    fn kv_v2_get_many_preserves_order_and_handles_underscore_keys() {
+        let (_tmp, storage) = setup_storage();
+        for k in ["k_1", "k%2"] {
+            storage
+                .kv_put(
+                    "kvmany",
+                    &KvRecord { key: k.to_string(), value: serde_json::json!(k), updated_at: 1 },
+                )
+                .unwrap();
+        }
+        let out = storage
+            .kv_get_many("kvmany", &["k%2".to_string(), "missing".to_string(), "k_1".to_string()])
+            .unwrap();
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].as_ref().unwrap().value, serde_json::json!("k%2"));
+        assert!(out[1].is_none());
+        assert_eq!(out[2].as_ref().unwrap().value, serde_json::json!("k_1"));
+    }
+
+    #[test]
+    fn kv_v2_apply_lww_strictly_greater_and_single_audit() {
+        let (_tmp, storage) = setup_storage();
+        let entry = make_entry();
+        let rec = |key: &str, v: u64, ts: u64| KvRecord {
+            key: key.to_string(),
+            value: serde_json::json!(v),
+            updated_at: ts,
+        };
+        // 新建
+        let s = storage.kv_apply("kvlww", &[rec("a", 1, 100)], &[], &entry).unwrap();
+        assert_eq!((s.applied, s.skipped, s.deleted), (1, 0, 0));
+        // 来者更旧 → 跳过；相等也跳过（严格大于）
+        let s = storage.kv_apply("kvlww", &[rec("a", 2, 99), rec("a", 3, 100)], &[], &entry).unwrap();
+        assert_eq!((s.applied, s.skipped, s.deleted), (0, 2, 0));
+        assert_eq!(storage.kv_get_many("kvlww", &["a".to_string()]).unwrap()[0]
+            .as_ref().unwrap().value, serde_json::json!(1));
+        // 来者更新 → 覆盖
+        let s = storage.kv_apply("kvlww", &[rec("a", 4, 101)], &[], &entry).unwrap();
+        assert_eq!(s.applied, 1);
+        // 全部跳过的一批不记审计；有变更的批只记一条
+        let audit_after_skip = kv_audit(&storage, "kvlww");
+        assert_eq!(audit_after_skip, 2, "两次有变更的批各一条审计，跳过批不记");
+        // 远端墓碑：更旧的墓碑不生效，更新的生效并删除本地行
+        let del = |ts: u64| KvChange { key: "a".to_string(), updated_at: ts, deleted_at: Some(ts) };
+        let s = storage.kv_apply("kvlww", &[], &[del(101)], &entry).unwrap();
+        assert_eq!(s.deleted, 0, "墓碑时间戳不大于本地 → 不删");
+        let s = storage.kv_apply("kvlww", &[], &[del(102)], &entry).unwrap();
+        assert_eq!(s.deleted, 1);
+        assert!(storage.kv_get_many("kvlww", &["a".to_string()]).unwrap()[0].is_none());
+        // 更新的墓碑挡住更旧的记录重建；更新的记录则清除墓碑
+        let s = storage.kv_apply("kvlww", &[rec("a", 5, 101)], &[], &entry).unwrap();
+        assert_eq!(s.skipped, 1, "墓碑(102) 新于来者(101) → 不应复活");
+        let s = storage.kv_apply("kvlww", &[rec("a", 6, 103)], &[], &entry).unwrap();
+        assert_eq!(s.applied, 1);
+        let changes = storage.kv_scan("kvlww", "", 0, 100).unwrap();
+        assert!(changes.iter().all(|c| c.deleted_at.is_none()), "复活后墓碑应清除");
     }
 }
