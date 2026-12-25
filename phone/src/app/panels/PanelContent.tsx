@@ -9,6 +9,7 @@ import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { HtmlPreviewCard } from '../HtmlPreviewCard.tsx';
 import { SandboxedAppFrame } from '../SandboxedAppFrame.tsx';
+import { StudyPacksView } from '../StudyPacksView.tsx';
 import type { PluginManifest } from '../../core/plugins.ts';
 import type { ArtifactDoc } from '../../core/types.ts';
 import {
@@ -262,10 +263,10 @@ export function PluginPanelView({
   );
 }
 
-/** HTML 应用架与共享模板库面板 */
+/** HTML 应用架、共享模板与学习主题包面板（默认悬浮打开，支持一键进入演播室） */
 export function AppsShelfPanel(): React.JSX.Element {
   const artifacts = useStore(app.store, (s) => s.artifacts);
-  const [tab, setTab] = useState<'apps' | 'templates'>('apps');
+  const [tab, setTab] = useState<'apps' | 'templates' | 'packs'>('apps');
   const [q, setQ] = useState('');
   const [activeApp, setActiveApp] = useState<ArtifactDoc | null>(null);
   const [customTemplates, setCustomTemplates] = useState<StudyTemplate[]>([]);
@@ -338,20 +339,19 @@ export function AppsShelfPanel(): React.JSX.Element {
           </Button>
           <Button
             small
-            variant="soft"
+            variant="primary"
             onClick={() => {
-              app.updateSettings({
-                ui: { ...app.state.settings.ui, dockPanelId: `app:${activeApp.id}` },
-                galleryDock: {
-                  ...app.state.settings.galleryDock,
-                  position: app.state.settings.galleryDock.position === 'hidden' ? 'floating' : app.state.settings.galleryDock.position,
-                  collapsed: false,
-                },
+              app.closePanelHub();
+              void app.openFloatingInteractivePanel({
+                title: activeApp.title,
+                html: activeApp.html,
+                appId: activeApp.id,
+                templateId: activeApp.templateId,
+                initialData: activeApp.templateData,
               });
-              app.toast('已停靠到主屏悬浮/停靠区', 'info');
             }}
           >
-            停靠
+            悬浮打开
           </Button>
         </div>
         <HtmlPreviewCard
@@ -361,6 +361,7 @@ export function AppsShelfPanel(): React.JSX.Element {
           appId={activeApp.id}
           templateId={activeApp.templateId}
           initialData={activeApp.templateData}
+          forceInline
         />
       </div>
     );
@@ -415,6 +416,7 @@ export function AppsShelfPanel(): React.JSX.Element {
           height={420}
           templateId={previewTpl.templateId}
           initialData={previewTpl.initialData}
+          forceInline
         />
       </div>
     );
@@ -440,14 +442,27 @@ export function AppsShelfPanel(): React.JSX.Element {
           </div>
         )}
       </div>
-      <button
-        type="button"
-        className="pp-mini-btn on"
-        data-testid={`apps-tpl-try-${t.id}`}
-        onClick={() => void tryTemplate(t.id, t.sampleTitle, t.sampleData, t.sampleChallenge)}
-      >
-        秒试玩
-      </button>
+      <div className="pp-row" style={{ gap: 4, flexShrink: 0 }}>
+        <button
+          type="button"
+          className="pp-mini-btn on"
+          data-testid={`apps-tpl-float-${t.id}`}
+          onClick={async () => {
+            app.closePanelHub();
+            await app.previewStudyTemplate(t.id, t.sampleTitle, t.sampleChallenge, t.sampleData, { target: 'floating' });
+          }}
+        >
+          悬浮开
+        </button>
+        <button
+          type="button"
+          className="pp-mini-btn"
+          data-testid={`apps-tpl-try-${t.id}`}
+          onClick={() => void tryTemplate(t.id, t.sampleTitle, t.sampleData, t.sampleChallenge)}
+        >
+          预览
+        </button>
+      </div>
     </div>
   );
 
@@ -459,7 +474,7 @@ export function AppsShelfPanel(): React.JSX.Element {
           className={`pp-mini-btn${tab === 'apps' ? ' on' : ''}`}
           onClick={() => setTab('apps')}
         >
-          已保存应用（{artifacts.length}）
+          应用（{artifacts.length}）
         </button>
         <button
           type="button"
@@ -467,30 +482,53 @@ export function AppsShelfPanel(): React.JSX.Element {
           data-testid="apps-templates-tab"
           onClick={() => setTab('templates')}
         >
-          模板库（{ALL_BUILTIN_TEMPLATES.length + customTemplates.length}）
+          模板与仿真（{ALL_BUILTIN_TEMPLATES.length + customTemplates.length}）
+        </button>
+        <button
+          type="button"
+          className={`pp-mini-btn${tab === 'packs' ? ' on' : ''}`}
+          data-testid="apps-packs-tab"
+          onClick={() => setTab('packs')}
+        >
+          学习主题包
         </button>
         <span className="pp-grow" />
-        <Button
-          small
-          variant="primary"
+        <button
+          type="button"
+          className="pp-mini-btn on"
+          data-testid="apps-open-studio-btn"
           onClick={() => {
             app.closePanelHub();
-            window.dispatchEvent(new CustomEvent('polaris:ask', { detail: '请帮我用 render_html 做一个实用的手机交互面板：' }));
+            app.toggleStudyMode(true);
           }}
         >
-          让 AI 做一个
-        </Button>
+          打开演播室
+        </button>
       </div>
-      <div className="pp-row">
-        <input
-          className="pp-input pp-input-block pp-grow"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder={tab === 'apps' ? '搜索已保存的交互应用…' : '搜索内置或自定义模板…'}
-        />
-      </div>
+      {tab !== 'packs' && (
+        <div className="pp-row">
+          <input
+            className="pp-input pp-input-block pp-grow"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={tab === 'apps' ? '搜索已保存的交互应用…' : '搜索内置或自定义模板…'}
+          />
+          <Button
+            small
+            variant="primary"
+            onClick={() => {
+              app.closePanelHub();
+              window.dispatchEvent(new CustomEvent('polaris:ask', { detail: '请帮我用 render_html 做一个实用的手机交互面板：' }));
+            }}
+          >
+            让 AI 做
+          </Button>
+        </div>
+      )}
 
-      {tab === 'apps' ? (
+      {tab === 'packs' ? (
+        <StudyPacksView launchTarget="floating" onCloseHost={() => app.closePanelHub()} />
+      ) : tab === 'apps' ? (
         filtered.length === 0 ? (
           <div className="pp-card pp-muted">
             应用架目前为空。对 AI 说「帮我做一个表格/清单/看板/计算器交互面板」，或切到「模板库」一键秒开体验。

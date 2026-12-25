@@ -418,11 +418,15 @@ export interface CustomSlashCommand {
   params?: Record<string, unknown>;
 }
 
+export type InteractivePanelMode = 'floating' | 'inline' | 'studio';
+
 /** 界面与面板参数 */
 export interface UiConfig {
   composerMinPx: number;
   composerMaxPx: number;
   defaultCardHeight: number;
+  /** 交互面板默认呈现形态：floating=默认悬浮窗+悬浮球折叠，inline=内嵌消息流，studio=上下演播室 */
+  interactivePanelMode: InteractivePanelMode;
   toolOutputPreviewChars: number;
   stickyScrollPx: number;
   maxArtifacts: number;
@@ -694,6 +698,7 @@ export const DEFAULT_UI: UiConfig = {
   composerMinPx: 68,
   composerMaxPx: 220,
   defaultCardHeight: 280,
+  interactivePanelMode: 'floating',
   toolOutputPreviewChars: 4_000,
   stickyScrollPx: 96,
   maxArtifacts: 100,
@@ -1365,10 +1370,17 @@ export function normalizeSettings(raw: unknown): Settings {
         .slice(0, 30)
     : [];
 
+  const rawIpMode = str(u.interactivePanelMode, DEFAULT_UI.interactivePanelMode);
+  const interactivePanelMode: InteractivePanelMode =
+    rawIpMode === 'floating' || rawIpMode === 'inline' || rawIpMode === 'studio'
+      ? rawIpMode
+      : DEFAULT_UI.interactivePanelMode;
+
   const ui: UiConfig = {
     composerMinPx: Math.round(clamp(num(u.composerMinPx, DEFAULT_UI.composerMinPx), 44, 160)),
     composerMaxPx: Math.round(clamp(num(u.composerMaxPx, DEFAULT_UI.composerMaxPx), 120, 420)),
     defaultCardHeight: Math.round(clamp(num(u.defaultCardHeight, DEFAULT_UI.defaultCardHeight), 140, 720)),
+    interactivePanelMode,
     toolOutputPreviewChars: Math.round(clamp(num(u.toolOutputPreviewChars, DEFAULT_UI.toolOutputPreviewChars), 500, 40_000)),
     stickyScrollPx: Math.round(clamp(num(u.stickyScrollPx, DEFAULT_UI.stickyScrollPx), 24, 300)),
     maxArtifacts: Math.round(clamp(num(u.maxArtifacts, DEFAULT_UI.maxArtifacts), 10, 500)),

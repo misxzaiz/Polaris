@@ -220,7 +220,7 @@ export function useIframeBridge(
         return;
       }
 
-      // ---------- 共视演播台静默双向感知（普通交互面板复用演播台模板时不污染演播台遥测） ----------
+      // ---------- 演播台 & 悬浮交互面板统一静默双向感知 ----------
       if (type === 'polaris:study-report') {
         const snap = d.snapshot && typeof d.snapshot === 'object' && !Array.isArray(d.snapshot)
           ? (d.snapshot as Record<string, unknown>)
@@ -230,7 +230,7 @@ export function useIframeBridge(
           stateRef.current = { ...stateRef.current, ...snap };
           if (effectivePanelId) panelRuntime.updateSnapshot(effectivePanelId, stateRef.current);
         }
-        if (effectivePanelId === 'study:stage') {
+        if (effectivePanelId === 'study:stage' || effectivePanelId === 'floating:stage') {
           void app.reportStudyTelemetry(snap, actText);
         }
         return;

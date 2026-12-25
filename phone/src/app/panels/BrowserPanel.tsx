@@ -7,9 +7,39 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import type { BrowserViewMode } from '../../core/browser.ts';
+import {
+  CLICK_SLOP,
+  EDGE_PAD,
+  clampPos,
+  nearEdge,
+  snapPos,
+  type OrbPt,
+} from '../../core/floating-orbs.ts';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { Button, Icon, IconButton } from '../ui.tsx';
+
+const WEBB_ORB_SIZE = 46;
+const WEBB_ORB_TUCK_MS = 2500;
+const WEBB_ORB_TUCK_RATIO = 0.35;
+const WEBB_ORB_POS_KEY = 'polaris-phone.webb-orb.pos.v1';
+
+function loadWebbOrbPos(vw: number, vh: number): OrbPt {
+  const def = clampPos({ x: vw - EDGE_PAD - WEBB_ORB_SIZE / 2, y: Math.round(vh * 0.52) }, WEBB_ORB_SIZE, vw, vh);
+  try {
+    const raw = localStorage.getItem(WEBB_ORB_POS_KEY);
+    if (!raw) return def;
+    const p = JSON.parse(raw) as Partial<OrbPt>;
+    if (typeof p.x === 'number' && Number.isFinite(p.x) && typeof p.y === 'number' && Number.isFinite(p.y)) {
+      return clampPos({ x: p.x, y: p.y }, WEBB_ORB_SIZE, vw, vh);
+    }
+  } catch { /* ignore */ }
+  return def;
+}
+
+function saveWebbOrbPos(p: OrbPt): void {
+  try { localStorage.setItem(WEBB_ORB_POS_KEY, JSON.stringify(p)); } catch { /* ignore */ }
+}
 
 const QUICK_SITES = [
   { label: 'B 站首页', url: 'https://www.bilibili.com', ua: 'desktop' as const },
@@ -45,11 +75,21 @@ export function WebBrowserDock(): React.JSX.Element | null {
   });
   const [topH, setTopH] = useState<number>(0);
   const [dragging, setDragging] = useState(false);
+  const [orbPos, setOrbPos] = useState<OrbPt>(() =>
+    loadWebbOrbPos(typeof window !== 'undefined' ? window.innerWidth : 390, typeof window !== 'undefined' ? window.innerHeight : 844),
+  );
+  const [orbTucked, setOrbTucked] = useState(false);
+  const [orbMenuOpen, setOrbMenuOpen] = useState(false);
 
   const posRef = useRef(pos);
   posRef.current = pos;
   const sizeRef = useRef(size);
   sizeRef.current = size;
+  const orbPosRef = useRef(orbPos);
+  orbPosRef.current = orbPos;
+  const orbDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean; longPressed: boolean } | null>(null);
+  const orbLongTimerRef = useRef<number | undefined>(undefined);
+  const orbTuckTimerRef = useRef<number | undefined>(undefined);
   const modeBeforeLandRef = useRef<BrowserViewMode | null>(null);
   const dragRef = useRef<{ dx: number; dy: number; w: number; h: number } | null>(null);
   const resizeRef = useRef<{ sx: number; sy: number; sw: number; sh: number; left: number; top: number } | null>(null);
@@ -84,6 +124,7 @@ export function WebBrowserDock(): React.JSX.Element | null {
       const ny = Math.max(minY, Math.min(maxY, posRef.current.y));
       setSize({ w, h });
       setPos({ x: nx, y: ny });
+      setOrbPos((p) => clampPos(p, WEBB_ORB_SIZE, vw, vh));
     };
     window.addEventListener('resize', syncViewport);
     window.addEventListener('orientationchange', syncViewport);
@@ -92,6 +133,16 @@ export function WebBrowserDock(): React.JSX.Element | null {
       window.removeEventListener('orientationchange', syncViewport);
     };
   }, []);
+
+  useEffect(() => {
+    window.clearTimeout(orbTuckTimerRef.current);
+    if (!wb.visible || wb.mode !== 'collapsed' || orbMenuOpen || !nearEdge(orbPos, window.innerWidth)) {
+      setOrbTucked(false);
+      return;
+    }
+    orbTuckTimerRef.current = window.setTimeout(() => setOrbTucked(true), WEBB_ORB_TUCK_MS);
+    return () => window.clearTimeout(orbTuckTimerRef.current);
+  }, [wb.visible, wb.mode, orbMenuOpen, orbPos]);
 
   if (!wb.visible || !wb.url) return null;
 
@@ -212,6 +263,61 @@ export function WebBrowserDock(): React.JSX.Element | null {
     setDragging(false);
   };
 
+  const onOrbDown = (e: React.PointerEvent<HTMLButtonElement>): void => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.stopPropagation();
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    window.clearTimeout(orbTuckTimerRef.current);
+    window.clearTimeout(orbLongTimerRef.current);
+    setOrbTucked(false);
+    orbDragRef.current = { sx: e.clientX, sy: e.clientY, ox: orbPosRef.current.x, oy: orbPosRef.current.y, moved: false, longPressed: false };
+    orbLongTimerRef.current = window.setTimeout(() => {
+      const d = orbDragRef.current;
+      if (!d || d.moved) return;
+      d.longPressed = true;
+      setOrbMenuOpen(true);
+    }, 500);
+  };
+
+  const onOrbMove = (e: React.PointerEvent<HTMLButtonElement>): void => {
+    const d = orbDragRef.current;
+    if (!d) return;
+    const dx = e.clientX - d.sx;
+    const dy = e.clientY - d.sy;
+    if (!d.moved && Math.hypot(dx, dy) > CLICK_SLOP) {
+      d.moved = true;
+      window.clearTimeout(orbLongTimerRef.current);
+      setOrbMenuOpen(false);
+    }
+    if (d.moved) {
+      const next = clampPos({ x: d.ox + dx, y: d.oy + dy }, WEBB_ORB_SIZE, window.innerWidth, window.innerHeight);
+      orbPosRef.current = next;
+      setOrbPos(next);
+    }
+  };
+
+  const onOrbUp = (e: React.PointerEvent<HTMLButtonElement>): void => {
+    window.clearTimeout(orbLongTimerRef.current);
+    const d = orbDragRef.current;
+    orbDragRef.current = null;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    if (!d) return;
+    if (!d.moved && !d.longPressed) {
+      setOrbMenuOpen(false);
+      app.setWebBrowserMode(wb.preferredMode);
+      return;
+    }
+    if (d.moved) {
+      const snapped = snapPos(orbPosRef.current, WEBB_ORB_SIZE, window.innerWidth);
+      orbPosRef.current = snapped;
+      setOrbPos(snapped);
+      saveWebbOrbPos(snapped);
+    }
+  };
+
+  const orbOnRight = orbPos.x > (typeof window !== 'undefined' ? window.innerWidth : 390) / 2;
+  const orbTuckShift = orbTucked ? (orbOnRight ? Math.round(WEBB_ORB_SIZE * WEBB_ORB_TUCK_RATIO) : -Math.round(WEBB_ORB_SIZE * WEBB_ORB_TUCK_RATIO)) : 0;
+
   const floatingStyle = isFloating
     ? { left: pos.x, top: pos.y, width: size.w, height: size.h + (moreOpen ? 36 : 0) }
     : isTop && topH > 0
@@ -219,6 +325,51 @@ export function WebBrowserDock(): React.JSX.Element | null {
       : undefined;
 
   return (
+    <>
+      {isCollapsed && (
+        <div
+          className="pp-fold-orb-wrap"
+          style={{
+            left: orbPos.x - WEBB_ORB_SIZE / 2,
+            top: orbPos.y - WEBB_ORB_SIZE / 2,
+            transform: orbTuckShift ? `translateX(${orbTuckShift}px)` : undefined,
+          }}
+        >
+          <button
+            type="button"
+            className={`pp-fold-orb is-browser${orbTucked ? ' is-tucked' : ''}`}
+            data-testid="webb-collapsed-orb"
+            title={`${wb.title || wb.url}（点开轻浏览器 / 长按菜单）`}
+            aria-label="展开轻浏览器"
+            onPointerDown={onOrbDown}
+            onPointerMove={onOrbMove}
+            onPointerUp={onOrbUp}
+            onPointerCancel={onOrbUp}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setOrbMenuOpen((v) => !v);
+            }}
+          >
+            <Icon name="globe" size={18} />
+          </button>
+          {orbMenuOpen && (
+            <div className={`pp-fold-orb-menu${orbOnRight ? ' is-left' : ' is-right'}`} data-testid="webb-orb-menu">
+              <button type="button" className="pp-mini-btn on" onClick={() => { setOrbMenuOpen(false); app.setWebBrowserMode(wb.preferredMode); }}>
+                展开
+              </button>
+              <button type="button" className="pp-mini-btn" onClick={() => { setOrbMenuOpen(false); app.setWebBrowserMode('floating'); }}>
+                悬浮窗
+              </button>
+              <button type="button" className="pp-mini-btn" onClick={() => { setOrbMenuOpen(false); app.setWebBrowserMode('top'); }}>
+                置顶
+              </button>
+              <button type="button" className="pp-mini-btn danger" onClick={() => { setOrbMenuOpen(false); app.closeWebBrowser(); }}>
+                关闭
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     <section
       className={`pp-webb is-${wb.mode}${dragging ? ' is-dragging' : ''}`}
       data-testid="web-browser-dock"
@@ -358,6 +509,7 @@ export function WebBrowserDock(): React.JSX.Element | null {
         </div>
       )}
     </section>
+    </>
   );
 }
 

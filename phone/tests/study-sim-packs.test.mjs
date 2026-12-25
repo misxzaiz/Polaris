@@ -19,10 +19,13 @@ import {
 } from '../src/core/study-packs.ts';
 import {
   DEFAULT_STUDY_SETTINGS,
+  FLOATING_PANEL_ID,
   buildStudySystemPrompt,
   buildStudyTools,
   createStudyState,
+  deriveBadgeFromTelemetry,
 } from '../src/core/study.ts';
+import { panelRuntime } from '../src/core/panel-runtime.ts';
 import { buildSandboxedDocument } from '../src/core/htmltext.ts';
 import { normalizeSettings } from '../src/core/settings.ts';
 
@@ -216,5 +219,57 @@ describe('study v3 simulation engines & configurable study packs', () => {
     const delOut = await packTool.run({ action: 'delete_pack', packId: 'p_demo' });
     assert.ok(delOut.text.includes('已删除'));
     assert.equal((await loadStudyPacks(kv)).length, 0);
+  });
+
+  it('defaults interactivePanelMode to floating, derives orb badges from telemetry, and routes study_stage/study_control to floating:stage', async () => {
+    const def = normalizeSettings({});
+    assert.equal(def.ui.interactivePanelMode, 'floating');
+    assert.equal(normalizeSettings({ ui: { interactivePanelMode: 'studio' } }).ui.interactivePanelMode, 'studio');
+    assert.equal(normalizeSettings({ ui: { interactivePanelMode: 'bogus' } }).ui.interactivePanelMode, 'floating');
+
+    assert.deepEqual(deriveBadgeFromTelemetry({ kind: 'blueprint_sim', targetHit: true, passedWaves: 4, totalWaves: 4 }), { text: '✓', tone: 'ok' });
+    assert.deepEqual(deriveBadgeFromTelemetry({ kind: 'blueprint_sim', failedWave: '第2波', passedWaves: 1, totalWaves: 4 }), { text: '1/4', tone: 'bad' });
+    assert.deepEqual(deriveBadgeFromTelemetry({ kind: 'case_desk', health: 34, solved: false }), { text: '34%', tone: 'bad' });
+    assert.deepEqual(deriveBadgeFromTelemetry({ kind: 'roleplay_arena', clearedCount: 2, totalPoints: 4, concerns: ['异常'] }), { text: '2/4', tone: 'warn' });
+
+    const kv = createMemKv();
+    let studioOpened = false;
+    let floatedDoc = null;
+    const tools = buildStudyTools({
+      kv,
+      getCurrentSessionId: () => 's_float',
+      getStudySettings: () => ({ ...DEFAULT_STUDY_SETTINGS, style: 'sim' }),
+      ensureStudySession: async () => 's_float',
+      onStateUpdated: () => { studioOpened = true; },
+      onStageFloating: (doc) => { floatedDoc = doc; return true; },
+      getActiveStagePanelId: () => FLOATING_PANEL_ID,
+    });
+    const byName = new Map(tools.map((t) => [t.name, t]));
+    const stageRes = await byName.get('study_stage').run({
+      topic: '流量仿真',
+      title: '悬浮流水线',
+      templateId: 'flow_sim',
+      data: { nodes: [{ id: 'n1', label: '入口', speed: 3 }] },
+    });
+    assert.equal(studioOpened, false, '悬浮模式接管时不应强行撑开演播室');
+    assert.ok(floatedDoc && floatedDoc.title === '悬浮流水线');
+    assert.ok(stageRes.text.includes('悬浮交互面板'));
+
+    const floatCalls = [];
+    const unreg = panelRuntime.register({
+      id: FLOATING_PANEL_ID,
+      title: '悬浮交互面板',
+      kind: 'app',
+      actions: [{ name: 'injectSpike', description: '注入峰值' }],
+      getState: () => ({}),
+      invoke: async (action, params) => { floatCalls.push({ action, params }); return { ok: true }; },
+    });
+    try {
+      await byName.get('study_control').run({ action: 'injectSpike', params: { on: true } });
+      assert.equal(floatCalls.length, 1);
+      assert.equal(floatCalls[0].action, 'injectSpike');
+    } finally {
+      unreg();
+    }
   });
 });

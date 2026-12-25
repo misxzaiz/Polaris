@@ -12,13 +12,11 @@ import {
   BUILTIN_SIM_TEMPLATES,
   BUILTIN_STUDY_TEMPLATES,
   isSimPresetKind,
-  type StudyPresetKind,
 } from '../core/study-presets.ts';
 import {
   computePackStats,
   pickPrioritizedUnits,
   type StudyPack,
-  type StudyUnit,
 } from '../core/study-packs.ts';
 import { BUILTIN_PANEL_TEMPLATES } from '../core/panel-templates.ts';
 import { extractJsonStringField } from '../core/htmltext.ts';
@@ -26,23 +24,10 @@ import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { SandboxedAppFrame } from './SandboxedAppFrame.tsx';
 import { HtmlPreviewCard } from './HtmlPreviewCard.tsx';
+import { StudyPacksView, UNIT_STATUS_META } from './StudyPacksView.tsx';
 import { Button, Icon, IconButton, Sheet, Spinner } from './ui.tsx';
 
 const VISUAL_STUDY_TEMPLATES = BUILTIN_STUDY_TEMPLATES.filter((t) => !isSimPresetKind(t.id));
-
-const UNIT_STATUS_META: Record<StudyUnit['status'], { label: string; cls: string }> = {
-  weak: { label: '薄弱', cls: 'is-weak' },
-  learning: { label: '巩固中', cls: 'is-learning' },
-  new: { label: '未开始', cls: 'is-new' },
-  mastered: { label: '已掌握', cls: 'is-mastered' },
-};
-
-const QUICK_SIM_BTNS: Array<{ id: StudyPresetKind; label: string }> = [
-  { id: 'blueprint_sim', label: '蓝图压测' },
-  { id: 'case_desk', label: '现场排查' },
-  { id: 'flow_sim', label: '动态流' },
-  { id: 'roleplay_arena', label: '语音对戏' },
-];
 
 export function StudyStudio(): React.JSX.Element {
   const studyState = useStore(app.store, (s) => s.studyState);
@@ -64,13 +49,10 @@ export function StudyStudio(): React.JSX.Element {
   const [customTemplates, setCustomTemplates] = useState<StudyTemplate[]>([]);
   const [packs, setPacks] = useState<StudyPack[]>([]);
   const [activePackId, setActivePackId] = useState<string | null>(null);
-  const [importOpen, setImportOpen] = useState(false);
-  const [importText, setImportText] = useState('');
   const [saveId, setSaveId] = useState('');
   const [saveName, setSaveName] = useState('');
   const [saveHint, setSaveHint] = useState('');
   const dragRef = useRef<{ startY: number; startRatio: number } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const reloadPacks = useCallback(async () => {
     const res = await app.listStudyPacks().catch(() => ({ packs: [] as StudyPack[], activePackId: null }));
@@ -141,54 +123,6 @@ export function StudyStudio(): React.JSX.Element {
   const openPacks = async (): Promise<void> => {
     setPacksOpen(true);
     await reloadPacks();
-  };
-
-  const handleImportSubmit = async (): Promise<void> => {
-    try {
-      await app.importStudyPackJson(importText);
-      setImportText('');
-      setImportOpen(false);
-      await reloadPacks();
-    } catch (e) {
-      app.toast(e instanceof Error ? e.message : String(e), 'error');
-    }
-  };
-
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const text = await file.text();
-      await app.importStudyPackJson(text);
-      setImportOpen(false);
-      await reloadPacks();
-    } catch (err) {
-      app.toast(err instanceof Error ? err.message : String(err), 'error');
-    }
-  };
-
-  const handleExportPack = async (pack: StudyPack): Promise<void> => {
-    try {
-      const json = await app.exportStudyPackJson(pack.id);
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(json);
-        app.toast(`已复制「${pack.title}」配置 JSON 到剪贴板`, 'info');
-      } else {
-        setImportOpen(true);
-        setImportText(json);
-        app.toast('已在输入框展开导出 JSON', 'info');
-      }
-    } catch (e) {
-      app.toast(e instanceof Error ? e.message : String(e), 'error');
-    }
-  };
-
-  const askAiBuildPack = (): void => {
-    setPacksOpen(false);
-    const prompt = '我想新建或更新一个学习主题包：请先问我要学的主题或让我发你资料/电脑目录路径，拿到资料后拆成带核对要点和仿真关卡的主题包并保存。';
-    window.dispatchEvent(new CustomEvent('polaris:ask', { detail: prompt }));
-    app.toast('已填入引导语，补充你的资料或目录后发送即可', 'info');
   };
 
   // 流式阶段：若 AI 正在调用 study_stage 生成自定义 HTML，原地实时流式生长
@@ -294,14 +228,27 @@ export function StudyStudio(): React.JSX.Element {
             模板
           </button>
           {currentStage && (
-            <button
-              type="button"
-              className="pp-studio-next"
-              data-testid="study-next-stage-btn"
-              onClick={goNextStage}
-            >
-              下一幕 →
-            </button>
+            <>
+              <button
+                type="button"
+                className="pp-mini-btn"
+                data-testid="study-to-float-btn"
+                onClick={() => {
+                  setFullscreen(false);
+                  app.demoteStudioToFloating();
+                }}
+              >
+                转悬浮
+              </button>
+              <button
+                type="button"
+                className="pp-studio-next"
+                data-testid="study-next-stage-btn"
+                onClick={goNextStage}
+              >
+                下一幕 →
+              </button>
+            </>
           )}
           <IconButton
             label={fullscreen ? '还原分屏' : '全屏演播台'}
@@ -374,7 +321,7 @@ export function StudyStudio(): React.JSX.Element {
                       type="button"
                       className="pp-studio-starter is-pack-unit"
                       disabled={isStreaming}
-                      onClick={() => void app.launchStudyUnit(activePack, u)}
+                      onClick={() => void app.launchStudyUnit(activePack, u, undefined, { target: 'studio' })}
                     >
                       <span className={`pp-unit-badge ${UNIT_STATUS_META[u.status].cls}`}>{UNIT_STATUS_META[u.status].label}</span>
                       <span>{u.title}</span>
@@ -392,7 +339,7 @@ export function StudyStudio(): React.JSX.Element {
                   className="pp-studio-sim-card"
                   data-testid={`study-quick-sim-${t.id}`}
                   disabled={isStreaming}
-                  onClick={() => void app.previewStudyTemplate(t.id, t.sampleTitle, t.sampleChallenge, t.sampleData)}
+                  onClick={() => void app.previewStudyTemplate(t.id, t.sampleTitle, t.sampleChallenge, t.sampleData, { target: 'studio' })}
                 >
                   <div className="pp-studio-sim-name">{t.name}</div>
                   <div className="pp-studio-sim-desc">{t.desc}</div>
@@ -421,169 +368,10 @@ export function StudyStudio(): React.JSX.Element {
         </div>
       )}
 
-      {/* 通用可配置学习主题包抽屉 */}
+      {/* 通用可配置学习主题包抽屉（与交互面板共用 StudyPacksView） */}
       {packsOpen && (
         <Sheet title="学习主题包（可配置 · 盲区循环）" onClose={() => setPacksOpen(false)}>
-          <div className="pp-stack" data-testid="study-packs-sheet">
-            <div className="pp-muted pp-small">
-              不限定任何领域：导入 JSON 配置包，或让 AI 从你的笔记、文章、电脑目录一键拆出知识单元与仿真关卡，演练中的漏点会自动沉淀并排期复习。
-            </div>
-
-            <div className="pp-row">
-              <Button small variant="primary" onClick={() => setImportOpen((v) => !v)} data-testid="study-pack-import-toggle">
-                {importOpen ? '收起导入' : '导入 JSON 包'}
-              </Button>
-              <Button small onClick={() => fileInputRef.current?.click()}>
-                选 JSON 文件
-              </Button>
-              <Button small onClick={askAiBuildPack}>
-                让 AI 从资料生成
-              </Button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json,application/json"
-                style={{ display: 'none' }}
-                onChange={(e) => void handleImportFile(e)}
-              />
-            </div>
-
-            {importOpen && (
-              <div className="pp-card pp-stack">
-                <div className="pp-small">
-                  <strong>粘贴主题包 JSON（同 ID 重复导入自动保留历史进度与盲区）</strong>
-                </div>
-                <textarea
-                  className="pp-input pp-input-block pp-area pp-mono"
-                  rows={6}
-                  data-testid="study-pack-import-input"
-                  value={importText}
-                  onChange={(e) => setImportText(e.target.value)}
-                  placeholder='{"format":"polaris-study-pack","version":1,"pack":{"id":"my_pack","title":"...","units":[...]}}'
-                />
-                <div className="pp-row">
-                  <Button small variant="primary" data-testid="study-pack-import-submit" onClick={() => void handleImportSubmit()}>
-                    确认导入
-                  </Button>
-                  <Button small variant="ghost" onClick={() => setImportText('')}>
-                    清空
-                  </Button>
-                </div>
-              </div>
-            )}
-
-            {packs.length > 0 && (
-              <div className="pp-row">
-                {packs.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`pp-mini-btn${activePack?.id === p.id ? ' on' : ''}`}
-                    onClick={() => void app.setActiveStudyPackId(p.id)}
-                  >
-                    {p.title}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {!activePack ? (
-              <div className="pp-card pp-muted pp-small">
-                暂无学习主题包。点击上方「导入 JSON 包 / 选 JSON 文件」载入外部配置，或点击「让 AI 从资料生成」把任意文档变成仿真关卡。
-              </div>
-            ) : (
-              <>
-                <div className="pp-card pp-stack">
-                  <div className="pp-row">
-                    <div className="pp-grow">
-                      <div className="pp-card-title">{activePack.title}</div>
-                      {activePack.goal && <div className="pp-muted pp-small">{activePack.goal}</div>}
-                    </div>
-                    <button type="button" className="pp-mini-btn" onClick={() => void handleExportPack(activePack)}>
-                      导出
-                    </button>
-                    <button
-                      type="button"
-                      className="pp-mini-btn danger"
-                      onClick={() => void app.removeStudyPack(activePack.id)}
-                    >
-                      删包
-                    </button>
-                  </div>
-                  {activeStats && (
-                    <div className="pp-pack-stats">
-                      <span>共 {activeStats.total} 单元</span>
-                      <span className={activeStats.weak > 0 ? 'is-weak' : ''}>薄弱 {activeStats.weak}</span>
-                      <span>到期 {activeStats.due}</span>
-                      <span className="is-mastered">已掌握 {activeStats.mastered}</span>
-                    </div>
-                  )}
-                  <div className="pp-muted pp-small">
-                    追问深度：{activePack.coachConfig.drillDepth} 层 · 评分维度：{activePack.coachConfig.rubric.join(' / ')}
-                  </div>
-                </div>
-
-                <div className="pp-stack">
-                  {prioritizedUnits.map((u) => {
-                    const openWeaks = u.weakNotes.filter((w) => !w.resolved);
-                    return (
-                      <div key={u.id} className="pp-card pp-stack" data-testid={`study-unit-${u.id}`}>
-                        <div className="pp-row">
-                          <span className={`pp-unit-badge ${UNIT_STATUS_META[u.status].cls}`}>
-                            {UNIT_STATUS_META[u.status].label}
-                          </span>
-                          <strong className="pp-small pp-grow">{u.title}</strong>
-                          <button
-                            type="button"
-                            className="pp-mini-btn on"
-                            data-testid={`study-unit-run-${u.id}`}
-                            onClick={() => {
-                              setPacksOpen(false);
-                              void app.launchStudyUnit(activePack, u);
-                            }}
-                          >
-                            {u.simPresetData ? '⚡ 秒开仿真' : '开始演练'}
-                          </button>
-                        </div>
-                        {u.summary && <div className="pp-muted pp-small">{u.summary}</div>}
-                        {openWeaks.length > 0 && (
-                          <div className="pp-weak-list">
-                            {openWeaks.map((w) => (
-                              <button
-                                key={w.id}
-                                type="button"
-                                className="pp-weak-chip"
-                                title="点击标记此盲区已攻克"
-                                onClick={() => void app.resolveStudyWeakness(activePack.id, u.id, w.id, true)}
-                              >
-                                ⚠ {w.point} ×
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        <div className="pp-row">
-                          <span className="pp-muted pp-small">换一种仿真：</span>
-                          {QUICK_SIM_BTNS.map((sb) => (
-                            <button
-                              key={sb.id}
-                              type="button"
-                              className="pp-mini-btn"
-                              onClick={() => {
-                                setPacksOpen(false);
-                                void app.launchStudyUnit(activePack, u, sb.id);
-                              }}
-                            >
-                              {sb.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-          </div>
+          <StudyPacksView launchTarget="studio" onCloseHost={() => setPacksOpen(false)} />
         </Sheet>
       )}
 

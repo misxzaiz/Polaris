@@ -54,6 +54,14 @@ export interface SelfOpsHost {
   listArtifacts: () => Promise<ArtifactDoc[]>;
   /** 可选：与演播台互通的共享模板库 KV（plugin_kv['study']） */
   templateKv?: PanelTemplateKv;
+  /** 可选：render_html 产出新交互面板后的宿主回调（如在 floating 模式下自动以悬浮浮窗打开） */
+  onHtmlRendered?: (item: {
+    title: string;
+    html: string;
+    appId?: string;
+    templateId?: string;
+    initialData?: unknown;
+  }) => void;
   openPanel: (panelId: string, mode?: 'sheet' | 'dock', props?: Record<string, unknown>) => void;
   getCurrentSessionId: () => string | null;
   manageSession: (op: { action: 'rename' | 'pin' | 'lock_model'; title?: string; pinned?: boolean; modelRef?: ModelRef | null }) => Promise<string>;
@@ -844,8 +852,8 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         name: 'render_html',
         label: '渲染交互页面',
         description:
-          `在消息流中实时渲染可交互面板（与热部署插件共享全部宿主内置能力）。支持两种模式（templateId 与 html 二选一）：` +
-          `【极速模板模式】传 templateId + 纯 JSON data 即可毫秒级渲染（无需等待手写长 HTML）！内置日常模板：${BUILTIN_TEMPLATE_BRIEF}（均内置导出/持久化/查地图/调工具等能力）；同时兼容演播台 6 套可视化模板（curve/stepper/sandbox/match/tree/audio_lab）及所有通过 panel_template/study_template 注册的自定义模板。` +
+          `在交互面板中实时渲染可交互页面（默认悬浮可折叠球弹出，不挤占聊天区，与热部署插件共享全部宿主内置能力）。支持两种模式（templateId 与 html 二选一）：` +
+          `【极速模板模式】传 templateId + 纯 JSON data 即可毫秒级渲染！内置日常模板：${BUILTIN_TEMPLATE_BRIEF}；内置 4 套实战仿真模板（blueprint_sim/case_desk/flow_sim/roleplay_arena）与 6 套可视化模板（curve/stepper/sandbox/match/tree/audio_lab）及所有通过 panel_template/study_template 注册的自定义模板。` +
           `【自由 HTML 模式】当现有模板无法表达时，传完整自包含 html。${POLARIS_SDK_DOC} 可选 saveAsApp=true 置顶到应用架。`,
         parameters: {
           type: 'object',
@@ -854,7 +862,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
             templateId: {
               type: 'string',
               description:
-                '极速模板 ID（与 html 二选一，优先使用）：日常 table/checklist/dashboard/timeline/calc；可视化 curve/stepper/sandbox/match/tree/audio_lab；或自定义模板 ID',
+                '极速模板 ID（与 html 二选一，优先使用）：实战仿真 blueprint_sim/case_desk/flow_sim/roleplay_arena；日常 table/checklist/dashboard/timeline/calc；可视化 curve/stepper/sandbox/match/tree/audio_lab；或自定义模板 ID',
             },
             data: {
               type: 'object',
@@ -901,6 +909,13 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
             sessionId: host.getCurrentSessionId() ?? undefined,
             templateId: resolvedTemplateId,
             templateData: resolvedTemplateId ? dataObj : undefined,
+          });
+          host.onHtmlRendered?.({
+            title: saved.title,
+            html,
+            appId: saved.id,
+            templateId: resolvedTemplateId,
+            initialData,
           });
           return {
             text: resolvedTemplateId

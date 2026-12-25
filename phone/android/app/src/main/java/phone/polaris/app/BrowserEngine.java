@@ -35,6 +35,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 
 import org.json.JSONArray;
@@ -167,6 +168,8 @@ final class BrowserEngine {
     private final FrameLayout fullscreenLayer;
     private final Events events;
     private final FrameLayout shell;
+    private final FrameLayout collapsedOrb;
+    private final TextView orbBadgeView;
     private final FrameLayout offscreenHost;
     private final LinearLayout inner;
     private final LinearLayout bar;
@@ -207,6 +210,8 @@ final class BrowserEngine {
     private int bottomInsetPx = 0;
     private int floatX = -1;
     private int floatY = -1;
+    private int orbX = -1;
+    private int orbY = -1;
     private int floatW = 0;
     private int floatH = 0;
     private int topBodyH = 0;
@@ -369,13 +374,46 @@ final class BrowserEngine {
 
         shell.addView(inner, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        // 折叠态 46dp 圆形悬浮球（零占行、可拖拽贴边、单击展开、长按菜单）
+        collapsedOrb = new FrameLayout(activity);
+        collapsedOrb.setVisibility(View.GONE);
+        GradientDrawable orbBg = new GradientDrawable();
+        orbBg.setShape(GradientDrawable.OVAL);
+        orbBg.setColor(Color.parseColor("#E8181B22"));
+        orbBg.setStroke(dp(1), Color.parseColor("#667B86FF"));
+        collapsedOrb.setBackground(orbBg);
+        collapsedOrb.setElevation(dp(8));
+
+        TextView orbIcon = new TextView(activity);
+        orbIcon.setText("🌐");
+        orbIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        orbIcon.setGravity(Gravity.CENTER);
+        collapsedOrb.addView(orbIcon, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        orbBadgeView = new TextView(activity);
+        orbBadgeView.setTextColor(Color.WHITE);
+        orbBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        orbBadgeView.setGravity(Gravity.CENTER);
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setColor(Color.parseColor("#4F5BFF"));
+        badgeBg.setCornerRadius(dp(8));
+        orbBadgeView.setBackground(badgeBg);
+        orbBadgeView.setPadding(dp(4), 0, dp(4), 0);
+        orbBadgeView.setVisibility(View.GONE);
+        FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(15), Gravity.TOP | Gravity.END);
+        collapsedOrb.addView(orbBadgeView, badgeLp);
+
         setupFloatingDrag();
         setupCornerResize();
         setupTopSplitterDrag();
+        setupCollapsedOrbTouch();
 
         int idx = Math.max(0, overlayParent.indexOfChild(fullscreenLayer));
         overlayParent.addView(offscreenHost, idx, new FrameLayout.LayoutParams(OFFSCREEN_W, OFFSCREEN_H));
         overlayParent.addView(shell, idx + 1, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        overlayParent.addView(collapsedOrb, idx + 2, new FrameLayout.LayoutParams(dp(46), dp(46)));
     }
 
     private TabEntry activeTab() {
@@ -663,6 +701,12 @@ final class BrowserEngine {
 
     private void refreshTabIndicator() {
         tabItemBtn.setText(tabs.size() + "页");
+        if (tabs.size() > 1) {
+            orbBadgeView.setText(String.valueOf(tabs.size()));
+            orbBadgeView.setVisibility(View.VISIBLE);
+        } else {
+            orbBadgeView.setVisibility(View.GONE);
+        }
     }
 
     void updateSafeInsets(int topPx, int bottomPx) {
@@ -724,9 +768,8 @@ final class BrowserEngine {
     private void setMoreOpen(boolean on) {
         moreOpen = on;
         moreBar.setVisibility(on ? View.VISIBLE : View.GONE);
-        if (isActive()) {
-            if ("collapsed".equals(mode)) applyMode("collapsed");
-            else if ("top".equals(mode)) applyMode("top");
+        if (isActive() && "top".equals(mode)) {
+            applyMode("top");
         }
     }
 
@@ -832,6 +875,106 @@ final class BrowserEngine {
                 }
             }
         });
+    }
+
+    private void setupCollapsedOrbTouch() {
+        collapsedOrb.setOnTouchListener(new View.OnTouchListener() {
+            float downX, downY;
+            int initX, initY;
+            boolean moved = false;
+            boolean longPressed = false;
+            final Runnable longPressTask = new Runnable() {
+                @Override
+                public void run() {
+                    if (moved) return;
+                    longPressed = true;
+                    showOrbQuickMenu();
+                }
+            };
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                if (!"collapsed".equals(mode)) return false;
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) collapsedOrb.getLayoutParams();
+                int orbSize = dp(46);
+                DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+                int screenW = Math.max(dp(320), dm.widthPixels);
+                int screenH = Math.max(dp(360), dm.heightPixels);
+                int minX = dp(8);
+                int maxX = Math.max(minX, screenW - orbSize - dp(8));
+                int minY = topAnchorPx() + dp(6);
+                int maxY = Math.max(minY, screenH - orbSize - bottomSafePx());
+
+                switch (e.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        initX = lp.leftMargin;
+                        initY = lp.topMargin;
+                        moved = false;
+                        longPressed = false;
+                        collapsedOrb.setAlpha(1f);
+                        main.removeCallbacks(longPressTask);
+                        main.postDelayed(longPressTask, 500);
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float dx = e.getRawX() - downX;
+                        float dy = e.getRawY() - downY;
+                        if (!moved && Math.hypot(dx, dy) > dp(6)) {
+                            moved = true;
+                            main.removeCallbacks(longPressTask);
+                        }
+                        if (moved) {
+                            orbX = Math.max(minX, Math.min(maxX, initX + Math.round(dx)));
+                            orbY = Math.max(minY, Math.min(maxY, initY + Math.round(dy)));
+                            lp.leftMargin = orbX;
+                            lp.topMargin = orbY;
+                            collapsedOrb.setLayoutParams(lp);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        main.removeCallbacks(longPressTask);
+                        if (!moved && !longPressed && e.getAction() == MotionEvent.ACTION_UP) {
+                            applyMode(lastExpandedMode);
+                            return true;
+                        }
+                        if (moved) {
+                            // 距左右边缘 <= 56dp 自动贴边吸附
+                            int snapDist = dp(56);
+                            int center = orbX + orbSize / 2;
+                            if (center <= snapDist || screenW - center <= snapDist) {
+                                orbX = center <= screenW / 2 ? minX : maxX;
+                                lp.leftMargin = orbX;
+                                collapsedOrb.setLayoutParams(lp);
+                            }
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        });
+    }
+
+    private void showOrbQuickMenu() {
+        PopupMenu menu = new PopupMenu(activity, collapsedOrb);
+        menu.getMenu().add(0, 1, 0, "展开轻浏览器");
+        menu.getMenu().add(0, 2, 1, "切换悬浮窗");
+        menu.getMenu().add(0, 3, 2, "切换置顶分屏");
+        menu.getMenu().add(0, 4, 3, "关闭轻浏览器");
+        menu.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (id == 1) applyMode(lastExpandedMode);
+            else if (id == 2) applyMode("floating");
+            else if (id == 3) applyMode("top");
+            else if (id == 4) {
+                releaseManualLandscape();
+                applyMode("hide");
+            }
+            return true;
+        });
+        menu.show();
     }
 
     boolean isActive() {
@@ -978,6 +1121,7 @@ final class BrowserEngine {
             exitVideoFullscreen();
             setMoreOpen(false);
             shell.setVisibility(View.GONE);
+            collapsedOrb.setVisibility(View.GONE);
             WebView w = activeWeb();
             if (w != null) {
                 w.evaluateJavascript("document.querySelectorAll('video,audio').forEach(e=>{try{e.pause()}catch(_){}})", null);
@@ -986,7 +1130,6 @@ final class BrowserEngine {
             return;
         }
 
-        shell.setVisibility(View.VISIBLE);
         mountActiveWebView();
         DisplayMetrics dm = activity.getResources().getDisplayMetrics();
         int screenW = Math.max(dp(320), dm.widthPixels);
@@ -996,26 +1139,33 @@ final class BrowserEngine {
         LinearLayout.LayoutParams webLp = (LinearLayout.LayoutParams) webHolder.getLayoutParams();
 
         if ("collapsed".equals(mode)) {
-            // 折叠态：顶条停在顶栏下方，WebView 在 1280x800 离屏容器中完整运行（支持懒加载、SPA 与后台截图）
-            applyCardBorder(true, false);
-            webLp.height = 0;
-            webLp.weight = 0f;
-            webHolder.setLayoutParams(webLp);
-            resizeCorner.setVisibility(View.GONE);
-            topSplitter.setVisibility(View.GONE);
-            foldBtn.setText("展开");
-            dockItemBtn.setText("悬浮");
-            fullItemBtn.setText("全屏");
-            landItemBtn.setText(manualLandscape ? "竖屏" : "横屏");
-
-            int h = dp(38) + moreH;
-            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(screenW - dp(20), h, Gravity.TOP | Gravity.START);
-            flp.leftMargin = dp(10);
-            flp.topMargin = topBase + dp(4);
-            shell.setLayoutParams(flp);
-            emitLayoutReserve(h + dp(8));
+            // 折叠态改为 46dp 可拖拽贴边悬浮球（零占行，WebView 在 1280x800 离屏容器中完整运行）
+            moreOpen = false;
+            moreBar.setVisibility(View.GONE);
+            shell.setVisibility(View.GONE);
+            collapsedOrb.setVisibility(View.VISIBLE);
+            int orbSize = dp(46);
+            int minX = dp(8);
+            int maxX = Math.max(minX, screenW - orbSize - dp(8));
+            int minY = topBase + dp(6);
+            int maxY = Math.max(minY, screenH - orbSize - bottomSafePx());
+            if (orbX < 0 || orbY < 0) {
+                orbX = maxX;
+                orbY = Math.max(minY, Math.min(maxY, Math.round(screenH * 0.52f) - orbSize / 2));
+            } else {
+                orbX = Math.max(minX, Math.min(maxX, orbX));
+                orbY = Math.max(minY, Math.min(maxY, orbY));
+            }
+            FrameLayout.LayoutParams olp = new FrameLayout.LayoutParams(orbSize, orbSize, Gravity.TOP | Gravity.START);
+            olp.leftMargin = orbX;
+            olp.topMargin = orbY;
+            collapsedOrb.setLayoutParams(olp);
+            emitLayoutReserve(0);
             return;
         }
+
+        collapsedOrb.setVisibility(View.GONE);
+        shell.setVisibility(View.VISIBLE);
 
         webLp.height = 0;
         webLp.weight = 1f;

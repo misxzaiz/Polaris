@@ -304,8 +304,8 @@ describe('interactive panel templates & builtin capability integration', () => {
     assert.ok(hint.includes('my_tpl'));
     assert.ok(hint.includes('render_html'));
 
-    // 确认 iframeBridge 只对 study:stage 写入演播台遥测，避免普通交互面板复用演播台模板污染演播台状态
+    // 确认 iframeBridge 只对 study:stage 与 floating:stage 写入遥测，避免其他无关插件面板污染状态
     const bridgeSrc = fs.readFileSync(new URL('../src/app/iframeBridge.ts', import.meta.url), 'utf8');
-    assert.ok(bridgeSrc.includes("if (effectivePanelId === 'study:stage')"));
+    assert.ok(bridgeSrc.includes("if (effectivePanelId === 'study:stage' || effectivePanelId === 'floating:stage')"));
   });
 });

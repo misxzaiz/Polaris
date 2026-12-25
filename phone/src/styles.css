@@ -5872,6 +5872,22 @@ h6.md-h {
 .pp-webb.is-full .pp-webb-stage {
   aspect-ratio: auto;
 }
+.pp-webb.is-collapsed {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  width: 2px;
+  height: 2px;
+  margin: 0;
+  border: none;
+  background: transparent;
+  overflow: hidden;
+  pointer-events: none;
+}
+.pp-webb.is-collapsed .pp-webb-bar,
+.pp-webb.is-collapsed .pp-webb-more {
+  display: none;
+}
 .pp-webb.is-collapsed .pp-webb-stage {
   flex: 0 0 1px;
   height: 1px;
@@ -5880,6 +5896,161 @@ h6.md-h {
   opacity: 0.01;
   overflow: hidden;
   pointer-events: none;
+}
+
+/* ===== 统一折叠悬浮球（交互面板 + 内置轻浏览器共用 46px 贴边圆球，零占行） ===== */
+.pp-fold-orb-wrap {
+  position: fixed;
+  width: 46px;
+  height: 46px;
+  z-index: 48;
+  transition: transform 0.22s ease;
+}
+.pp-fold-orb {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--surface) 92%, var(--accent) 8%);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+  position: relative;
+  padding: 0;
+  transition: opacity 0.2s ease, transform 0.12s ease, border-color 0.2s ease;
+}
+.pp-fold-orb:active { transform: scale(0.95); }
+.pp-fold-orb.is-tucked { opacity: 0.72; }
+.pp-fold-orb.is-ok { border-color: var(--ok); }
+.pp-fold-orb.is-warn { border-color: #d98218; }
+.pp-fold-orb.is-bad { border-color: var(--danger); }
+.pp-fold-orb-badge {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  border: 1.5px solid var(--surface);
+  pointer-events: none;
+}
+.pp-fold-orb-badge.is-ok { background: var(--ok); }
+.pp-fold-orb-badge.is-warn { background: #d98218; }
+.pp-fold-orb-badge.is-bad { background: var(--danger); }
+.pp-fold-orb-menu {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  min-width: 96px;
+  z-index: 50;
+}
+.pp-fold-orb-menu.is-left { right: 54px; }
+.pp-fold-orb-menu.is-right { left: 54px; }
+
+/* ===== 默认悬浮交互面板宿主（FloatingInteractiveHost） ===== */
+.pp-fpanel {
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  z-index: 44;
+}
+.pp-fpanel.is-full {
+  inset: 52px 0 0 0 !important;
+  width: auto !important;
+  height: auto !important;
+  border: none;
+  border-radius: 0;
+  z-index: 86;
+}
+.pp-fpanel.is-collapsed-keepalive {
+  left: -9999px !important;
+  top: -9999px !important;
+  opacity: 0.01;
+  pointer-events: none;
+}
+.pp-fpanel.is-dragging .pp-fpanel-iframe {
+  pointer-events: none;
+  user-select: none;
+}
+.pp-fpanel-bar {
+  height: 36px;
+  flex: 0 0 36px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px 0 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  cursor: grab;
+  touch-action: none;
+}
+.pp-fpanel.is-full .pp-fpanel-bar { cursor: default; }
+.pp-fpanel-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pp-fpanel-acts { display: flex; align-items: center; gap: 3px; flex: 0 0 auto; }
+.pp-fpanel-more {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+.pp-fpanel-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pp-fpanel-iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+}
+.pp-html-compact {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  margin-top: 4px;
 }
 .pp-webb-resize {
   position: absolute;

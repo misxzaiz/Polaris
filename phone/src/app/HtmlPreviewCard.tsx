@@ -27,12 +27,16 @@ export interface HtmlPreviewProps {
   pluginId?: string;
   templateId?: string;
   initialData?: unknown;
+  /** true 时强制内嵌展开（用于应用架内部预览，不按 floating 模式折叠成一行回溯条） */
+  forceInline?: boolean;
 }
 
-export function HtmlPreviewCard({ title, html, streaming = false, height, appId, pluginId, templateId, initialData }: HtmlPreviewProps): React.JSX.Element {
+export function HtmlPreviewCard({ title, html, streaming = false, height, appId, pluginId, templateId, initialData, forceInline = false }: HtmlPreviewProps): React.JSX.Element {
   const bridgeKind = useStore(app.store, (s) => s.bridgeKind);
   const defaultHeight = useStore(app.store, (s) => s.settings.ui.defaultCardHeight);
+  const interactiveMode = useStore(app.store, (s) => s.settings.ui.interactivePanelMode);
   const [tab, setTab] = useState<'preview' | 'code'>('preview');
+  const [inlineExpanded, setInlineExpanded] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [saveTplOpen, setSaveTplOpen] = useState(false);
@@ -137,6 +141,53 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
     }
   };
 
+  const openAsFloating = (): void => {
+    const dataObj = initialData && typeof initialData === 'object' && !Array.isArray(initialData)
+      ? (initialData as Record<string, unknown>)
+      : undefined;
+    app.closePanelHub();
+    void app.openFloatingInteractivePanel({
+      title: title || '交互面板',
+      html,
+      appId,
+      templateId,
+      initialData: dataObj,
+    });
+  };
+
+  const openInStudio = (): void => {
+    const dataObj = initialData && typeof initialData === 'object' && !Array.isArray(initialData)
+      ? (initialData as Record<string, unknown>)
+      : undefined;
+    app.closePanelHub();
+    void app.promoteFloatingToStudio({
+      title: title || '交互面板',
+      html,
+      templateId,
+      initialData: dataObj,
+    });
+  };
+
+  // 默认悬浮模式下，消息流保留紧凑回溯条（不重复挂第二个重型 iframe），一键浮起或展开内嵌
+  if (!forceInline && !streaming && !fullscreen && !inlineExpanded && interactiveMode === 'floating') {
+    return (
+      <div className="pp-html-compact" data-testid="html-compact-bar">
+        <Icon name="code" size={14} />
+        <span className="pp-html-title-text pp-grow">{title || '交互面板'}</span>
+        {templateId && <span className="pp-html-live">{templateId}</span>}
+        <button type="button" className="pp-mini-btn on" data-testid="html-open-float-btn" onClick={openAsFloating}>
+          悬浮打开
+        </button>
+        <button type="button" className="pp-mini-btn" data-testid="html-open-inline-btn" onClick={() => setInlineExpanded(true)}>
+          内嵌
+        </button>
+        <button type="button" className="pp-mini-btn" data-testid="html-open-studio-btn" onClick={openInStudio}>
+          演播室
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div ref={cardRef} className={`pp-html-card${fullscreen ? ' is-fullscreen' : ''}`}>
       <div className="pp-html-head">
@@ -147,6 +198,11 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
           {!streaming && templateId && <span className="pp-html-live">模板·{templateId}</span>}
         </span>
         <div className="pp-html-actions">
+          {!streaming && !fullscreen && (
+            <button type="button" className="pp-mini-btn on" onClick={openAsFloating}>
+              悬浮
+            </button>
+          )}
           <button
             type="button"
             className="pp-mini-btn"
@@ -183,6 +239,9 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
           <div className="pp-dock-pos-row">
             {!streaming && (
               <>
+                <button type="button" className="pp-mini-btn" onClick={() => { setMoreOpen(false); openInStudio(); }}>
+                  进演播室
+                </button>
                 <button type="button" className="pp-mini-btn" onClick={() => { setMoreOpen(false); askIterate(); }}>
                   让 AI 继续改
                 </button>

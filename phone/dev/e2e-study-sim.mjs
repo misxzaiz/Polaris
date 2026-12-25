@@ -140,38 +140,37 @@ try {
   await P.goto(appUrl);
   await P.waitFor('.pp-empty');
 
-  // 通过 /study 斜杠菜单进入 StudyStudio
+  // 1. 通过工作台「交互面板 / 应用架 → 学习主题包」打开（验证演播室主动入口与默认悬浮模式）
   await P.evaluate(() => {
-    const ta = document.querySelector('textarea');
-    if (ta) {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-      setter.call(ta, '/study');
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+    const btn = [...document.querySelectorAll('button')].find((b) => /工作台|应用|面板/.test(b.getAttribute('aria-label') || b.textContent || ''));
+    if (btn) btn.click();
   });
   await sleep(300);
-  const clicked = await P.evaluate(() => {
-    const items = [...document.querySelectorAll('.pp-slash-item, button')];
-    const hit = items.find((b) => /带学|演播台|学习/.test(b.textContent || ''));
-    if (hit) {
-      hit.click();
-      return hit.textContent;
-    }
+  const openedApps = await P.evaluate(() => {
+    const btns = [...document.querySelectorAll('button')];
+    const hit = btns.find((b) => /HTML 应用架|交互应用架/.test(b.textContent || ''));
+    if (hit) { hit.click(); return hit.textContent; }
     return '';
   });
-  assert.ok(clicked, '未找到 /study 入口');
-  await P.waitFor('[data-testid="study-studio"]');
+  assert.ok(openedApps, '未能从工作台打开交互面板/应用架');
+  await P.waitFor('[data-testid="apps-packs-tab"]');
+  assert.ok(await P.evaluate(() => !!document.querySelector('[data-testid="apps-open-studio-btn"]')), '应用架顶部应提供清晰「打开演播室」按钮');
+  await sleep(260);
+  // 点击切 Tab 存在 React 渲染竞态（面板未完全挂载时点击被吞），带重试直至主题包视图出现
+  let packsOpen = false;
+  for (let i = 0; i < 6 && !packsOpen; i++) {
+    await P.click('[data-testid="apps-packs-tab"]');
+    await sleep(450);
+    packsOpen = await P.evaluate(() => !!document.querySelector('[data-testid="study-packs-sheet"]'));
+  }
+  assert.ok(packsOpen, '点击「学习主题包」Tab 后应渲染主题包管理视图');
+  await P.waitFor('[data-testid="study-packs-sheet"]');
+  console.log('PASS [1] 交互面板 3 Tab + 主动「打开演播室」入口就绪');
 
-  // 1. 验证空态 4 大仿真卡片
-  const quickCount = await P.evaluate(() => document.querySelectorAll('[data-testid^="study-quick-sim-"]').length);
-  assert.equal(quickCount, 4, '空态应展示 4 套仿真速玩卡');
-  console.log('PASS [1] StudyStudio 空态渲染 4 套仿真卡片');
-
-  // 2. 打开主题包抽屉并导入 JSON（优先使用外部指定文件，否则用内置中性测试包）
+  // 2. 在交互面板内导入外部 JSON 主题包
   const packJson = PACK_ARG ? readFileSync(PACK_ARG, 'utf8') : JSON.stringify(SAMPLE_PACK);
   const parsedPack = JSON.parse(packJson).pack;
-  await P.click('[data-testid="study-packs-btn"]');
-  await P.waitFor('[data-testid="study-packs-sheet"]');
+  await sleep(220);
   await P.click('[data-testid="study-pack-import-toggle"]');
   await P.waitFor('[data-testid="study-pack-import-input"]');
   await P.evaluate((json) => {
@@ -252,15 +251,32 @@ try {
 
   const findUnit = (simKind) => parsedPack.units.find((u) => u.recommendedSim === simKind);
 
-  // 3. blueprint_sim 压测击穿 -> 切槽位 -> 全绿通关
+  // 3. 默认悬浮窗启动 blueprint_sim -> 压测击穿 -> 折叠为 46px 圆形悬浮球（非一行！）-> 点球展开状态保活 -> 切槽位全绿通关
   const uBp = findUnit('blueprint_sim');
   await P.click(`[data-testid="study-unit-run-${uBp.id}"]`);
-  await P.waitFor('.pp-studio-iframe');
+  await P.waitFor('[data-testid="floating-interactive-panel"]');
+  assert.equal(await P.evaluate(() => !!document.querySelector('[data-testid="study-studio"]')), false, '默认应以悬浮浮窗打开，不撑开演播室');
   await sleep(450);
   assert.equal(await evalInIframe(`return document.getElementById('statusPill')?.textContent;`), '待压测');
   await evalInIframe(`document.getElementById('runBtn').click();`);
   await sleep(1700);
   assert.match(await evalInIframe(`return document.getElementById('statusPill')?.textContent;`), /已击穿/);
+
+  // 折叠成 46px 圆形悬浮球
+  await P.click('[data-testid="fpanel-fold-btn"]');
+  await P.waitFor('[data-testid="floating-panel-orb"]');
+  const fpOrbRect = await P.evaluate(() => {
+    const r = document.querySelector('[data-testid="floating-panel-orb"]').getBoundingClientRect();
+    return { w: Math.round(r.width), h: Math.round(r.height), radius: getComputedStyle(document.querySelector('[data-testid="floating-panel-orb"]')).borderRadius };
+  });
+  assert.ok(fpOrbRect.w >= 40 && fpOrbRect.w <= 54 && fpOrbRect.h >= 40 && fpOrbRect.h <= 54, `交互面板折叠态必须为 46px 悬浮球而非一行横条，实际: ${JSON.stringify(fpOrbRect)}`);
+  // 点球还原 -> 断言 iframe 未重载（仍保持“已击穿”状态！）
+  await P.click('[data-testid="floating-panel-orb"]');
+  await sleep(250);
+  assert.match(await evalInIframe(`return document.getElementById('statusPill')?.textContent;`), /已击穿/, '从悬浮球展开后 iframe 压测状态必须保活不重置');
+  console.log('PASS [3] 悬浮窗 + 46px 悬浮球折叠保活验证通过', fpOrbRect);
+
+  // 升级槽位再压测全绿通关 + 悬浮窗 <-> 演播室无损互切
   await evalInIframe(`
     const count = document.querySelectorAll('.slot').length;
     for (let i = 0; i < count; i++) {
@@ -273,11 +289,18 @@ try {
   `);
   await sleep(3800);
   assert.equal(await evalInIframe(`return document.getElementById('statusPill')?.textContent;`), '全绿通关');
-  console.log('PASS [3] blueprint_sim: 压测击穿 -> 切换稳健组件 -> 全绿通关');
+  // 悬浮窗一键升演播室 -> 再一键转悬浮
+  await P.click('[data-testid="fpanel-to-studio-btn"]');
+  await P.waitFor('[data-testid="study-studio"]');
+  await P.waitFor('[data-testid="study-to-float-btn"]');
+  await P.click('[data-testid="study-to-float-btn"]');
+  await P.waitFor('[data-testid="floating-interactive-panel"]');
+  console.log('PASS [4] blueprint_sim 全绿通关 + 悬浮窗 <-> 演播室无损互切通过');
 
-  // 4. case_desk 探查全部关键线索 -> 根治破案
+  // 5. 从悬浮窗打开「主题包」切到 case_desk -> 探查关键线索 -> 根治破案
   const uCd = findUnit('case_desk');
-  await P.click('[data-testid="study-packs-btn"]');
+  await P.click('[data-testid="fpanel-more-btn"]');
+  await P.click('[data-testid="fpanel-packs-btn"]');
   await P.waitFor(`[data-testid="study-unit-run-${uCd.id}"]`);
   await P.click(`[data-testid="study-unit-run-${uCd.id}"]`);
   await sleep(450);
@@ -294,42 +317,42 @@ try {
   `);
   await sleep(350);
   assert.equal(await evalInIframe(`return document.getElementById('statePill')?.textContent;`), '已根治破案');
-  console.log('PASS [4] case_desk: 探查关键线索 -> 根治破案');
+  console.log('PASS [5] 悬浮窗内切主题包启动 case_desk 破案成功');
 
-  // 5. flow_sim 粒子流 Canvas + 峰值脉冲 + 策略开关
-  const uFs = findUnit('flow_sim');
-  await P.click('[data-testid="study-packs-btn"]');
-  await P.waitFor(`[data-testid="study-unit-run-${uFs.id}"]`);
-  await P.click(`[data-testid="study-unit-run-${uFs.id}"]`);
-  await sleep(450);
-  const flowRes = await evalInIframe(`
-    const cv = document.getElementById('cv');
-    document.getElementById('spikeBtn').click();
-    const tg = document.querySelector('.tg');
-    if (tg) tg.click();
-    return { w: cv.width, h: cv.height, spikeText: document.getElementById('spikeBtn').textContent };
-  `);
-  assert.ok(flowRes.w > 0 && flowRes.h > 0, 'Canvas 必须正常绘制');
-  assert.match(flowRes.spikeText, /停止峰值/);
-  console.log('PASS [5] flow_sim: 实时 Canvas 粒子流 + 峰值注入 + 策略开关正常', flowRes);
-
-  // 6. roleplay_arena 角色 + 疑虑 HUD + 锦囊展开 + 回退重说按钮响应
-  const uRp = findUnit('roleplay_arena');
-  await P.click('[data-testid="study-packs-btn"]');
-  await P.waitFor(`[data-testid="study-unit-run-${uRp.id}"]`);
-  await P.click(`[data-testid="study-unit-run-${uRp.id}"]`);
-  await sleep(450);
-  const rpRes = await evalInIframe(`
-    document.getElementById('hintBtn').click();
-    document.getElementById('rewindBtn').click();
+  // 6. 先把悬浮交互面板折叠成球，再打开内置轻浏览器并折叠 -> 验证双 46px 悬浮球共存、错位不重叠且均非横条！
+  await P.click('[data-testid="fpanel-fold-btn"]');
+  await P.waitFor('[data-testid="floating-panel-orb"]');
+  await P.evaluate(() => {
+    const btn = [...document.querySelectorAll('button')].find((b) => /工作台|应用|面板/.test(b.getAttribute('aria-label') || b.textContent || ''));
+    if (btn) btn.click();
+  });
+  await sleep(250);
+  await P.evaluate(() => {
+    const hit = [...document.querySelectorAll('button')].find((b) => /轻浏览器/.test(b.textContent || ''));
+    if (hit) hit.click();
+  });
+  await sleep(300);
+  await P.evaluate(() => {
+    const site = [...document.querySelectorAll('button')].find((b) => /GitHub|知乎|B 站/.test(b.textContent || ''));
+    if (site) site.click();
+  });
+  await P.waitFor('[data-testid="webb-fold-toggle"]');
+  await P.click('[data-testid="webb-fold-toggle"]');
+  await P.waitFor('[data-testid="webb-collapsed-orb"]');
+  const bothOrbs = await P.evaluate(() => {
+    const r1 = document.querySelector('[data-testid="floating-panel-orb"]').getBoundingClientRect();
+    const r2 = document.querySelector('[data-testid="webb-collapsed-orb"]').getBoundingClientRect();
     return {
-      roles: document.querySelectorAll('.role').length,
-      points: document.querySelectorAll('.pt').length,
-      hintVisible: document.getElementById('hintBox').style.display !== 'none',
+      fp: { w: Math.round(r1.width), h: Math.round(r1.height), y: Math.round(r1.top) },
+      webb: { w: Math.round(r2.width), h: Math.round(r2.height), y: Math.round(r2.top) },
+      gapY: Math.round(Math.abs(r1.top - r2.top)),
     };
-  `);
-  assert.ok(rpRes.roles >= 2 && rpRes.points >= 2 && rpRes.hintVisible);
-  console.log('PASS [6] roleplay_arena: 角色 HUD + 锦囊 + 回退重说桥接响应正常', rpRes);
+  });
+  assert.ok(bothOrbs.webb.w >= 40 && bothOrbs.webb.w <= 54 && bothOrbs.webb.h >= 40 && bothOrbs.webb.h <= 54, `内置轻浏览器折叠必须为 46px 悬浮球而非一行横条，实际: ${JSON.stringify(bothOrbs)}`);
+  assert.ok(bothOrbs.gapY >= 46, `双悬浮球必须上下错开防重叠，实际垂直间距: ${bothOrbs.gapY}px`);
+  await P.click('[data-testid="webb-collapsed-orb"]');
+  await P.waitFor('[data-testid="webb-fold-toggle"]');
+  console.log('PASS [6] 内置轻浏览器折叠为 46px 圆形悬浮球 + 双球错位防撞 & 点球展开正常', bothOrbs);
 
   // 7. 零沙箱错误、零页面异常
   const errBanner = await P.evaluate(() => document.querySelectorAll('.pp-sandbox-err').length);

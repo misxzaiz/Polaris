@@ -277,10 +277,13 @@ import {
   type TimelineEventKind,
 } from '../core/screen-recorder.ts';
 import {
+  FLOATING_PANEL_ID,
   STUDY_NS,
+  STUDY_PANEL_ID,
   buildStudySystemPrompt,
   buildStudyTools,
   createStudyState,
+  deriveBadgeFromTelemetry,
   emptyTelemetry,
   loadStudyState,
   loadStudyTemplates,
@@ -620,6 +623,25 @@ export function formatOverlayPlainText(raw: string, maxChars = 900): string {
   return `…${clean.slice(clean.length - maxChars)}`;
 }
 
+export interface FloatingPanelState {
+  open: boolean;
+  collapsed: boolean;
+  /** 内容实例键：折叠/展开不变，确保 iframe 100% 保活不重载 */
+  key: string;
+  panelId: string;
+  title: string;
+  challenge?: string;
+  html: string;
+  templateId?: string;
+  presetKind?: StudyPresetKind;
+  initialData?: Record<string, unknown>;
+  appId?: string;
+  packId?: string;
+  unitId?: string;
+  badgeText?: string;
+  badgeTone?: 'accent' | 'ok' | 'warn' | 'bad';
+}
+
 export interface AppState {
   ready: boolean;
   initError: string | null;
@@ -696,6 +718,8 @@ export interface AppState {
   /** 共视可玩带学模式：是否处于专注分屏 + 当前会话演播台状态 */
   studyActive: boolean;
   studyState: StudySessionState | null;
+  /** 默认悬浮交互面板（可折叠为 46px 悬浮球，与演播室双向无损互切） */
+  floatingPanel: FloatingPanelState | null;
   /** 手机控制中枢：后台保活/自动记账偏好 + 最近通知与 NFC 标签事件 + 跨应用实时操控状态 + 语音实时听写 */
   phonePrefs: PhoneControlPrefs;
   recentNotifications: RawNotificationItem[];
@@ -849,6 +873,7 @@ export class AppController {
     queuedTexts: [],
     studyActive: false,
     studyState: null,
+    floatingPanel: null,
     phonePrefs: { ...DEFAULT_PHONE_PREFS },
     recentNotifications: [],
     lastNfcTag: null,
@@ -1695,6 +1720,20 @@ export class AppController {
       saveArtifact: (doc) => this.saveArtifact(doc),
       listArtifacts: () => this.listArtifacts(),
       templateKv: this.studyKv(),
+      onHtmlRendered: (item) => {
+        if (this.state.settings.ui.interactivePanelMode === 'floating' && !this.state.studyActive) {
+          void this.openFloatingInteractivePanel({
+            title: item.title,
+            html: item.html,
+            appId: item.appId,
+            templateId: item.templateId,
+            initialData:
+              item.initialData && typeof item.initialData === 'object' && !Array.isArray(item.initialData)
+                ? (item.initialData as Record<string, unknown>)
+                : undefined,
+          });
+        }
+      },
       openPanel: (panelId, mode, props) => {
         if (mode === 'dock') {
           if (props !== undefined) {
@@ -1800,8 +1839,35 @@ export class AppController {
           ensureStudySession: (topic) => this.ensureStudySession(topic),
           onStateUpdated: (next) => {
             if (next.sessionId === this.state.sessionId) {
-              this.store.set({ studyActive: true, studyState: next });
+              this.store.set({ studyActive: true, studyState: next, floatingPanel: null });
             }
+          },
+          onStageFloating: (stageDoc, nextState) => {
+            const preferFloat = this.state.settings.ui.interactivePanelMode === 'floating';
+            if (this.state.studyActive || !preferFloat) return false;
+            this.store.set({
+              studyState: nextState,
+              floatingPanel: {
+                open: true,
+                collapsed: false,
+                key: stageDoc.id,
+                panelId: FLOATING_PANEL_ID,
+                title: stageDoc.title,
+                challenge: stageDoc.challenge,
+                html: stageDoc.html,
+                templateId: stageDoc.templateId,
+                presetKind: stageDoc.presetKind,
+                initialData: stageDoc.stageData,
+                packId: nextState.packId,
+                unitId: nextState.unitId,
+              },
+            });
+            return true;
+          },
+          getActiveStagePanelId: () => {
+            if (this.state.studyActive) return STUDY_PANEL_ID;
+            if (this.state.floatingPanel?.open) return this.state.floatingPanel.panelId;
+            return STUDY_PANEL_ID;
           },
           onPacksUpdated: () => {
             if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:study-packs-updated'));
@@ -2387,7 +2453,10 @@ export class AppController {
       doc?.workMode === 'computer' || (doc && doc.id === this.state.sessionId && this.state.activeWorkMode === 'computer')
         ? 'computer'
         : 'general';
-    const studyActive = workMode !== 'computer' && Boolean(doc?.studyMode || (doc && doc.id === this.state.sessionId && this.state.studyActive));
+    const floatingStudy = Boolean(
+      doc && doc.id === this.state.sessionId && this.state.floatingPanel?.open && (this.state.floatingPanel.packId || this.state.floatingPanel.presetKind || this.state.floatingPanel.panelId === FLOATING_PANEL_ID),
+    );
+    const studyActive = workMode !== 'computer' && Boolean(doc?.studyMode || (doc && doc.id === this.state.sessionId && this.state.studyActive) || floatingStudy);
     const routerCtx = this.buildCapRouterContext(vision, toolsAllowed, workMode, studyActive);
     const activeTools = buildActiveModelTools(routerCtx);
     const toolSpecs = activeTools.map(toToolSpec);
@@ -4055,7 +4124,12 @@ export class AppController {
         ? 'computer'
         : 'general';
     const activeWorkspace = doc.computerWorkspace || (sid === this.state.sessionId ? this.state.activeComputerWorkspace : '') || settings.computer.defaultWorkspace;
-    const studyActive = workMode !== 'computer' && (!!doc.studyMode || (sid === this.state.sessionId && this.state.studyActive));
+    const floatingStudy = Boolean(
+      sid === this.state.sessionId &&
+        this.state.floatingPanel?.open &&
+        (this.state.floatingPanel.packId || this.state.floatingPanel.presetKind || this.state.floatingPanel.panelId === FLOATING_PANEL_ID),
+    );
+    const studyActive = workMode !== 'computer' && (!!doc.studyMode || (sid === this.state.sessionId && this.state.studyActive) || floatingStudy);
     const routerCtx = this.buildCapRouterContext(vision, toolsAllowed, workMode, studyActive);
     const toolsList = buildActiveModelTools(routerCtx);
     const toolSpecs = toolsList.map(toToolSpec);
@@ -9355,16 +9429,26 @@ export class AppController {
     await saveStudyState(this.studyKv(), next);
   }
 
-  /** 静默记录用户在演播台画布里的操作快照与轨迹（供下一轮 AI 私教精准感知） */
+  /** 静默记录用户在演播台或悬浮交互面板里的操作快照与轨迹（供下一轮 AI 精准感知 + 刷新折叠球微标） */
   async reportStudyTelemetry(snapshot?: Record<string, unknown>, actionText?: string): Promise<void> {
+    const badge = deriveBadgeFromTelemetry(snapshot);
+    const curFloat = this.state.floatingPanel;
+    const nextFloat =
+      curFloat && curFloat.open && badge
+        ? { ...curFloat, badgeText: badge.text, badgeTone: badge.tone }
+        : curFloat;
+
     const cur = this.state.studyState;
-    if (!cur) return;
+    if (!cur) {
+      if (nextFloat !== curFloat) this.store.set({ floatingPanel: nextFloat });
+      return;
+    }
     const next: StudySessionState = {
       ...cur,
       telemetry: mergeStudyTelemetry(cur.telemetry, snapshot, actionText),
       updatedAt: Date.now(),
     };
-    this.store.set({ studyState: next });
+    this.store.set(nextFloat !== curFloat ? { studyState: next, floatingPanel: nextFloat } : { studyState: next });
     await saveStudyState(this.studyKv(), next).catch(() => undefined);
   }
 
@@ -9413,10 +9497,224 @@ export class AppController {
     this.toast('已删除自定义模板', 'info');
   }
 
-  /** 零延迟直接用模板 + 纯数据在演播台渲染一幕（无需等 AI 生成 HTML） */
-  async previewStudyTemplate(templateId: string, title: string, challenge: string | undefined, data: Record<string, unknown>): Promise<void> {
+  /** 确保存在活跃会话供持久化学习状态（但绝不强行切进占半屏的演播室模式） */
+  private async ensureActiveSessionOnly(topic?: string): Promise<string> {
+    let sid = this.state.sessionId;
+    if (!sid && this.repo) {
+      const doc = createSession(topic ? topic.slice(0, 22) : '新对话');
+      await this.repo.put(doc);
+      sid = doc.id;
+      this.kv.set(LAST_KEY, sid);
+      const nextSessions = await this.repo.list();
+      let persistedWindowed: string[] | null = null;
+      this.store.set((s) => {
+        const nextWindowed = this.computeOpenInWindowIds(s, sid!);
+        if (nextWindowed !== s.windowedSessionIds) persistedWindowed = nextWindowed;
+        const emptyMsgs: Msg[] = [];
+        return {
+          sessionId: sid,
+          messages: emptyMsgs,
+          sessions: nextSessions,
+          windowedSessionIds: nextWindowed,
+          messagesBySession: this.pruneMessageCache({ ...s.messagesBySession, [sid!]: emptyMsgs }, nextWindowed, sid!),
+        };
+      });
+      if (persistedWindowed) this.persistWindowedSessions(persistedWindowed);
+    }
+    return sid || 'ephemeral';
+  }
+
+  /** 以默认悬浮交互面板打开任意 HTML / 模板 / 仿真关卡（支持折叠为 46px 悬浮球且保活 iframe） */
+  async openFloatingInteractivePanel(spec: {
+    title: string;
+    html: string;
+    challenge?: string;
+    templateId?: string;
+    presetKind?: StudyPresetKind;
+    initialData?: Record<string, unknown>;
+    appId?: string;
+    packId?: string;
+    unitId?: string;
+    collapsed?: boolean;
+  }): Promise<void> {
+    const key = newId('fp');
+    const panel: FloatingPanelState = {
+      open: true,
+      collapsed: !!spec.collapsed,
+      key,
+      panelId: FLOATING_PANEL_ID,
+      title: spec.title || '交互面板',
+      challenge: spec.challenge,
+      html: spec.html,
+      templateId: spec.templateId,
+      presetKind: spec.presetKind,
+      initialData: spec.initialData,
+      appId: spec.appId,
+      packId: spec.packId,
+      unitId: spec.unitId,
+    };
+    const kv = this.studyKv();
+    const sid = await this.ensureActiveSessionOnly(panel.title);
+    const existing = (await loadStudyState(kv, sid)) ?? createStudyState(sid, panel.title, this.state.settings.study.style);
+    const doc = {
+      id: key,
+      title: panel.title,
+      challenge: panel.challenge,
+      presetKind: panel.presetKind,
+      templateId: panel.templateId,
+      stageData: panel.initialData,
+      html: panel.html,
+      createdAt: Date.now(),
+    };
+    const stages = [...existing.stages, doc].slice(-12);
+    const nextStudy: StudySessionState = {
+      ...existing,
+      topic: existing.topic === '自由探索' ? panel.title : existing.topic,
+      ...(panel.packId ? { packId: panel.packId } : {}),
+      ...(panel.unitId ? { unitId: panel.unitId } : {}),
+      stages,
+      activeIndex: stages.length - 1,
+      totalSteps: Math.max(existing.totalSteps, stages.length),
+      telemetry: emptyTelemetry(),
+      updatedAt: Date.now(),
+    };
+    await saveStudyState(kv, nextStudy).catch(() => undefined);
+    panelRuntime.unregister(FLOATING_PANEL_ID);
+    this.store.set({ floatingPanel: panel, studyState: nextStudy });
+  }
+
+  toggleFloatingPanelCollapsed(collapsed?: boolean): void {
+    const cur = this.state.floatingPanel;
+    if (!cur || !cur.open) return;
+    const next = typeof collapsed === 'boolean' ? collapsed : !cur.collapsed;
+    if (next === cur.collapsed) return;
+    this.store.set({ floatingPanel: { ...cur, collapsed: next } });
+  }
+
+  closeFloatingInteractivePanel(): void {
+    if (!this.state.floatingPanel) return;
+    panelRuntime.unregister(FLOATING_PANEL_ID);
+    this.store.set({ floatingPanel: null });
+  }
+
+  /** 将当前悬浮交互面板无缝提升进演播室分屏（状态、主题包与当前画布零丢失） */
+  async promoteFloatingToStudio(specOverride?: {
+    title: string;
+    html: string;
+    challenge?: string;
+    templateId?: string;
+    presetKind?: StudyPresetKind;
+    initialData?: Record<string, unknown>;
+    packId?: string;
+    unitId?: string;
+  }): Promise<void> {
+    const src = specOverride ?? this.state.floatingPanel;
+    if (!src) {
+      this.toggleStudyMode(true);
+      return;
+    }
+    const kv = this.studyKv();
+    const sid = await this.ensureStudySession(src.title);
+    const existing = (await loadStudyState(kv, sid)) ?? createStudyState(sid, src.title, this.state.settings.study.style);
+    const curStage = existing.stages[existing.activeIndex];
+    const alreadySame = curStage && curStage.html === src.html && curStage.title === src.title;
+    const stages = alreadySame
+      ? existing.stages
+      : [
+          ...existing.stages,
+          {
+            id: newId('stg'),
+            title: src.title,
+            challenge: src.challenge,
+            presetKind: src.presetKind,
+            templateId: src.templateId,
+            stageData: src.initialData,
+            html: src.html,
+            createdAt: Date.now(),
+          },
+        ].slice(-12);
+    const next: StudySessionState = {
+      ...existing,
+      topic: src.title || existing.topic,
+      ...(src.packId ? { packId: src.packId } : {}),
+      ...(src.unitId ? { unitId: src.unitId } : {}),
+      stages,
+      activeIndex: alreadySame ? existing.activeIndex : stages.length - 1,
+      totalSteps: Math.max(existing.totalSteps, stages.length),
+      updatedAt: Date.now(),
+    };
+    await saveStudyState(kv, next);
+    panelRuntime.unregister(FLOATING_PANEL_ID);
+    this.store.set({ studyActive: true, studyState: next, floatingPanel: null });
+  }
+
+  /** 将当前演播室这一幕无损降级为可折叠悬浮交互面板并退出占半屏的演播室 */
+  demoteStudioToFloating(): void {
+    const st = this.state.studyState;
+    const stage = st?.stages[st.activeIndex] ?? null;
+    if (!stage) {
+      this.toggleStudyMode(false);
+      return;
+    }
+    const sid = this.state.sessionId;
+    panelRuntime.unregister(STUDY_PANEL_ID);
+    const badge = deriveBadgeFromTelemetry(st?.telemetry?.snapshot);
+    this.store.set({
+      studyActive: false,
+      floatingPanel: {
+        open: true,
+        collapsed: false,
+        key: stage.id,
+        panelId: FLOATING_PANEL_ID,
+        title: stage.title,
+        challenge: stage.challenge,
+        html: stage.html,
+        templateId: stage.templateId,
+        presetKind: stage.presetKind,
+        initialData: stage.stageData,
+        packId: st?.packId,
+        unitId: st?.unitId,
+        badgeText: badge?.text,
+        badgeTone: badge?.tone,
+      },
+    });
+    if (sid && this.repo) {
+      void this.repo.get(sid).then(async (doc) => {
+        if (!doc || !doc.studyMode) return;
+        doc.studyMode = undefined;
+        await this.repo!.put(doc);
+        this.store.set({ sessions: await this.repo!.list() });
+      });
+    }
+  }
+
+  /** 零延迟直接用模板 + 纯数据打开画布（演播室中打开则留在演播室，否则按 interactivePanelMode 默认走悬浮交互面板） */
+  async previewStudyTemplate(
+    templateId: string,
+    title: string,
+    challenge: string | undefined,
+    data: Record<string, unknown>,
+    opts: { target?: 'auto' | 'floating' | 'studio' } = {},
+  ): Promise<void> {
     const kv = this.studyKv();
     const resolved = await resolveTemplateStage(kv, templateId, title, challenge, data);
+    const target = opts.target ?? 'auto';
+    const openInStudio =
+      target === 'studio' ||
+      (target === 'auto' && (this.state.studyActive || this.state.settings.ui.interactivePanelMode === 'studio'));
+
+    if (!openInStudio) {
+      await this.openFloatingInteractivePanel({
+        title,
+        challenge,
+        html: resolved.html,
+        templateId,
+        presetKind: resolved.presetKind,
+        initialData: resolved.stageData,
+      });
+      return;
+    }
+
     const sid = await this.ensureStudySession(title);
     const existing = (await loadStudyState(kv, sid)) ?? createStudyState(sid, title, this.state.settings.study.style);
     const doc = {
@@ -9440,7 +9738,7 @@ export class AppController {
       updatedAt: Date.now(),
     };
     await saveStudyState(kv, next);
-    this.store.set({ studyActive: true, studyState: next });
+    this.store.set({ studyActive: true, studyState: next, floatingPanel: null });
   }
 
   // ---------- 通用可配置学习主题包与回退重说 ----------
@@ -9489,12 +9787,21 @@ export class AppController {
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:study-packs-updated'));
   }
 
-  /** 启动主题包中的某个知识单元：若自带预设仿真数据则 0.1 秒秒开画布，否则直接进入实战仿真由 AI 生成关卡 */
-  async launchStudyUnit(pack: StudyPack, unit: StudyUnit, overrideSim?: StudyPresetKind): Promise<void> {
+  /** 启动主题包中的某个知识单元：默认按用户偏好以悬浮交互面板秒开（若当前已在演播室则留在演播室） */
+  async launchStudyUnit(
+    pack: StudyPack,
+    unit: StudyUnit,
+    overrideSim?: StudyPresetKind,
+    opts: { target?: 'auto' | 'floating' | 'studio' } = {},
+  ): Promise<void> {
     const kv = this.studyKv();
     await saveActiveStudyPackId(kv, pack.id);
     const simKind = overrideSim ?? unit.recommendedSim ?? 'blueprint_sim';
     const usePresetNow = !overrideSim && !!unit.simPresetData && !!unit.recommendedSim;
+    const target = opts.target ?? 'auto';
+    const openInStudio =
+      target === 'studio' ||
+      (target === 'auto' && (this.state.studyActive || this.state.settings.ui.interactivePanelMode === 'studio'));
 
     if (usePresetNow && unit.recommendedSim && unit.simPresetData) {
       const resolved = await resolveTemplateStage(
@@ -9504,6 +9811,19 @@ export class AppController {
         unit.summary || undefined,
         unit.simPresetData,
       );
+      if (!openInStudio) {
+        await this.openFloatingInteractivePanel({
+          title: unit.title,
+          challenge: unit.summary || undefined,
+          html: resolved.html,
+          templateId: unit.recommendedSim,
+          presetKind: resolved.presetKind,
+          initialData: resolved.stageData,
+          packId: pack.id,
+          unitId: unit.id,
+        });
+        return;
+      }
       const sid = await this.ensureStudySession(unit.title);
       const existing = (await loadStudyState(kv, sid)) ?? createStudyState(sid, unit.title, 'sim');
       const doc = {
@@ -9530,12 +9850,12 @@ export class AppController {
         updatedAt: Date.now(),
       };
       await saveStudyState(kv, next);
-      this.store.set({ studyActive: true, studyState: next });
+      this.store.set({ studyActive: true, studyState: next, floatingPanel: null });
       return;
     }
 
     // 无预设数据时，先绑定 packId/unitId 再让 AI 立即按指定仿真原语拉起关卡
-    const sid = await this.ensureStudySession(unit.title);
+    const sid = openInStudio ? await this.ensureStudySession(unit.title) : await this.ensureActiveSessionOnly(unit.title);
     const existing = (await loadStudyState(kv, sid)) ?? createStudyState(sid, unit.title, 'sim');
     const next: StudySessionState = {
       ...existing,
@@ -9546,7 +9866,11 @@ export class AppController {
       updatedAt: Date.now(),
     };
     await saveStudyState(kv, next);
-    this.store.set({ studyActive: true, studyState: next });
+    if (openInStudio) {
+      this.store.set({ studyActive: true, studyState: next, floatingPanel: null });
+    } else {
+      this.store.set({ studyState: next });
+    }
     const openWeaks = unit.weakNotes.filter((w) => !w.resolved).map((w) => w.point);
     const simLabel: Record<string, string> = {
       blueprint_sim: '场景蓝图与 4 波混沌压测（blueprint_sim）',

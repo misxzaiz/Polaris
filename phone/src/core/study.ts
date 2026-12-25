@@ -36,8 +36,54 @@ import {
 
 export const STUDY_NS = 'study';
 export const STUDY_PANEL_ID = 'study:stage';
+export const FLOATING_PANEL_ID = 'floating:stage';
 export const STATE_PREFIX = 'session:';
 export const TEMPLATES_KEY = 'templates';
+
+export interface StudyOrbBadge {
+  text: string;
+  tone: 'accent' | 'ok' | 'warn' | 'bad';
+}
+
+/** 从画布遥测快照中提炼悬浮折叠球微标（极简高信息密度） */
+export function deriveBadgeFromTelemetry(snapshot?: Record<string, unknown> | null): StudyOrbBadge | null {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const kind = String(snapshot.kind ?? '');
+  if (kind === 'blueprint_sim') {
+    const passed = Number(snapshot.passedWaves ?? 0);
+    const total = Number(snapshot.totalWaves ?? 0);
+    if (snapshot.targetHit === true) return { text: '✓', tone: 'ok' };
+    if (snapshot.failedWave) return { text: `${passed}/${total || '?'}`, tone: 'bad' };
+    if (passed > 0 && total > 0) return { text: `${passed}/${total}`, tone: 'warn' };
+    return null;
+  }
+  if (kind === 'case_desk') {
+    if (snapshot.solved === true) return { text: '✓', tone: 'ok' };
+    const h = Number(snapshot.health);
+    if (Number.isFinite(h)) return { text: `${Math.round(h)}%`, tone: h >= 75 ? 'ok' : h >= 45 ? 'warn' : 'bad' };
+    return null;
+  }
+  if (kind === 'flow_sim') {
+    const q = Number(snapshot.totalQueue ?? 0);
+    const drop = Number(snapshot.dropped ?? 0);
+    if (q >= 12 || drop >= 10) return { text: `Q${q}`, tone: 'bad' };
+    if (q >= 5 || drop > 0) return { text: `Q${q}`, tone: 'warn' };
+    return { text: 'OK', tone: 'ok' };
+  }
+  if (kind === 'roleplay_arena') {
+    const cleared = Number(snapshot.clearedCount ?? 0);
+    const total = Number(snapshot.totalPoints ?? 0);
+    const concerns = Array.isArray(snapshot.concerns) ? snapshot.concerns.length : 0;
+    if (total > 0) {
+      return { text: `${cleared}/${total}`, tone: cleared === total ? 'ok' : concerns > 0 ? 'warn' : 'accent' };
+    }
+    return null;
+  }
+  if (snapshot.targetHit === true || snapshot.completed === true) {
+    return { text: '✓', tone: 'ok' };
+  }
+  return null;
+}
 
 export type StudyStyle = 'sim' | 'explore' | 'socratic' | 'story';
 
@@ -120,6 +166,10 @@ export interface StudyToolHost {
   getStudySettings: () => StudySettings;
   ensureStudySession: (topic?: string) => Promise<string>;
   onStateUpdated: (state: StudySessionState) => void;
+  /** 可选：非演播室模式下优先路由到悬浮交互面板展示；返回 true 表示已由悬浮面板接管，不再强开演播室 */
+  onStageFloating?: (doc: StudyStageDoc, state: StudySessionState) => boolean;
+  /** 可选：返回当前活跃画布的 panelRuntime ID（'study:stage' 或 'floating:stage'） */
+  getActiveStagePanelId?: () => string;
   onPacksUpdated?: () => void;
   selectStageIndex?: (index: number) => Promise<void>;
   setStudioFullscreen?: (on: boolean) => void;
@@ -485,12 +535,15 @@ export function buildStudyTools(host: StudyToolHost): ToolDef[] {
           updatedAt: Date.now(),
         };
         await saveStudyState(host.kv, next);
-        // 换新幕前先注销旧 iframe 的 study:stage 句柄，防止同轮并行 study_control 误打到旧画布上
-        panelRuntime.unregister(STUDY_PANEL_ID);
-        host.onStateUpdated(next);
+        // 换新幕前先注销旧 iframe 句柄，防止同轮并行 study_control 误打到旧画布上
+        const routedToFloat = host.onStageFloating?.(doc, next) === true;
+        panelRuntime.unregister(routedToFloat ? FLOATING_PANEL_ID : STUDY_PANEL_ID);
+        if (!routedToFloat) {
+          host.onStateUpdated(next);
+        }
 
         return {
-          text: `演播台已更新至第 ${next.activeIndex + 1} 幕「${title}」${challenge ? `（探索任务：${challenge}）` : ''}。现在用 2~3 句自然人话引导用户动手玩画面。`,
+          text: `${routedToFloat ? '悬浮交互面板' : '演播台'}已更新至「${title}」${challenge ? `（任务：${challenge}）` : ''}。现在用 2~3 句自然人话引导用户动手操作。`,
         };
       },
     },
@@ -538,13 +591,14 @@ export function buildStudyTools(host: StudyToolHost): ToolDef[] {
           return { text: '已收起演播台回到普通对话。' };
         }
 
-        // 等待演播台新 iframe 就绪并注册完动作（防同轮 study_stage + study_control 并行竞态）
-        if (!panelRuntime.get(STUDY_PANEL_ID)) {
-          await panelRuntime.waitFor(STUDY_PANEL_ID, 4000);
+        // 优先操作当前活跃画布（演播室或悬浮交互面板双目标无缝支持）
+        const targetPanelId = host.getActiveStagePanelId?.() || STUDY_PANEL_ID;
+        if (!panelRuntime.get(targetPanelId)) {
+          await panelRuntime.waitFor(targetPanelId, 4000);
         }
-        const res = await panelRuntime.act(STUDY_PANEL_ID, action, params);
+        const res = await panelRuntime.act(targetPanelId, action, params);
         return {
-          text: `已在演播台上执行演示「${action}」：${typeof res === 'string' ? res : JSON.stringify(res ?? { ok: true })}。请顺着画面变化用 1~2 句话点破现象。`,
+          text: `已在当前交互画布执行演示「${action}」：${typeof res === 'string' ? res : JSON.stringify(res ?? { ok: true })}。请顺着画面变化用 1~2 句话点破现象。`,
         };
       },
     },
