@@ -248,6 +248,11 @@ export function useIframeBridge(
         }
         return;
       }
+      if (type === 'polaris:study-rewind') {
+        const note = typeof d.note === 'string' ? d.note.trim().slice(0, 120) : undefined;
+        void app.rewindLastStudyTurn(note);
+        return;
+      }
 
       // ---------- 宿主交互 ----------
       if (type === 'polaris:toast') {

@@ -133,7 +133,7 @@ export function FloatingOrbs(): React.JSX.Element | null {
   const sessions = useStore(app.store, (s) => s.sessions);
   const sessionId = useStore(app.store, (s) => s.sessionId);
   const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
-  const turns = useStore(app.store, (s) => s.turns);
+  const turnActivity = useStore(app.store, (s) => s.turnActivity);
   const bgAttention = useStore(app.store, (s) => s.awaitingInteractiveBySession);
   const plugins = useStore(app.store, (s) => s.plugins);
   const page = useStore(app.store, (s) => s.page);
@@ -288,7 +288,7 @@ export function FloatingOrbs(): React.JSX.Element | null {
   const hiddenByOverlay = !orbs.enabled || page === 'settings' || drawerOpen;
   if (hiddenByOverlay) return null;
 
-  const runningCount = Object.keys(turns).length + Object.keys(bgAttention).length;
+  const runningCount = Object.keys(turnActivity).length + Object.keys(bgAttention).length;
 
   // 对话目录过滤与分页
   const qDir = dirQuery.trim().toLowerCase();
@@ -462,7 +462,7 @@ export function FloatingOrbs(): React.JSX.Element | null {
                   >
                     <div className="pp-forb-smain">
                       <div className="pp-forb-stitle">
-                        {turns[s.id] && <span className="pp-forb-live" />}
+                        {Object.prototype.hasOwnProperty.call(turnActivity, s.id) && <span className="pp-forb-live" />}
                         <span className="pp-ellipsis">{s.title}</span>
                         {windowedIds.includes(s.id) && <span className="pp-win-mark" title="多窗口显示中">▦</span>}
                       </div>
@@ -511,7 +511,7 @@ export function FloatingOrbs(): React.JSX.Element | null {
               >
                 <div className="pp-forb-smain">
                   <div className="pp-forb-stitle">
-                    {turns[s.id] && <span className="pp-forb-live" />}
+                    {Object.prototype.hasOwnProperty.call(turnActivity, s.id) && <span className="pp-forb-live" />}
                     <span className="pp-ellipsis">{s.title}</span>
                     {windowedIds.includes(s.id) && <span className="pp-win-mark" title="多窗口显示中">▦</span>}
                   </div>

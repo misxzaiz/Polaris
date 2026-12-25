@@ -6,7 +6,7 @@
  * - 助手消息支持复制 / 排图 / 朗读 / 重新生成 / 更多菜单（分叉新会话 Fork / 删除）。
  */
 import { Component, memo, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { attachInlineCursor, renderMarkdown } from '../core/markdown.ts';
+import { attachInlineCursor, renderMarkdown, splitMarkdownForStreaming } from '../core/markdown.ts';
 import { highlightCode } from '../core/highlight.ts';
 import { groupBlocksForDisplay, isArtifactTool, type DisplayGroup, type ProcessStep } from '../core/blocks.ts';
 import { extractInlineFollowup } from '../core/followup.ts';
@@ -119,18 +119,22 @@ function ProcessGroup({ steps, active, toolMap }: { steps: ProcessStep[]; active
   );
 }
 
-function useThrottled<T>(value: T, ms: number): T {
+function useThrottled<T>(value: T, ms: number, active = true): T {
   const [v, setV] = useState(value);
   const last = useRef(0);
   useEffect(() => {
+    if (!active) {
+      setV(value);
+      return;
+    }
     const left = Math.max(0, ms - (Date.now() - last.current));
     const t = window.setTimeout(() => {
       last.current = Date.now();
       setV(value);
     }, left);
     return () => window.clearTimeout(t);
-  }, [value, ms]);
-  return v;
+  }, [value, ms, active]);
+  return active ? v : value;
 }
 
 function useElapsed(active: boolean): number {
@@ -168,11 +172,23 @@ function withCodeChrome(html: string): string {
   );
 }
 
+/** 流式长文已定型块：块内容不变时永久命中 memo，避免整篇 O(N^2) 重跑正则与代码高亮 */
+const MarkdownSettledChunk = memo(function MarkdownSettledChunk({ text }: { text: string }) {
+  const html = useMemo(() => withCodeChrome(renderMarkdown(text, { blockAnchors: false })), [text]);
+  return <div className="pp-md-chunk" dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
 export function MarkdownView({ text, cursor = false }: { text: string; cursor?: boolean }) {
-  const html = useMemo(() => {
-    const base = withCodeChrome(renderMarkdown(text, { blockAnchors: true }));
+  const useStreamSplit = cursor && text.length > 600;
+  const split = useMemo(
+    () => (useStreamSplit ? splitMarkdownForStreaming(text) : null),
+    [text, useStreamSplit],
+  );
+  const tailHtml = useMemo(() => {
+    const src = split ? split.tail : text;
+    const base = withCodeChrome(renderMarkdown(src, { blockAnchors: !useStreamSplit }));
     return cursor ? attachInlineCursor(base) : base;
-  }, [text, cursor]);
+  }, [split, text, cursor, useStreamSplit]);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
 
   const onClick = (e: MouseEvent<HTMLDivElement>): void => {
@@ -208,7 +224,16 @@ export function MarkdownView({ text, cursor = false }: { text: string; cursor?: 
 
   return (
     <>
-      <div className="pp-md" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
+      {split && split.settled.length > 0 ? (
+        <div className="pp-md" onClick={onClick}>
+          {split.settled.map((chunk, idx) => (
+            <MarkdownSettledChunk key={idx} text={chunk} />
+          ))}
+          <div className="pp-md-chunk" dangerouslySetInnerHTML={{ __html: tailHtml }} />
+        </div>
+      ) : (
+        <div className="pp-md" onClick={onClick} dangerouslySetInnerHTML={{ __html: tailHtml }} />
+      )}
       {previewHtml !== null && (
         <Sheet title="代码块预览" onClose={() => setPreviewHtml(null)}>
           <HtmlPreviewCard title="HTML 代码块预览" html={previewHtml} height={380} />
@@ -218,7 +243,7 @@ export function MarkdownView({ text, cursor = false }: { text: string; cursor?: 
   );
 }
 
-export function UserBubble({
+export const UserBubble = memo(function UserBubble({
   msg,
   sessionId: sessionIdProp,
   busy = false,
@@ -392,7 +417,7 @@ export function UserBubble({
       </div>
     </div>
   );
-}
+});
 
 export interface AssistantProps {
   sessionId?: string | null;
@@ -443,13 +468,13 @@ export const AssistantBlock = memo(function AssistantBlock({ sessionId: sessionI
   const showIntermediateText = useStore(app.store, (s) => s.settings.ui.chrome.showIntermediateText);
   const throttleMs = useStore(app.store, (s) => s.settings.runtime.renderThrottleMs);
   const streaming = !!turn;
-  const rawText = useThrottled(turn ? turn.text : typeof msg?.content === 'string' ? msg.content : '', throttleMs);
+  const rawText = useThrottled(turn ? turn.text : typeof msg?.content === 'string' ? msg.content : '', throttleMs, streaming);
   const text = useMemo(() => extractInlineFollowup(rawText).cleanText, [rawText]);
   const reasoningRaw = turn ? turn.reasoning : msg?.reasoning ?? '';
-  const reasoning = useThrottled(reasoningRaw, throttleMs);
+  const reasoning = useThrottled(reasoningRaw, throttleMs, streaming);
   const tools = (turn ? turn.tools : msg?.tools) ?? [];
   const rawBlocks = turn ? turn.blocks : msg?.blocks;
-  const blocks = useThrottled(rawBlocks && rawBlocks.length > 0 ? rawBlocks : null, throttleMs);
+  const blocks = useThrottled(rawBlocks && rawBlocks.length > 0 ? rawBlocks : null, throttleMs, streaming);
   const grouped = useMemo<DisplayGroup[] | null>(() => {
     if (!blocks) return null;
     const cleaned = blocks

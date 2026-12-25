@@ -26,7 +26,17 @@ export function ContextMeter(): React.JSX.Element {
   const sessions = useStore(app.store, (s) => s.sessions);
   const settings = useStore(app.store, (s) => s.settings);
   const ctxMap = useStore(app.store, (s) => s.ctxBySession);
-  const activeTurn = useStore(app.store, (s) => (s.sessionId ? s.turns[s.sessionId] ?? null : null));
+  const isStreaming = useStore(app.store, (s) => (s.sessionId ? Object.prototype.hasOwnProperty.call(s.turnActivity, s.sessionId) : false));
+  // 根因修复：把流式增量量化为原始数字（按 512 字符步进或真实 usage），避免每个 token 驱动 SVG 圆环重渲染
+  const liveUsageTotal = useStore(app.store, (s) => {
+    const t = s.sessionId ? s.turns[s.sessionId] : undefined;
+    return t?.usage?.promptTokens ? t.usage.promptTokens + (t.usage.completionTokens ?? 0) : 0;
+  });
+  const liveEstCharsBucket = useStore(app.store, (s) => {
+    const t = s.sessionId ? s.turns[s.sessionId] : undefined;
+    if (!t || t.usage?.promptTokens) return 0;
+    return Math.floor((t.text.length + t.reasoning.length) / 512) * 512;
+  });
 
   const storeOpen = useStore(app.store, (s) => s.contextMeterOpen);
   const orbRef = useRef<HTMLButtonElement>(null);
@@ -43,10 +53,10 @@ export function ContextMeter(): React.JSX.Element {
     const windowTokens = resolved?.model.capabilities.maxInputTokens ?? stored?.window ?? 64_000;
     const policy = stored?.policy ?? settings.ctxPolicy ?? DEFAULT_CTX_POLICY;
     const baseUsed = stored?.usedTokens ?? 0;
-    const liveDelta = activeTurn
-      ? activeTurn.usage?.promptTokens
-        ? Math.max(0, activeTurn.usage.promptTokens + (activeTurn.usage.completionTokens ?? 0) - baseUsed)
-        : Math.ceil((activeTurn.text.length + activeTurn.reasoning.length) * 0.45)
+    const liveDelta = isStreaming
+      ? liveUsageTotal > 0
+        ? Math.max(0, liveUsageTotal - baseUsed)
+        : Math.ceil(liveEstCharsBucket * 0.45)
       : 0;
     const usedTokens = baseUsed + liveDelta;
     return {
@@ -66,7 +76,7 @@ export function ContextMeter(): React.JSX.Element {
       lastCacheHitRate: stored?.lastCacheHitRate,
       policy,
     };
-  }, [sessionId, ctxMap, resolved, settings.ctxPolicy, activeTurn]);
+  }, [sessionId, ctxMap, resolved, settings.ctxPolicy, isStreaming, liveUsageTotal, liveEstCharsBucket]);
 
   const computePos = useCallback(() => {
     const el = orbRef.current;
@@ -122,7 +132,7 @@ export function ContextMeter(): React.JSX.Element {
       <button
         ref={orbRef}
         type="button"
-        className={`pp-ctx-btn tone-${tone}${ctx.compacting ? ' is-compacting' : ''}${activeTurn ? ' is-live' : ''}`}
+        className={`pp-ctx-btn tone-${tone}${ctx.compacting ? ' is-compacting' : ''}${isStreaming ? ' is-live' : ''}`}
         aria-label={`上下文用量 ${pctNum}%`}
         title={`上下文 ${formatTokenCount(ctx.usedTokens)} / ${formatTokenCount(ctx.window)}（${pctNum}%）`}
         data-testid="context-meter"
@@ -245,7 +255,7 @@ export function ContextMeter(): React.JSX.Element {
                   <Button
                     small
                     variant="primary"
-                    disabled={!sessionId || ctx.compacting || !!activeTurn}
+                    disabled={!sessionId || ctx.compacting || isStreaming}
                     onClick={() => sessionId && void app.compactSession(sessionId)}
                   >
                     {ctx.compacting ? '正在摘要压缩…' : '立即压缩上下文'}

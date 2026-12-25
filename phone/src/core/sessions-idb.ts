@@ -142,6 +142,8 @@ export class IdbRepo implements SessionRepo {
   private readonly openOpts: IdbOpenOptions;
   private closed = false;
   private reconnecting: Promise<void> | null = null;
+  /** 会话轻元数据内存缓存：避免每次对话结束 list() 全表 getAll() 反序列化所有消息与 base64 图片 */
+  private metaCache: Map<string, SessionMeta> | null = null;
 
   private constructor(db: IDBDatabase, name: string, openOpts: IdbOpenOptions) {
     this.db = db;
@@ -153,6 +155,7 @@ export class IdbRepo implements SessionRepo {
   private attachLifecycle(db: IDBDatabase): void {
     db.onversionchange = () => {
       this.closed = true;
+      this.metaCache = null;
       try {
         db.close();
       } catch {
@@ -161,6 +164,7 @@ export class IdbRepo implements SessionRepo {
     };
     db.onclose = () => {
       this.closed = true;
+      this.metaCache = null;
     };
   }
 
@@ -170,6 +174,7 @@ export class IdbRepo implements SessionRepo {
 
   close(): void {
     this.closed = true;
+    this.metaCache = null;
     try {
       this.db.close();
     } catch {
@@ -273,9 +278,30 @@ export class IdbRepo implements SessionRepo {
     }
   }
 
+  private sortMetas(metas: Iterable<SessionMeta>): SessionMeta[] {
+    return [...metas]
+      .sort((a, b) => (a.pinned === b.pinned ? b.updatedAt - a.updatedAt : a.pinned ? -1 : 1))
+      .map((m) => ({ ...m }));
+  }
+
   async list(): Promise<SessionMeta[]> {
+    if (this.metaCache) {
+      return this.sortMetas(this.metaCache.values());
+    }
     const docs = await this.run<SessionDoc[]>(STORE, 'readonly', (s) => s.getAll());
-    return docs.sort((a, b) => (a.pinned === b.pinned ? b.updatedAt - a.updatedAt : a.pinned ? -1 : 1)).map(toMeta);
+    const cache = new Map<string, SessionMeta>();
+    for (const d of docs) cache.set(d.id, toMeta(d));
+    this.metaCache = cache;
+    return this.sortMetas(cache.values());
+  }
+
+  /** 一次性读取全部会话文档（供自动备份等全量场景使用，避免 list() + 逐条 get() 双倍读库） */
+  async getAllDocs(): Promise<SessionDoc[]> {
+    const docs = await this.run<SessionDoc[]>(STORE, 'readonly', (s) => s.getAll());
+    const cache = new Map<string, SessionMeta>();
+    for (const d of docs) cache.set(d.id, toMeta(d));
+    this.metaCache = cache;
+    return docs.sort((a, b) => (a.pinned === b.pinned ? b.updatedAt - a.updatedAt : a.pinned ? -1 : 1));
   }
 
   async get(id: string): Promise<SessionDoc | null> {
@@ -284,14 +310,17 @@ export class IdbRepo implements SessionRepo {
 
   async put(doc: SessionDoc): Promise<void> {
     await this.run(STORE, 'readwrite', (s) => s.put(doc));
+    if (this.metaCache) this.metaCache.set(doc.id, toMeta(doc));
   }
 
   async remove(id: string): Promise<void> {
     await this.run(STORE, 'readwrite', (s) => s.delete(id));
+    if (this.metaCache) this.metaCache.delete(id);
   }
 
   async clear(): Promise<void> {
     await this.run(STORE, 'readwrite', (s) => s.clear());
+    if (this.metaCache) this.metaCache.clear();
   }
 
   // ---------- HTML 应用架 ----------

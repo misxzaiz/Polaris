@@ -62,6 +62,8 @@ export function ChatProgressRail({
 
   const railRef = useRef<HTMLDivElement>(null);
   const metricsRef = useRef<AnchorMetric[]>([]);
+  const ratiosRef = useRef<number[]>([]);
+  const scrollableRef = useRef(false);
   const wakeTimer = useRef<number | undefined>(undefined);
   const scrollRaf = useRef(0);
 
@@ -103,15 +105,27 @@ export function ChatProgressRail({
     const el = listRef.current;
     if (!el || disabled || turns.length < 3) {
       metricsRef.current = [];
-      setScrollable(false);
-      setRatios([]);
+      if (scrollableRef.current) {
+        scrollableRef.current = false;
+        setScrollable(false);
+      }
+      if (ratiosRef.current.length > 0) {
+        ratiosRef.current = [];
+        setRatios([]);
+      }
       return;
     }
     const maxScroll = el.scrollHeight - el.clientHeight;
     if (el.clientHeight < 220 || maxScroll <= 80) {
       metricsRef.current = [];
-      setScrollable(false);
-      setRatios([]);
+      if (scrollableRef.current) {
+        scrollableRef.current = false;
+        setScrollable(false);
+      }
+      if (ratiosRef.current.length > 0) {
+        ratiosRef.current = [];
+        setRatios([]);
+      }
       return;
     }
     const nodes = new Map<string, HTMLElement>();
@@ -145,21 +159,58 @@ export function ChatProgressRail({
     for (let i = 0; i < n; i++) raw[i].ratio = adjusted[i];
 
     metricsRef.current = raw;
-    setScrollable(true);
-    setRatios(adjusted);
+    if (!scrollableRef.current) {
+      scrollableRef.current = true;
+      setScrollable(true);
+    }
+    // 仅当刻度位置实际偏移超过 0.2% 时才提交新数组，避免流式期间无意义的 React 重渲染
+    const prev = ratiosRef.current;
+    let changed = prev.length !== adjusted.length;
+    if (!changed) {
+      for (let i = 0; i < adjusted.length; i++) {
+        if (Math.abs(prev[i] - adjusted[i]) > 0.002) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      ratiosRef.current = adjusted;
+      setRatios(adjusted);
+    }
     syncActiveByScroll();
   }, [listRef, disabled, turns, syncActiveByScroll]);
 
   useEffect(() => {
     measure();
     const el = listRef.current;
-    if (!el) return;
+    if (!el || typeof ResizeObserver === 'undefined') return;
     const thread = el.querySelector('.pp-thread') ?? el;
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => measure()) : null;
-    ro?.observe(el);
-    if (thread !== el) ro?.observe(thread);
+    // 根因修复：流式输出时 thread 高度每帧增长，节流 ResizeObserver（250ms + rAF）避免逐帧全量 getBoundingClientRect 强制回流
+    let timer: number | undefined;
+    let raf = 0;
+    let lastRun = Date.now();
+    const scheduleMeasure = (): void => {
+      if (timer !== undefined || raf) return;
+      const wait = Math.max(0, 250 - (Date.now() - lastRun));
+      const run = (): void => {
+        timer = undefined;
+        raf = window.requestAnimationFrame(() => {
+          raf = 0;
+          lastRun = Date.now();
+          measure();
+        });
+      };
+      if (wait === 0) run();
+      else timer = window.setTimeout(run, wait);
+    };
+    const ro = new ResizeObserver(scheduleMeasure);
+    ro.observe(el);
+    if (thread !== el) ro.observe(thread);
     return () => {
-      ro?.disconnect();
+      ro.disconnect();
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (raf) window.cancelAnimationFrame(raf);
     };
   }, [measure, listRef]);
 

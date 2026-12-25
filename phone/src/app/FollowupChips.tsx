@@ -17,7 +17,7 @@ export function FollowupChips({
 }): React.JSX.Element | null {
   const globalSessionId = useStore(app.store, (s) => s.sessionId);
   const sessionId = sessionIdProp !== undefined ? sessionIdProp : globalSessionId;
-  const activeTurn = useStore(app.store, (s) => (sessionId ? s.turns[sessionId] ?? null : null));
+  const activeTurn = useStore(app.store, (s) => (sessionId ? Object.prototype.hasOwnProperty.call(s.turnActivity, sessionId) : false));
   const studyActive = useStore(app.store, (s) => s.studyActive);
   const followup = useStore(app.store, (s) => (sessionId ? s.followups[sessionId] ?? null : null));
 

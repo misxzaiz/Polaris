@@ -44,7 +44,8 @@ function draftKey(sid: string | null): string {
 
 export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const sessionId = useStore(app.store, (s) => s.sessionId);
-  const activeTurn = useStore(app.store, (s) => (s.sessionId ? s.turns[s.sessionId] ?? null : null));
+  // 根因修复：Composer 只需知道当前会话是否在流式，改订阅布尔值免疫逐 token 重渲染
+  const activeTurn = useStore(app.store, (s) => (s.sessionId ? Object.prototype.hasOwnProperty.call(s.turnActivity, s.sessionId) : false));
   const incoming = useStore(app.store, (s) => s.incoming);
   const settings = useStore(app.store, (s) => s.settings);
   const sessions = useStore(app.store, (s) => s.sessions);

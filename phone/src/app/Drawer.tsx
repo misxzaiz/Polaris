@@ -37,7 +37,7 @@ export function Drawer(): React.JSX.Element | null {
   const open = useStore(app.store, (s) => s.drawerOpen);
   const sessions = useStore(app.store, (s) => s.sessions);
   const sessionId = useStore(app.store, (s) => s.sessionId);
-  const turns = useStore(app.store, (s) => s.turns);
+  const turnActivity = useStore(app.store, (s) => s.turnActivity);
   const awaitingMap = useStore(app.store, (s) => s.awaitingInteractiveBySession);
   const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
   const providers = useStore(app.store, (s) => s.settings.providers);
@@ -95,9 +95,8 @@ export function Drawer(): React.JSX.Element | null {
               {g.items.map((s) => {
                 const lockedProv = providers.find((p) => p.id === (s.modelRef?.providerId ?? s.providerId));
                 const lockName = s.modelRef?.modelId || lockedProv?.name || (s.providerId ? '已锁定模型' : '');
-                const t = turns[s.id];
-                const isStreaming = !!t;
-                const needsAttn = !!(t?.approval || awaitingMap[s.id]);
+                const isStreaming = Object.prototype.hasOwnProperty.call(turnActivity, s.id);
+                const needsAttn = !!(turnActivity[s.id] || awaitingMap[s.id]);
                 return (
                   <div key={s.id} className={`pp-session${s.id === sessionId ? ' is-active' : ''}`}>
                     <button type="button" className="pp-session-main" onClick={() => void app.selectSession(s.id)}>

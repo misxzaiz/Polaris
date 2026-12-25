@@ -8,7 +8,33 @@
  * 全部原生接入 window.polaris.study.{report, poke, onAction} 与宿主题色变量，零白屏、零外部依赖。
  */
 
-export type StudyPresetKind = 'curve' | 'stepper' | 'sandbox' | 'match' | 'tree' | 'audio_lab';
+import {
+  BUILTIN_SIM_TEMPLATES,
+  buildSimPresetStageHtml,
+  type StudySimPresetKind,
+  type StudySimPresetSpec,
+} from './study-sim-presets.ts';
+
+export type {
+  BlueprintOption,
+  BlueprintSimPresetSpec,
+  BlueprintSlot,
+  BlueprintWave,
+  CaseAction,
+  CaseDeskPresetSpec,
+  CaseProbe,
+  FlowNodeToggle,
+  FlowSimNode,
+  FlowSimPresetSpec,
+  RoleplayArenaPresetSpec,
+  RoleplayCharacter,
+  RoleplayPoint,
+  StudySimPresetKind,
+  StudySimPresetSpec,
+} from './study-sim-presets.ts';
+export { BUILTIN_SIM_TEMPLATES, isSimPresetKind } from './study-sim-presets.ts';
+
+export type StudyPresetKind = 'curve' | 'stepper' | 'sandbox' | 'match' | 'tree' | 'audio_lab' | StudySimPresetKind;
 
 export interface PresetSlider {
   id: string;
@@ -117,7 +143,8 @@ export type StudyPresetSpec =
   | SandboxPresetSpec
   | MatchPresetSpec
   | TreePresetSpec
-  | AudioLabPresetSpec;
+  | AudioLabPresetSpec
+  | StudySimPresetSpec;
 
 export interface BuiltinTemplateMeta {
   id: StudyPresetKind;
@@ -242,6 +269,7 @@ export const BUILTIN_STUDY_TEMPLATES: BuiltinTemplateMeta[] = [
       ],
     },
   },
+  ...BUILTIN_SIM_TEMPLATES,
 ];
 
 export function safeJson(obj: unknown): string {
@@ -1266,6 +1294,11 @@ export function buildPresetStageHtml(spec: StudyPresetSpec): string {
       return renderTreeHtml(spec);
     case 'audio_lab':
       return renderAudioLabHtml(spec);
+    case 'blueprint_sim':
+    case 'case_desk':
+    case 'flow_sim':
+    case 'roleplay_arena':
+      return buildSimPresetStageHtml(spec);
     default:
       throw new Error('不支持的演播台预设类型');
   }

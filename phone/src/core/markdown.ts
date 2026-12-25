@@ -151,6 +151,51 @@ export function codeBlocks(html: string): number {
 const CURSOR_SPAN = '<span class="pp-cursor" aria-hidden="true"></span>';
 
 /**
+ * 流式长文增量切块：按顶层空行（跳过未闭合围栏代码块）切分为「已定型前缀块 + 末尾活跃块」。
+ * - renderMarkdown 无跨块回溯语法，前缀块一旦后方出现新顶层内容即永久定型，前端可按块 memo 跳过重复解析与语法高亮；
+ * - 末尾非空块永远保留为 tail，确保流式光标内联贴附在最新内容末尾。
+ */
+export function splitMarkdownForStreaming(src: string): { settled: string[]; tail: string } {
+  const norm = String(src ?? '').replace(/\r\n?/g, '\n');
+  if (!norm) return { settled: [], tail: '' };
+  const lines = norm.split('\n');
+  const chunks: string[] = [];
+  let buf: string[] = [];
+  let inFence = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (inFence) {
+      buf.push(line);
+      if (FENCE_CLOSE.test(line)) inFence = false;
+      continue;
+    }
+    if (FENCE_OPEN.test(line)) {
+      inFence = true;
+      buf.push(line);
+      continue;
+    }
+    if (!line.trim()) {
+      if (buf.length > 0) {
+        chunks.push(buf.join('\n'));
+        buf = [];
+      }
+      continue;
+    }
+    buf.push(line);
+  }
+  if (buf.length > 0) chunks.push(buf.join('\n'));
+
+  if (chunks.length <= 1) {
+    return { settled: [], tail: norm };
+  }
+  return {
+    settled: chunks.slice(0, -1),
+    tail: chunks[chunks.length - 1],
+  };
+}
+
+/**
  * 把流式输入光标内联插入最后一个文字块级闭标签内部末尾，避免光标落在块级 <div> 外面强行独占一整行。
  * 若末尾是代码块等非行内文本容器，则不强行另起空行。
  */

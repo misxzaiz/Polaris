@@ -293,6 +293,20 @@ import {
   type StudyStyle,
   type StudyTemplate,
 } from '../core/study.ts';
+import type { StudyPresetKind } from '../core/study-presets.ts';
+import {
+  deleteStudyPack,
+  exportStudyPackBundle,
+  loadActiveStudyPackId,
+  loadStudyPacks,
+  parseStudyPackJson,
+  resolveWeaknessInPack,
+  saveActiveStudyPackId,
+  saveStudyPacks,
+  upsertStudyPack,
+  type StudyPack,
+  type StudyUnit,
+} from '../core/study-packs.ts';
 import { buildGalleryPrompt, extractNovelScenes, splitTextChunks } from '../core/gallery.ts';
 import {
   capEnabled,
@@ -619,6 +633,8 @@ export interface AppState {
   sessionId: string | null;
   messages: Msg[];
   turns: Record<string, TurnState>;
+  /** 低频流式生命周期摘要（仅在会话开始/结束流式或审批弹窗切换时变引用，免疫逐 token 广播） */
+  turnActivity: Record<string, ApprovalRequest | null>;
   turn: TurnState | null;
   caps: Capability[];
   capStatus: Record<string, CapStatus>;
@@ -786,6 +802,7 @@ export class AppController {
     sessionId: null,
     messages: [],
     turns: {},
+    turnActivity: {},
     turn: null,
     caps: [],
     capStatus: {},
@@ -915,7 +932,15 @@ export class AppController {
   private crossAppWaiters = new Set<(resumed: boolean) => void>();
   private handoffNoteResolver: ((res: { resumed: boolean; note?: string }) => void) | null = null;
   private flushTimers = new Map<string, number>();
-  private pendingBuffers = new Map<string, { text: string; reasoning: string }>();
+  private pendingBuffers = new Map<
+    string,
+    {
+      text: string;
+      reasoning: string;
+      blocks?: MsgBlock[];
+      toolUpdates?: Map<string, ToolTrace>;
+    }
+  >();
   private novelTimers = new Map<string, number>();
   private flowSummariesBySession = new Map<string, string[]>();
   private keepAliveReasons = new Set<string>();
@@ -1777,6 +1802,9 @@ export class AppController {
             if (next.sessionId === this.state.sessionId) {
               this.store.set({ studyActive: true, studyState: next });
             }
+          },
+          onPacksUpdated: () => {
+            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:study-packs-updated'));
           },
           selectStageIndex: (idx) => this.selectStudyStageIndex(idx),
           setStudioFullscreen: (on) => {
@@ -3820,14 +3848,34 @@ export class AppController {
     return !!prefix && set.has(prefix);
   }
 
+  /** 维护低频 turnActivity：仅在会话进/出流式或 approval 引用变化时才产新对象，避免逐 token 触发外框重渲染 */
+  private syncTurnActivity(
+    prev: Record<string, ApprovalRequest | null>,
+    sid: string,
+    nextTurn: TurnState | null,
+  ): Record<string, ApprovalRequest | null> {
+    const had = Object.prototype.hasOwnProperty.call(prev, sid);
+    if (!nextTurn) {
+      if (!had) return prev;
+      const next = { ...prev };
+      delete next[sid];
+      return next;
+    }
+    const nextApproval = nextTurn.approval ?? null;
+    if (had && prev[sid] === nextApproval) return prev;
+    return { ...prev, [sid]: nextApproval };
+  }
+
   private setSessionTurn(sid: string, updater: (prev: TurnState | undefined) => TurnState | null): void {
     this.store.set((s) => {
       const nextTurn = updater(s.turns[sid]);
       const nextTurns = { ...s.turns };
       if (nextTurn) nextTurns[sid] = nextTurn;
       else delete nextTurns[sid];
+      const nextActivity = this.syncTurnActivity(s.turnActivity, sid, nextTurn);
       return {
         turns: nextTurns,
+        ...(nextActivity !== s.turnActivity ? { turnActivity: nextActivity } : {}),
         ...(s.sessionId === sid ? { turn: nextTurn } : {}),
       };
     });
@@ -3918,14 +3966,41 @@ export class AppController {
           this.flushTimers.delete(sid);
         }
         const buf = this.pendingBuffers.get(sid);
-        if (!buf || (!buf.text && !buf.reasoning)) return;
+        if (!buf || (!buf.text && !buf.reasoning && !buf.blocks && !buf.toolUpdates?.size)) return;
         const t = buf.text;
         const r = buf.reasoning;
+        const nextBlocks = buf.blocks;
+        const toolMap = buf.toolUpdates && buf.toolUpdates.size > 0 ? buf.toolUpdates : undefined;
         buf.text = '';
         buf.reasoning = '';
-        this.setSessionTurn(sid, (x) =>
-          x ? { ...x, text: x.text + t, reasoning: x.reasoning + r, firstTokenAt: x.firstTokenAt || Date.now() } : null,
-        );
+        buf.blocks = undefined;
+        buf.toolUpdates = undefined;
+        this.setSessionTurn(sid, (x) => {
+          if (!x) return null;
+          let nextTools = x.tools;
+          if (toolMap) {
+            const seen = new Set<string>();
+            nextTools = x.tools.map((item) => {
+              const upd = toolMap.get(item.id);
+              if (upd) {
+                seen.add(item.id);
+                return upd;
+              }
+              return item;
+            });
+            for (const [id, upd] of toolMap) {
+              if (!seen.has(id)) nextTools.push(upd);
+            }
+          }
+          return {
+            ...x,
+            ...(t ? { text: x.text + t } : {}),
+            ...(r ? { reasoning: x.reasoning + r } : {}),
+            ...(nextBlocks ? { blocks: nextBlocks } : {}),
+            ...(toolMap ? { tools: nextTools } : {}),
+            firstTokenAt: x.firstTokenAt || Date.now(),
+          };
+        });
       };
 
       const scheduleFlush = (): void => {
@@ -4002,15 +4077,19 @@ export class AppController {
       : '';
     let studyHint = '';
     let panelTemplatesHint = '';
-    const studyActive = workMode !== 'computer' && (!!doc.studyMode || (sid === this.state.sessionId && this.state.studyActive));
     if (studyActive && capEnabled(settings, 'study')) {
-      const [st, customTemplates] = await Promise.all([
+      const studyKv = this.studyKv();
+      const [st, customTemplates, packs, activePackId] = await Promise.all([
         sid === this.state.sessionId && this.state.studyState?.sessionId === sid
           ? Promise.resolve(this.state.studyState)
-          : loadStudyState(this.studyKv(), sid).catch(() => null),
-        loadStudyTemplates(this.studyKv()).catch(() => [] as StudyTemplate[]),
+          : loadStudyState(studyKv, sid).catch(() => null),
+        loadStudyTemplates(studyKv).catch(() => [] as StudyTemplate[]),
+        loadStudyPacks(studyKv).catch(() => [] as StudyPack[]),
+        loadActiveStudyPackId(studyKv).catch(() => null),
       ]);
-      studyHint = buildStudySystemPrompt(st, settings.study, settings.promptMode, customTemplates);
+      const targetPackId = st?.packId || activePackId;
+      const activePack = targetPackId ? packs.find((p) => p.id === targetPackId) ?? null : null;
+      studyHint = buildStudySystemPrompt(st, settings.study, settings.promptMode, customTemplates, activePack);
     } else if (workMode !== 'computer' && settings.promptMode === 'full' && capEnabled(settings, 'html_preview')) {
       const customTemplates = await loadStudyTemplates(this.studyKv()).catch(() => [] as StudyTemplate[]);
       panelTemplatesHint = buildCustomTemplatesPromptHint(customTemplates);
@@ -4303,17 +4382,36 @@ export class AppController {
               });
             }
           },
-          onBlocks: (blocks) => live() && this.setSessionTurn(sid, (x) => (x ? { ...x, blocks, firstTokenAt: x.firstTokenAt || Date.now() } : null)),
+          // 根因修复：onBlocks / onToolArgsDelta 与 onDelta/onReasoning 统一进入 pendingBuffers 40ms 合批，
+          // 防止每个 SSE token 绕过节流直接同步 store.set 阻塞主线程触控响应
+          onBlocks: (blocks) => {
+            if (!live()) return;
+            const b = this.pendingBuffers.get(sid);
+            if (b) {
+              b.blocks = blocks;
+              scheduleFlush();
+            } else {
+              this.setSessionTurn(sid, (x) => (x ? { ...x, blocks, firstTokenAt: x.firstTokenAt || Date.now() } : null));
+            }
+          },
           onToolStart: (trace) => {
             if (!live()) return;
             toolStartedAt.set(trace.id, Date.now());
-            this.setSessionTurn(sid, (x) => (x ? { ...x, tools: [...x.tools.filter((t) => t.id !== trace.id), trace] } : null));
+            flush();
+            this.setSessionTurn(sid, (x) => (x ? { ...x, tools: [...x.tools.filter((t) => t.id !== trace.id), { ...trace }] } : null));
           },
           onToolArgsDelta: (trace) => {
             if (!live()) return;
-            this.setSessionTurn(sid, (x) =>
-              x ? { ...x, tools: x.tools.map((t) => (t.id === trace.id ? { ...trace } : t)), firstTokenAt: x.firstTokenAt || Date.now() } : null,
-            );
+            const b = this.pendingBuffers.get(sid);
+            if (b) {
+              if (!b.toolUpdates) b.toolUpdates = new Map();
+              b.toolUpdates.set(trace.id, { ...trace });
+              scheduleFlush();
+            } else {
+              this.setSessionTurn(sid, (x) =>
+                x ? { ...x, tools: x.tools.map((t) => (t.id === trace.id ? { ...trace } : t)), firstTokenAt: x.firstTokenAt || Date.now() } : null,
+              );
+            }
             if (shouldMirrorOverlay() && Date.now() - this.lastOverlayArgsPushAt >= 240) {
               this.lastOverlayArgsPushAt = Date.now();
               pushOverlayLive({
@@ -4325,6 +4423,7 @@ export class AppController {
           },
           onToolEnd: (trace) => {
             if (!live()) return;
+            flush();
             this.setSessionTurn(sid, (x) => (x ? { ...x, tools: x.tools.map((t) => (t.id === trace.id ? { ...trace } : t)) } : null));
             const elapsedSec = toolStartedAt.has(trace.id)
               ? `${Math.max(0.1, (Date.now() - (toolStartedAt.get(trace.id) ?? Date.now())) / 1000).toFixed(1)}s`
@@ -4607,6 +4706,7 @@ export class AppController {
       this.store.set((s) => {
         const nextTurns = { ...s.turns };
         delete nextTurns[sid];
+        const nextActivity = this.syncTurnActivity(s.turnActivity, sid, null);
         const isCurrent = s.sessionId === sid;
         const inWindow = s.windowedSessionIds.includes(sid);
         const keepCache = isCurrent || inWindow;
@@ -4614,6 +4714,7 @@ export class AppController {
         if (!isCurrent && inWindow && noticeKind) markedBgWindowNotice = true;
         return {
           turns: nextTurns,
+          ...(nextActivity !== s.turnActivity ? { turnActivity: nextActivity } : {}),
           sessions,
           ctxBySession: { ...s.ctxBySession, [sid]: finalInsight },
           ...(isCurrent ? { turn: null, messages: copy! } : {}),
@@ -4640,6 +4741,7 @@ export class AppController {
       this.store.set((s) => {
         const nextTurns = { ...s.turns };
         delete nextTurns[sid];
+        const nextActivity = this.syncTurnActivity(s.turnActivity, sid, null);
         const isCurrent = s.sessionId === sid;
         const inWindow = s.windowedSessionIds.includes(sid);
         const keepCache = isCurrent || inWindow;
@@ -4647,6 +4749,7 @@ export class AppController {
         const fallback = keepCache ? [...base.filter((m) => m.id !== msg.id), msg] : null;
         return {
           turns: nextTurns,
+          ...(nextActivity !== s.turnActivity ? { turnActivity: nextActivity } : {}),
           ...(isCurrent ? { turn: null, messages: fallback! } : {}),
           ...(fallback ? { messagesBySession: { ...s.messagesBySession, [sid]: fallback } } : {}),
           ...(!isCurrent && inWindow ? { windowNoticeBySession: { ...s.windowNoticeBySession, [sid]: 'error' } } : {}),
@@ -4686,6 +4789,10 @@ export class AppController {
       }
       if (this.aborts.size === 0) {
         this.keepAwake(false);
+        // 若流式输出期间曾延后过自动备份，所有窗口空闲后补调度一次
+        if (this.autoBackupDirty && this.autoBackupTimer === undefined) {
+          this.scheduleAutoBackup('chat-reply');
+        }
         if (this.isRecorderOrShowcaseActive()) {
           void this.markScreenRecording('done', result.stopped === 'done' ? 'AI 任务已完成' : result.stopped === 'max_steps' ? '已达轮数上限并总结进度' : '任务已结束');
           if (this.state.recorderPrefs.autoStopOnTaskDone && this.state.recorderState.status === 'recording') {
@@ -6949,6 +7056,11 @@ export class AppController {
     const wait = Math.max(delayMs, reason === 'pet' ? delayMs : minGapWait);
     this.autoBackupTimer = setTimeout(() => {
       this.autoBackupTimer = undefined;
+      // 根因修复：任意窗口处于流式输出期时延后自动备份，避免主线程大对象 JSON 序列化造成秒级假死
+      if (this.aborts.size > 0) {
+        this.scheduleAutoBackup(reason, 15_000);
+        return;
+      }
       void this.runAutoBackupNow(reason, { force: false });
     }, wait);
   }
@@ -6962,6 +7074,10 @@ export class AppController {
       return { ok: false, error: '当前环境不支持本机自动快照' };
     }
     if (this.autoBackupInFlight) return { ok: false, skipped: '已有备份任务在进行中' };
+    if (!opts.force && this.aborts.size > 0) {
+      this.scheduleAutoBackup(reason, 15_000);
+      return { ok: false, skipped: '对话输出进行中，已自动延后快照备份' };
+    }
 
     const lastSnapSessions = this.state.autoBackups[0]?.sessionsCount ?? 0;
     const gate = shouldAllowAutoBackup({
@@ -6983,10 +7099,17 @@ export class AppController {
     this.store.set({ autoBackupBusy: true });
     try {
       // 核心快照不重复内联 petAssets（桌宠图片已按单文件增量镜像在 filesDir/backups/pet-assets/），保持快照轻快
-      const docs: SessionDoc[] = [];
-      for (const s of await this.repo.list()) {
-        const d = await this.repo.get(s.id);
-        if (d) docs.push(d);
+      // 若底层仓库支持一次性全量读取（IdbRepo.getAllDocs），避免 list() + 逐条 get() 双倍读库
+      const repoWithAll = this.repo as SessionRepo & { getAllDocs?: () => Promise<SessionDoc[]> };
+      let docs: SessionDoc[];
+      if (typeof repoWithAll.getAllDocs === 'function') {
+        docs = await repoWithAll.getAllDocs();
+      } else {
+        docs = [];
+        for (const s of await this.repo.list()) {
+          const d = await this.repo.get(s.id);
+          if (d) docs.push(d);
+        }
       }
       const artifacts = await this.listArtifacts().catch(() => [] as ArtifactDoc[]);
       const builtinKvNamespaces = ['pocket-ledger', 'token-ledger', 'translate', 'starter-suggestions', 'personal-hub', STUDY_NS, PHONE_CTRL_NS, PET_NS, CHATROOM_NS];
@@ -9318,6 +9441,173 @@ export class AppController {
     };
     await saveStudyState(kv, next);
     this.store.set({ studyActive: true, studyState: next });
+  }
+
+  // ---------- 通用可配置学习主题包与回退重说 ----------
+
+  async listStudyPacks(): Promise<{ packs: StudyPack[]; activePackId: string | null }> {
+    const kv = this.studyKv();
+    const [packs, activePackId] = await Promise.all([loadStudyPacks(kv), loadActiveStudyPackId(kv)]);
+    const validActive = activePackId && packs.some((p) => p.id === activePackId) ? activePackId : packs[0]?.id ?? null;
+    return { packs, activePackId: validActive };
+  }
+
+  async setActiveStudyPackId(packId: string | null): Promise<void> {
+    await saveActiveStudyPackId(this.studyKv(), packId);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:study-packs-updated'));
+  }
+
+  async importStudyPackJson(rawText: string): Promise<StudyPack> {
+    const parsed = parseStudyPackJson(rawText);
+    const saved = await upsertStudyPack(this.studyKv(), parsed);
+    await saveActiveStudyPackId(this.studyKv(), saved.id);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:study-packs-updated'));
+    this.toast(`已导入学习包「${saved.title}」（${saved.units.length} 个单元）`, 'info');
+    return saved;
+  }
+
+  async exportStudyPackJson(packId: string): Promise<string> {
+    const packs = await loadStudyPacks(this.studyKv());
+    const hit = packs.find((p) => p.id === packId);
+    if (!hit) throw new Error('未找到指定学习主题包');
+    return JSON.stringify(exportStudyPackBundle(hit), null, 2);
+  }
+
+  async removeStudyPack(packId: string): Promise<void> {
+    await deleteStudyPack(this.studyKv(), packId);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:study-packs-updated'));
+    this.toast('已删除学习主题包', 'info');
+  }
+
+  async resolveStudyWeakness(packId: string, unitId: string, weaknessId: string, resolved = true): Promise<void> {
+    const kv = this.studyKv();
+    const packs = await loadStudyPacks(kv);
+    const hit = packs.find((p) => p.id === packId);
+    if (!hit) return;
+    const updated = resolveWeaknessInPack(hit, unitId, weaknessId, resolved);
+    await saveStudyPacks(kv, [updated, ...packs.filter((p) => p.id !== packId)]);
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:study-packs-updated'));
+  }
+
+  /** 启动主题包中的某个知识单元：若自带预设仿真数据则 0.1 秒秒开画布，否则直接进入实战仿真由 AI 生成关卡 */
+  async launchStudyUnit(pack: StudyPack, unit: StudyUnit, overrideSim?: StudyPresetKind): Promise<void> {
+    const kv = this.studyKv();
+    await saveActiveStudyPackId(kv, pack.id);
+    const simKind = overrideSim ?? unit.recommendedSim ?? 'blueprint_sim';
+    const usePresetNow = !overrideSim && !!unit.simPresetData && !!unit.recommendedSim;
+
+    if (usePresetNow && unit.recommendedSim && unit.simPresetData) {
+      const resolved = await resolveTemplateStage(
+        kv,
+        unit.recommendedSim,
+        unit.title,
+        unit.summary || undefined,
+        unit.simPresetData,
+      );
+      const sid = await this.ensureStudySession(unit.title);
+      const existing = (await loadStudyState(kv, sid)) ?? createStudyState(sid, unit.title, 'sim');
+      const doc = {
+        id: newId('stg'),
+        title: unit.title,
+        challenge: unit.summary || undefined,
+        presetKind: resolved.presetKind,
+        templateId: unit.recommendedSim,
+        stageData: resolved.stageData,
+        html: resolved.html,
+        createdAt: Date.now(),
+      };
+      const stages = [...existing.stages, doc].slice(-12);
+      const next: StudySessionState = {
+        ...existing,
+        topic: unit.title,
+        style: 'sim',
+        packId: pack.id,
+        unitId: unit.id,
+        stages,
+        activeIndex: stages.length - 1,
+        totalSteps: Math.max(existing.totalSteps, stages.length),
+        telemetry: emptyTelemetry(),
+        updatedAt: Date.now(),
+      };
+      await saveStudyState(kv, next);
+      this.store.set({ studyActive: true, studyState: next });
+      return;
+    }
+
+    // 无预设数据时，先绑定 packId/unitId 再让 AI 立即按指定仿真原语拉起关卡
+    const sid = await this.ensureStudySession(unit.title);
+    const existing = (await loadStudyState(kv, sid)) ?? createStudyState(sid, unit.title, 'sim');
+    const next: StudySessionState = {
+      ...existing,
+      topic: unit.title,
+      style: 'sim',
+      packId: pack.id,
+      unitId: unit.id,
+      updatedAt: Date.now(),
+    };
+    await saveStudyState(kv, next);
+    this.store.set({ studyActive: true, studyState: next });
+    const openWeaks = unit.weakNotes.filter((w) => !w.resolved).map((w) => w.point);
+    const simLabel: Record<string, string> = {
+      blueprint_sim: '场景蓝图与 4 波混沌压测（blueprint_sim）',
+      case_desk: '突发故障现场调查与处置台（case_desk）',
+      flow_sim: '实时动态粒子流沙盒（flow_sim）',
+      roleplay_arena: '多角色对戏与表达体检台（roleplay_arena）',
+    };
+    const prompt = [
+      `请围绕学习主题「${unit.title}」立刻用 ${simLabel[simKind] || simKind} 搭建一关实战仿真演练，别先写长篇概念讲解。`,
+      unit.summary ? `背景与目标：${unit.summary}` : '',
+      unit.keyPoints.length ? `需覆盖要点：${unit.keyPoints.join('；')}` : '',
+      openWeaks.length ? `我之前卡壳过的盲区（本关请重点针对）：${openWeaks.join('；')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    await this.send(prompt);
+  }
+
+  /** 对戏/演练「回退重说上一轮」：撤回最后一条回复并将最后一条用户发言填回输入框以便立刻修改或语音重说 */
+  async rewindLastStudyTurn(note?: string): Promise<boolean> {
+    const sid = this.state.sessionId;
+    if (!sid || !this.repo) {
+      this.toast('当前会话暂无可回退的轮次', 'info');
+      return false;
+    }
+    if (this.state.turns[sid]) {
+      this.stop(sid);
+    }
+    let restoredText = '';
+    let changed = false;
+    await this.withSessionLock(sid, async () => {
+      const doc = await this.repo!.get(sid);
+      if (!doc || !doc.messages.length) return;
+      let lastUserIdx = -1;
+      for (let i = doc.messages.length - 1; i >= 0; i--) {
+        if (doc.messages[i].role === 'user') {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      if (lastUserIdx < 0) return;
+      restoredText = contentToPlainText(doc.messages[lastUserIdx].content).trim();
+      doc.messages = doc.messages.slice(0, lastUserIdx);
+      doc.updatedAt = Date.now();
+      await this.repo!.put(doc);
+      this.clearFollowup(sid);
+      this.setSessionMessages(sid, doc.messages);
+      this.refreshSessionInsight(doc);
+      changed = true;
+    });
+    if (!changed) {
+      this.toast('还没有可回退的发言记录', 'info');
+      return false;
+    }
+    await this.syncList();
+    this.scheduleAutoBackup('chat-edit');
+    if (restoredText && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('polaris:ask', { detail: restoredText }));
+    }
+    this.toast(note || '已回退上一轮，可直接改写或按住语音重说', 'info');
+    return true;
   }
 
   // ------------------------------------------------------------ 手机控制中枢（v3.0）

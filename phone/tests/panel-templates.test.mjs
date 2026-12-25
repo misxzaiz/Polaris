@@ -51,7 +51,7 @@ function asyncMemKv() {
 describe('interactive panel templates & builtin capability integration', () => {
   it('compiles all 5 builtin daily panel templates cleanly with sandbox safety and polaris capabilities', () => {
     assert.equal(BUILTIN_PANEL_TEMPLATES.length, 5);
-    assert.equal(ALL_BUILTIN_TEMPLATES.length, 11);
+    assert.equal(ALL_BUILTIN_TEMPLATES.length, 15);
 
     const xss = '测试标题 </script><img src=x onerror=1>';
     const outputs = [

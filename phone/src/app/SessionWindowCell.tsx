@@ -115,10 +115,14 @@ export const SessionWindowCell = memo(function SessionWindowCell({
 
   useEffect(() => () => window.clearTimeout(pressTimerRef.current), []);
 
+  // 根因修复：仅依赖 turn?.assistantId 而非整个 turn 对象，防止流式每帧重建 visibleMessages 数组导致
+  // ChatProgressRail 重建 ResizeObserver 并对全部历史消息执行强制同步回流（getBoundingClientRect）
+  const turnAssistantId = turn?.assistantId ?? null;
+  const hasTurn = turn !== null;
   const visibleMessages = useMemo(() => {
     const list = rawMsgs ?? [];
-    return turn ? list.filter((m) => m.id !== turn.assistantId) : list;
-  }, [rawMsgs, turn]);
+    return turnAssistantId ? list.filter((m) => m.id !== turnAssistantId) : list;
+  }, [rawMsgs, turnAssistantId]);
 
   const lastAssistantId = useMemo(() => {
     for (let i = visibleMessages.length - 1; i >= 0; i--) {
@@ -143,7 +147,7 @@ export const SessionWindowCell = memo(function SessionWindowCell({
   useLayoutEffect(() => {
     const el = listRef.current;
     if (!el || isLoading) return;
-    if (initialBottomDoneForSid.current !== sid && (visibleMessages.length > 0 || !!turn)) {
+    if (initialBottomDoneForSid.current !== sid && (visibleMessages.length > 0 || hasTurn)) {
       initialBottomDoneForSid.current = sid;
       const saved = sid ? scrollPositionsRef?.current.get(sid) : undefined;
       if (saved && !saved.stick) {
@@ -157,10 +161,19 @@ export const SessionWindowCell = memo(function SessionWindowCell({
         el.scrollTop = el.scrollHeight;
       }
     }
-  }, [sid, isLoading, visibleMessages.length, turn, scrollPositionsRef]);
+  }, [sid, isLoading, visibleMessages.length, hasTurn, scrollPositionsRef]);
 
-  // 消息更新 / 流式输出跟滚（语音锁定时让步给朗读定位）
+  // 消息更新 / 流式输出跟滚（语音锁定时让步给朗读定位；仅在卸载时取消 rAF，避免高频更新反复 cancel/重排）
   const rafMark = useRef(0);
+  useEffect(
+    () => () => {
+      if (rafMark.current) {
+        window.cancelAnimationFrame(rafMark.current);
+        rafMark.current = 0;
+      }
+    },
+    [],
+  );
   useEffect(() => {
     const el = listRef.current;
     if (!el || !stick.current) return;
@@ -172,10 +185,6 @@ export const SessionWindowCell = memo(function SessionWindowCell({
       if (isActive && app.isVoiceScrollLocked()) return;
       listRef.current.scrollTop = listRef.current.scrollHeight;
     });
-    return () => {
-      if (rafMark.current) window.cancelAnimationFrame(rafMark.current);
-      rafMark.current = 0;
-    };
   }, [visibleMessages, turn, inbox, warning, activeFollowup, isActive]);
 
   // 异步图片/卡片撑高跟滚
@@ -248,6 +257,17 @@ export const SessionWindowCell = memo(function SessionWindowCell({
       }
     },
     [scrollToMessageEl],
+  );
+
+  const handleRegenerate = useCallback((): void => {
+    if (sid) void app.regenerate(sid);
+  }, [sid]);
+
+  const handleContinue = useCallback(
+    (boostSteps?: boolean): void => {
+      if (sid) void app.continueAfterMaxSteps({ boostSteps, sessionId: sid });
+    },
+    [sid],
   );
 
   const listWrap = (
@@ -325,14 +345,10 @@ export const SessionWindowCell = memo(function SessionWindowCell({
                   msg={m}
                   toolMap={toolMap}
                   onScrollToTop={scrollToAssistantTop}
-                  onRegenerate={
-                    m.id === lastAssistantId && !turn && sid
-                      ? () => app.regenerate(sid)
-                      : undefined
-                  }
+                  onRegenerate={m.id === lastAssistantId && !hasTurn && sid ? handleRegenerate : undefined}
                   onContinue={
-                    m.id === lastAssistantId && !turn && m.stopped === 'max_steps' && sid
-                      ? (boostSteps) => app.continueAfterMaxSteps({ boostSteps, sessionId: sid })
+                    m.id === lastAssistantId && !hasTurn && m.stopped === 'max_steps' && sid
+                      ? handleContinue
                       : undefined
                   }
                 />
@@ -342,14 +358,7 @@ export const SessionWindowCell = memo(function SessionWindowCell({
               <AssistantBlock
                 key={`live-${turn.assistantId}`}
                 sessionId={sid}
-                turn={{
-                  text: turn.text,
-                  reasoning: turn.reasoning,
-                  tools: turn.tools,
-                  blocks: turn.blocks,
-                  firstTokenAt: turn.firstTokenAt,
-                  startedAt: turn.startedAt,
-                }}
+                turn={turn}
                 toolMap={toolMap}
               />
             )}

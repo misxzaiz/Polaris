@@ -17,13 +17,29 @@ import {
   isBuiltinPanelTemplateId,
   type PanelTemplateSpec,
 } from './panel-templates.ts';
+import {
+  buildStudyPackPromptContext,
+  computePackStats,
+  deleteStudyPack,
+  loadActiveStudyPackId,
+  loadStudyPacks,
+  pickPrioritizedUnits,
+  recordUnitAttempt,
+  resolveWeaknessInPack,
+  saveActiveStudyPackId,
+  saveStudyPacks,
+  upsertStudyPack,
+  upsertStudyPackUnits,
+  type StudyAttemptOutcome,
+  type StudyPack,
+} from './study-packs.ts';
 
 export const STUDY_NS = 'study';
 export const STUDY_PANEL_ID = 'study:stage';
 export const STATE_PREFIX = 'session:';
 export const TEMPLATES_KEY = 'templates';
 
-export type StudyStyle = 'explore' | 'socratic' | 'story';
+export type StudyStyle = 'sim' | 'explore' | 'socratic' | 'story';
 
 export interface StudySettings {
   style: StudyStyle;
@@ -37,6 +53,7 @@ export const DEFAULT_STUDY_SETTINGS: StudySettings = {
 };
 
 export const STUDY_STYLE_META: Record<StudyStyle, { label: string; desc: string }> = {
+  sim: { label: '实战仿真', desc: '直接拉起高压蓝图压测、突发故障现场、动态粒子流或多角色对戏，真做真错再复盘' },
   explore: { label: '动手实验', desc: '先抛可玩画布和反直觉小挑战，边调参边点破原理' },
   socratic: { label: '苏格拉底', desc: '少给直接结论，顺着画面现象用 1 句追问引导自己发现' },
   story: { label: '故事直觉', desc: '用生活类比串联每个可玩画面，通俗直观' },
@@ -78,6 +95,9 @@ export interface StudySessionState {
   sessionId: string;
   topic: string;
   style: StudyStyle;
+  /** 可选：关联的自定义学习主题包与当前演练单元 ID */
+  packId?: string;
+  unitId?: string;
   /** 当前展示的幕序号（0-based） */
   activeIndex: number;
   /** 预计总幕数（仅用于极简圆点指示 ● ● ○ ○） */
@@ -100,6 +120,7 @@ export interface StudyToolHost {
   getStudySettings: () => StudySettings;
   ensureStudySession: (topic?: string) => Promise<string>;
   onStateUpdated: (state: StudySessionState) => void;
+  onPacksUpdated?: () => void;
   selectStageIndex?: (index: number) => Promise<void>;
   setStudioFullscreen?: (on: boolean) => void;
   closeStudio?: () => void;
@@ -254,14 +275,17 @@ export function buildStudySystemPrompt(
   settings: StudySettings,
   promptMode: PromptMode = 'full',
   customTemplates: StudyTemplate[] = [],
+  activePack: StudyPack | null = null,
 ): string {
   const style = state?.style ?? settings.style ?? 'explore';
   const styleLine =
-    style === 'socratic'
-      ? '多顺着画面反问 1 句，让用户自己点出规律，别急着剧透答案。'
-      : style === 'story'
-        ? '用生动生活类比解释画面里的变化，通俗有画面感。'
-        : '用可调参数的互动画面制造“咦？怎么跟想的不一样”的直觉冲突，再点破原理。';
+    style === 'sim'
+      ? '默认采用高仿真演练：优先用 blueprint_sim（场景蓝图 4 波压测）、case_desk（突发故障现场调查与反噬陷阱）、flow_sim（实时粒子流排队雪崩）或 roleplay_arena（多角色追问对戏 HUD）直接把用户丢进真实工况里动手解决，绝不做枯燥背书式讲解！'
+      : style === 'socratic'
+        ? '多顺着画面反问 1 句，让用户自己点出规律，别急着剧透答案。'
+        : style === 'story'
+          ? '用生动生活类比解释画面里的变化，通俗有画面感。'
+          : '用可调参数的互动画面制造“咦？怎么跟想的不一样”的直觉冲突，再点破原理。';
 
   const curStage = state?.stages[state.activeIndex] ?? null;
   const presetActionsHint =
@@ -277,33 +301,45 @@ export function buildStudySystemPrompt(
               ? 'setProb({id,prob?,hitProb?}) / reset'
               : curStage?.presetKind === 'audio_lab'
                 ? 'playChord({hzList}) / setWave({waveform})'
-                : '你在画布 onAction 中注册的动作';
+                : curStage?.presetKind === 'blueprint_sim'
+                  ? 'selectOption({slotId,optionId}) / runStress / injectWave({index}) / reset'
+                  : curStage?.presetKind === 'case_desk'
+                    ? 'probe({id}) / act({id}) / switchTab({tab}) / reset'
+                    : curStage?.presetKind === 'flow_sim'
+                      ? 'setRate({value}) / toggle({nodeId,toggleId,on}) / injectSpike({on}) / reset'
+                      : curStage?.presetKind === 'roleplay_arena'
+                        ? 'updateHud({round?,activeRole?,points?,fillerCount?,structureOk?,tip?}) / showHint / reset'
+                        : '你在画布 onAction 中注册的动作';
   const snapStr =
     state && Object.keys(state.telemetry.snapshot).length > 0
       ? JSON.stringify(state.telemetry.snapshot).slice(0, 320)
       : '';
   const actStr = state?.telemetry.actions.length ? state.telemetry.actions.join(' → ') : '';
+  const packCtx = buildStudyPackPromptContext(activePack, state?.unitId);
   const builtinSummary = BUILTIN_STUDY_TEMPLATES.map((t) => `${t.id}(${t.name}: ${t.dataHint})`).join('；');
   const customSummary = customTemplates.map((t) => `${t.id}(${t.name}: ${t.dataHint})`).join('；');
 
   if (promptMode === 'bare' || promptMode === 'compact') {
     return [
       `【共视带学·${state?.topic || '新主题'}】`,
-      curStage ? `演播台当前幕：${curStage.title}${snapStr ? ` | 实时状态=${snapStr}` : ''}` : '演播台待开启：先调 study_stage(templateId + data) 秒出可玩画面。',
+      packCtx,
+      curStage ? `演播台当前幕：${curStage.title}${snapStr ? ` | 实时状态=${snapStr}` : ''}` : '演播台待开启：先调 study_stage(templateId + data) 秒出可玩或仿真画面。',
       `可用模板：${BUILTIN_STUDY_TEMPLATES.map((t) => t.id).join('/')}${customTemplates.length ? ' + 自定义:' + customTemplates.map((t) => t.id).join('/') : ''}`,
       actStr ? `用户刚操作：${actStr}` : '',
-      `铁律：优先传 templateId+纯数据 data 秒出（极速不等待），每轮≤120字人话；达成目标或说懂了/下一幕时务必立刻调 study_stage 切下一幕。`,
+      `铁律：优先传 templateId+纯数据 data 秒出（极速不等待），每轮≤120字人话；对戏模式每轮回答后调 study_control(updateHud) 刷新疑虑灯；完成一轮后调 study_pack(log_result) 沉淀盲区。`,
     ]
       .filter(Boolean)
       .join('\n');
   }
 
   return [
-    `[共视可玩带学模式${state?.topic ? ` · 主题「${state.topic}」` : ''}]`,
-    '你与用户共享手机上半屏的「互动演播台」（置于顶栏下方）。你拥有三个工具：',
-    '- study_stage：更新/切换演播台到新一幕。**极速原则：优先传 templateId + 纯数据 data（几百字节秒级渲染，绝不让用户苦等手写长 HTML！）**，只有现有模板确实无法表达的独特物理/几何交互才传自包含 html。',
-    '- study_template：注册/列出/删除可复用自定义模板（register 时只需写一次 HTML，通过 window.polaris.getData() 读入数据，之后每次展示只需传 templateId + 纯数据 data 即可秒开！）。',
+    `[共视可玩与实战仿真学习模式${state?.topic ? ` · 主题「${state.topic}」` : ''}]`,
+    packCtx,
+    '你与用户共享手机上半屏的「演播台」（置于顶栏下方）。你拥有四个工具：',
+    '- study_stage：更新/切换演播台到新一幕。**极速原则：优先传 templateId + 纯数据 data（秒级渲染，绝不让用户苦等手写长 HTML！）**。涉及方案设计优先用 blueprint_sim，涉及排查/诊断优先用 case_desk，涉及并发/队列/流程演化优先用 flow_sim，涉及口头表达/方案评审/多角色追问优先用 roleplay_arena。',
+    '- study_template：注册/列出/删除可复用自定义模板。',
     `- study_control：你亲自操作当前演播台面板！画布动作（当前幕可用：${presetActionsHint}）+ 外壳控制（switchStage({index}) / setFullscreen({on}) / close）。`,
+    '- study_pack：管理用户的可配置学习主题包（导入/拆分知识单元、记录练习结果与盲区、按间隔重复推进复习）。当用户提供任意资料、大纲或电脑目录内容让你整理学习包时，主动调用 study_pack(upsert_pack / upsert_units) 落库。',
     '',
     `[内置极速模板目录（只需传 templateId + data）]`,
     builtinSummary,
@@ -311,17 +347,17 @@ export function buildStudySystemPrompt(
     '',
     curStage
       ? `[演播台实时共享状态 · 第 ${state!.activeIndex + 1}/${Math.max(state!.totalSteps, state!.stages.length)} 幕「${curStage.title}」]`
-      : '[演播台尚未开屏] 请直接用 study_stage(templateId + data) 秒出第 1 幕迷你可玩画布，不要先甩长篇大纲表或连环盘问背景。',
+      : '[演播台尚未开屏] 请直接用 study_stage(templateId + data) 秒出第 1 幕仿真或可玩画布，不要先甩长篇大纲表或连环盘问背景。',
     curStage?.challenge ? `- 当前探索目标：${curStage.challenge}` : '',
     snapStr ? `- 画布实时状态：${snapStr}` : '',
     actStr ? `- 用户刚才在画布上的操作轨迹：${actStr}` : '',
     '',
-    '【私教铁律（必须遵守）】',
-    '1. 极速模板优先：90% 的图解/公式/算法/沙盘/决策树/声学/排序预测直接传 templateId + data 秒出；若写了通用的新交互 HTML，可顺手用 study_template(register) 存成模板供以后复用。',
-    '2. 先玩后讲，一次只聚焦一个现象：每轮文字回复严格控制在 2~4 句（≤120 字），绝不堆长文、绝不写教科书式定义背书。',
+    '【私教与仿真铁律（必须遵守）】',
+    '1. 极速模板优先：方案设计用 blueprint_sim、现场排障用 case_desk、实时流水线用 flow_sim、多角色口头追问用 roleplay_arena、数理/机制演示用 curve/stepper/sandbox/match/tree/audio_lab。',
+    '2. 先演练后点拨，绝不枯燥说教：每轮文字回复简洁有力（通常 2~4 句），严禁堆砌教科书定义墙。',
     `3. ${styleLine}`,
-    '4. 自动推进下一幕：一旦实时状态显示已完成/达标（targetHit:true 或 completed:true）或用户说“懂了/继续/下一幕”，必须立刻调用 study_stage 切入下一幕新画面，切勿停在旧画面空聊！',
-    '5. 主动动手演示：讲到临界点、反例或关键帧时，主动调 study_control 亲自把滑块/动画动给用户看；自定义 HTML 内也可直接调 polaris.device.speak / media.draw / ai.complete / callTool。',
+    '4. 自动推进与 HUD 同步：在 roleplay_arena 模式下，每听完用户一轮发言必须调 study_control(action="updateHud", params={...}) 更新疑虑灯与表达体检；达成目标或用户要求推进时立刻调 study_stage 切下一幕。',
+    '5. 主动动手演示与盲区沉淀：讲到临界点或反例时主动调 study_control 亲自演示；若当前绑定了学习主题包，单轮仿真/复盘结束时主动调 study_pack(action="log_result") 记录漏点与掌握度。',
     '6. 禁止讨好型夸赞，也不要在正文里提及内部工具名。',
   ]
     .filter(Boolean)
@@ -352,7 +388,8 @@ export function buildStudyTools(host: StudyToolHost): ToolDef[] {
           totalSteps: { type: 'number', description: '预计总幕数（3~6）' },
           templateId: {
             type: 'string',
-            description: '极速模板 ID（内置：curve / stepper / sandbox / match / tree / audio_lab，或已注册自定义模板 ID）',
+            description:
+              '极速模板 ID（仿真：blueprint_sim / case_desk / flow_sim / roleplay_arena；可视化：curve / stepper / sandbox / match / tree / audio_lab；或已注册自定义模板 ID）',
           },
           data: {
             type: 'object',
@@ -362,7 +399,21 @@ export function buildStudyTools(host: StudyToolHost): ToolDef[] {
             type: 'object',
             description: '兼容字段：等同于 templateId=preset.kind + data=preset',
             properties: {
-              kind: { type: 'string', enum: ['curve', 'stepper', 'sandbox', 'match', 'tree', 'audio_lab'] },
+              kind: {
+                type: 'string',
+                enum: [
+                  'curve',
+                  'stepper',
+                  'sandbox',
+                  'match',
+                  'tree',
+                  'audio_lab',
+                  'blueprint_sim',
+                  'case_desk',
+                  'flow_sim',
+                  'roleplay_arena',
+                ],
+              },
             },
           },
           html: {
@@ -551,6 +602,130 @@ export function buildStudyTools(host: StudyToolHost): ToolDef[] {
           return { text: ok ? `已删除自定义模板「${id}」。` : `未找到自定义模板「${id}」。` };
         }
         throw new Error(`不支持的模板操作：${act}`);
+      },
+    },
+
+    {
+      name: 'study_pack',
+      capability: 'study',
+      label: '管理学习主题包与盲区',
+      description:
+        '管理通用可配置学习主题包（导入/拆分任意资料为知识单元与仿真关卡、查询到期/薄弱项、记录练习结果与盲区并自动按间隔重复排期）。',
+      mutating: true,
+      risk: 'safe-write',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'get', 'upsert_pack', 'upsert_units', 'log_result', 'resolve_weakness', 'delete_pack'],
+          },
+          packId: { type: 'string', description: '主题包 ID（省略时自动取当前激活包）' },
+          unitId: { type: 'string', description: '知识单元 ID' },
+          weaknessId: { type: 'string', description: '盲区记录 ID（resolve_weakness 用）' },
+          pack: {
+            type: 'object',
+            description: 'upsert_pack 时传入的主题包对象：{ id?, title, goal?, tags?, coachConfig?:{persona?,drillDepth?,rubric?,fillerWords?}, units?:[...] }',
+          },
+          units: {
+            type: 'array',
+            description: 'upsert_units 时传入的知识单元数组：[{ id?, title, summary?, keyPoints?:[], recommendedSim?, simPresetData? }]',
+          },
+          outcome: { type: 'string', enum: ['pass', 'partial', 'fail'], description: 'log_result 本轮演练结果' },
+          missedPoints: { type: 'array', items: { type: 'string' }, description: '本轮漏掉或卡壳的关键要点列表' },
+          note: { type: 'string', description: '简短复盘备注（可选）' },
+          activate: { type: 'boolean', description: 'upsert_pack 时是否设为当前激活包（默认 true）' },
+        },
+        required: ['action'],
+      },
+      summary: (a) => `学习主题包 · ${str(a.action, 16)} ${str(a.packId || a.unitId, 18)}`.trim(),
+      run: async (args): Promise<ToolOutput> => {
+        const act = str(args.action, 24);
+        const now = Date.now();
+        if (act === 'list') {
+          const [packs, activeId] = await Promise.all([loadStudyPacks(host.kv), loadActiveStudyPackId(host.kv)]);
+          if (!packs.length) {
+            return { text: '当前暂无学习主题包。你可以根据用户资料调用 study_pack(action="upsert_pack") 新建，或提醒用户在演播台「主题包」中导入 JSON。' };
+          }
+          const lines = packs.map((p) => {
+            const st = computePackStats(p, now);
+            return `- ${p.id === activeId ? '★ ' : ''}${p.title} (id=${p.id})：共 ${st.total} 单元（薄弱 ${st.weak} / 到期 ${st.due} / 已掌握 ${st.mastered}）`;
+          });
+          return { text: `【学习主题包列表】\n${lines.join('\n')}` };
+        }
+        if (act === 'get') {
+          const [packs, activeId] = await Promise.all([loadStudyPacks(host.kv), loadActiveStudyPackId(host.kv)]);
+          const pid = str(args.packId, 48) || activeId || packs[0]?.id;
+          const p = packs.find((x) => x.id === pid);
+          if (!p) throw new Error('未找到指定学习主题包');
+          const ordered = pickPrioritizedUnits(p, now);
+          const lines = ordered.map((u) => {
+            const weaks = u.weakNotes.filter((w) => !w.resolved).map((w) => w.point);
+            return `- [${u.status}] ${u.title} (unitId=${u.id}${u.recommendedSim ? `, sim=${u.recommendedSim}` : ''})${weaks.length ? ` | 未攻克盲区：${weaks.join('；')}` : ''}`;
+          });
+          return { text: `【${p.title}】目标：${p.goal || '无'}\n教练：追问${p.coachConfig.drillDepth}层 / 维度=${p.coachConfig.rubric.join('、')}\n${lines.join('\n')}` };
+        }
+        if (act === 'upsert_pack') {
+          if (!args.pack || typeof args.pack !== 'object') throw new Error('upsert_pack 缺少 pack 对象');
+          const saved = await upsertStudyPack(host.kv, args.pack, now);
+          if (args.activate !== false) await saveActiveStudyPackId(host.kv, saved.id);
+          host.onPacksUpdated?.();
+          return { text: `已保存学习主题包「${saved.title}」（id=${saved.id}，共 ${saved.units.length} 个知识单元）并设为当前激活包。` };
+        }
+        if (act === 'upsert_units') {
+          const activeId = await loadActiveStudyPackId(host.kv);
+          const pid = str(args.packId, 48) || activeId || '';
+          if (!pid) throw new Error('缺少 packId 且当前无激活主题包');
+          if (!Array.isArray(args.units) || !args.units.length) throw new Error('units 必须为非空数组');
+          const saved = await upsertStudyPackUnits(host.kv, pid, args.units, now);
+          host.onPacksUpdated?.();
+          return { text: `已向主题包「${saved.title}」更新/新增单元，当前共 ${saved.units.length} 个单元。` };
+        }
+        if (act === 'log_result') {
+          const [packs, activeId] = await Promise.all([loadStudyPacks(host.kv), loadActiveStudyPackId(host.kv)]);
+          const pid = str(args.packId, 48) || activeId || packs[0]?.id;
+          const pack = packs.find((x) => x.id === pid);
+          if (!pack) throw new Error('未找到目标学习主题包');
+          const uid = str(args.unitId, 48) || pickPrioritizedUnits(pack, now)[0]?.id;
+          if (!uid) throw new Error('主题包内暂无知识单元');
+          const outcome = (str(args.outcome, 12) || 'partial') as StudyAttemptOutcome;
+          if (outcome !== 'pass' && outcome !== 'partial' && outcome !== 'fail') {
+            throw new Error('outcome 必须是 pass / partial / fail');
+          }
+          const missedPoints = Array.isArray(args.missedPoints) ? args.missedPoints.map((x) => String(x)) : [];
+          const { pack: nextPack, unit } = recordUnitAttempt(pack, uid, {
+            outcome,
+            missedPoints,
+            note: str(args.note, 220),
+            now,
+          });
+          await saveStudyPacks(host.kv, [nextPack, ...packs.filter((x) => x.id !== nextPack.id)]);
+          host.onPacksUpdated?.();
+          return {
+            text: `已记录「${unit.title}」本轮演练结果（${outcome}）：当前状态=${unit.status}，下次复习间隔=${unit.intervalDays}天，未攻克盲区=${unit.weakNotes.filter((w) => !w.resolved).length}项。`,
+          };
+        }
+        if (act === 'resolve_weakness') {
+          const [packs, activeId] = await Promise.all([loadStudyPacks(host.kv), loadActiveStudyPackId(host.kv)]);
+          const pid = str(args.packId, 48) || activeId || '';
+          const pack = packs.find((x) => x.id === pid);
+          if (!pack) throw new Error('未找到学习主题包');
+          const uid = str(args.unitId, 48);
+          const wid = str(args.weaknessId, 48);
+          if (!uid || !wid) throw new Error('resolve_weakness 需传入 unitId 与 weaknessId');
+          const nextPack = resolveWeaknessInPack(pack, uid, wid, true, now);
+          await saveStudyPacks(host.kv, [nextPack, ...packs.filter((x) => x.id !== nextPack.id)]);
+          host.onPacksUpdated?.();
+          return { text: '已标记该盲区为已攻克。' };
+        }
+        if (act === 'delete_pack') {
+          const pid = str(args.packId, 48);
+          if (!pid) throw new Error('缺少 packId');
+          const ok = await deleteStudyPack(host.kv, pid);
+          host.onPacksUpdated?.();
+          return { text: ok ? `已删除主题包「${pid}」。` : `未找到主题包「${pid}」。` };
+        }
+        throw new Error(`不支持的主题包操作：${act}`);
       },
     },
   ];

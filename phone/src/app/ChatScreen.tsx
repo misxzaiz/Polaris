@@ -20,7 +20,7 @@ const PAGER_PAD_X = 12;
 function ApprovalCard(): React.JSX.Element | null {
   const sessionId = useStore(app.store, (s) => s.sessionId);
   const plugins = useStore(app.store, (s) => s.plugins);
-  const approval = useStore(app.store, (s) => (s.sessionId ? s.turns[s.sessionId]?.approval ?? null : null));
+  const approval = useStore(app.store, (s) => (s.sessionId ? s.turnActivity[s.sessionId] ?? null : null));
   if (!approval || !sessionId) return null;
 
   const isPluginDeploy = approval.name === 'plugin_deploy';
@@ -265,7 +265,8 @@ function EmptyState(): React.JSX.Element {
 
 export function ChatScreen(): React.JSX.Element {
   const sessionId = useStore(app.store, (s) => s.sessionId);
-  const turns = useStore(app.store, (s) => s.turns);
+  // 根因修复：仅订阅低频 turnActivity（流式起止/审批变化），不订阅每帧变更的 s.turns，避免后台或当前吐字驱动整页重渲染
+  const turnActivity = useStore(app.store, (s) => s.turnActivity);
   const awaitingMap = useStore(app.store, (s) => s.awaitingInteractiveBySession);
   const sessions = useStore(app.store, (s) => s.sessions);
   const windowedIds = useStore(app.store, (s) => s.windowedSessionIds);
@@ -282,7 +283,7 @@ export function ChatScreen(): React.JSX.Element {
   const hasStudyStages = useStore(app.store, (s) => !!(s.studyState && s.studyState.stages.length > 0));
   const browserReserveTop = useStore(app.store, (s) => s.webBrowser.nativeReserveTopDp ?? 0);
 
-  const bgStreamingCount = Object.keys(turns).filter((id) => id !== sessionId).length;
+  const bgStreamingCount = Object.keys(turnActivity).filter((id) => id !== sessionId).length;
 
   // 严格按 windowedSessionIds 自身顺序渲染（绝不按 sessions.updatedAt 重排，彻底消除窗口乱跳）
   const orderedWindowIds = useMemo(() => {
@@ -450,17 +451,18 @@ export function ChatScreen(): React.JSX.Element {
     let hasDone = false;
     for (const id of orderedWindowIds) {
       if (id === sessionId) continue;
-      const t = turns[id];
-      if (t?.approval || awaitingMap[id]) return 'warn';
+      const isLive = Object.prototype.hasOwnProperty.call(turnActivity, id);
+      const approval = turnActivity[id];
+      if (approval || awaitingMap[id]) return 'warn';
       if (windowNotices[id] === 'error') hasError = true;
-      else if (t) hasLive = true;
+      else if (isLive) hasLive = true;
       else if (windowNotices[id] === 'done') hasDone = true;
     }
     if (hasError) return 'error';
     if (hasLive) return 'live';
     if (hasDone) return 'done';
     return null;
-  }, [pagerMode, orderedWindowIds, sessionId, turns, awaitingMap, windowNotices]);
+  }, [pagerMode, orderedWindowIds, sessionId, turnActivity, awaitingMap, windowNotices]);
 
   const handleOpenWinManager = useCallback((): void => {
     setWinManagerOpen(true);
@@ -524,11 +526,11 @@ export function ChatScreen(): React.JSX.Element {
 
   // 跨会话待办检测：后台有会话正在等用户审批或填写交互表单
   const bgAttention = useMemo(() => {
-    for (const [sid, t] of Object.entries(turns)) {
+    for (const [sid, approval] of Object.entries(turnActivity)) {
       if (sid === sessionId) continue;
-      if (t.approval) {
+      if (approval) {
         const name = sessions.find((s) => s.id === sid)?.title || '后台会话';
-        return { sid, text: `「${name}」等待确认：${t.approval.label}` };
+        return { sid, text: `「${name}」等待确认：${approval.label}` };
       }
     }
     for (const [sid, title] of Object.entries(awaitingMap)) {
@@ -537,7 +539,7 @@ export function ChatScreen(): React.JSX.Element {
       return { sid, text: `「${name}」等待填写：${title}` };
     }
     return null;
-  }, [turns, awaitingMap, sessionId, sessions]);
+  }, [turnActivity, awaitingMap, sessionId, sessions]);
 
   const toolMap = useMemo(
     () => new Map<string, ToolDef>(caps.flatMap((c) => c.tools.map((t) => [t.name, t] as const))),
@@ -726,15 +728,16 @@ export function ChatScreen(): React.JSX.Element {
           <div className="pp-win-mgr-list">
             {orderedWindowIds.map((id, idx) => {
               const meta = sessions.find((s) => s.id === id);
-              const t = turns[id];
+              const isLive = Object.prototype.hasOwnProperty.call(turnActivity, id);
+              const approval = turnActivity[id];
               const notice = windowNotices[id];
-              const needsAttn = !!(t?.approval || awaitingMap[id]);
+              const needsAttn = !!(approval || awaitingMap[id]);
               const isCur = id === sessionId;
               const statusClass = needsAttn
                 ? 'is-warn'
                 : notice === 'error'
                   ? 'is-error'
-                  : t
+                  : isLive
                     ? 'is-live'
                     : notice === 'done'
                       ? 'is-done'
@@ -745,7 +748,7 @@ export function ChatScreen(): React.JSX.Element {
                 ? '等确认'
                 : notice === 'error'
                   ? '出错'
-                  : t
+                  : isLive
                     ? '生成中'
                     : notice === 'done'
                       ? '新回复'

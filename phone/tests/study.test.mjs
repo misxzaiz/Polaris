@@ -79,7 +79,7 @@ describe('study v2 shared manipulative studio', () => {
     assert.ok(matchHtml.includes('window.polaris.study.onAction'));
     assert.ok(matchHtml.includes('nextStageBtn'));
 
-    assert.equal(BUILTIN_STUDY_TEMPLATES.length, 6, '应内置 6 套极速可玩模板');
+    assert.equal(BUILTIN_STUDY_TEMPLATES.length, 10, '应内置 10 套极速可玩与实战仿真模板（6 可视化 + 4 仿真）');
     const treeHtml = buildPresetStageHtml({
       kind: 'tree',
       title: '贝叶斯体检',
@@ -121,7 +121,7 @@ describe('study v2 shared manipulative studio', () => {
       setStudioFullscreen: (on) => { fsState = on; },
     });
     const byName = new Map(tools.map((t) => [t.name, t]));
-    assert.deepEqual([...byName.keys()], ['study_stage', 'study_control', 'study_template'], '应包含演播台/操控/模板注册3工具');
+    assert.deepEqual([...byName.keys()], ['study_stage', 'study_control', 'study_template', 'study_pack'], '应包含演播台/操控/模板注册/主题包4工具');
 
     // 测试注册自定义数据驱动模板 + study_stage 传 templateId + data 零延迟渲染
     const regOut = await byName.get('study_template').run({

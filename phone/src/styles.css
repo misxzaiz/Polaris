@@ -1037,11 +1037,13 @@ select.pp-input-block option {
 
 /* ---------- Markdown ---------- */
 
-.pp-md > :first-child {
+.pp-md > :first-child,
+.pp-md > .pp-md-chunk:first-child > :first-child {
   margin-top: 0;
 }
 
-.pp-md > :last-child {
+.pp-md > :last-child,
+.pp-md > .pp-md-chunk:last-child > :last-child {
   margin-bottom: 0;
 }
 
@@ -5408,6 +5410,51 @@ h6.md-h {
   transition: border-color 0.15s ease, transform 0.12s ease;
 }
 .pp-studio-starter:active { transform: scale(0.98); border-color: var(--accent); }
+.pp-studio-starter.is-pack-unit { display: inline-flex; align-items: center; gap: 5px; }
+.pp-studio-pack-quick { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
+.pp-studio-sim-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.pp-studio-sim-card {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 9px 10px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+.pp-studio-sim-card:active { transform: scale(0.98); border-color: var(--accent); }
+.pp-studio-sim-name { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.pp-studio-sim-desc { font-size: 11px; color: var(--muted); line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pp-pack-stats { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; font-weight: 600; color: var(--text); }
+.pp-pack-stats .is-weak { color: var(--danger); }
+.pp-pack-stats .is-mastered { color: var(--ok); }
+.pp-unit-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.pp-unit-badge.is-weak { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
+.pp-unit-badge.is-learning { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.pp-unit-badge.is-mastered { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: color-mix(in srgb, var(--ok) 10%, var(--surface)); }
+.pp-weak-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.pp-weak-chip {
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface));
+  color: var(--danger);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+}
 
 .pp-studio-splitter {
   height: 16px;

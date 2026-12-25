@@ -1393,7 +1393,7 @@ export function normalizeSettings(raw: unknown): Settings {
   };
 
   const sd = rec(r.study);
-  const validStyles: StudyStyle[] = ['explore', 'socratic', 'story'];
+  const validStyles: StudyStyle[] = ['sim', 'explore', 'socratic', 'story'];
   const study: StudySettings = {
     style: validStyles.includes(sd.style as StudyStyle) ? (sd.style as StudyStyle) : DEFAULT_STUDY_SETTINGS.style,
     splitRatio: clamp(num(sd.splitRatio, DEFAULT_STUDY_SETTINGS.splitRatio), 0.35, 0.75),
