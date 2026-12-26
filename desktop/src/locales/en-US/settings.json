@@ -28,6 +28,7 @@
     "lsp": "Language Servers",
     "web": "Web Service",
     "personalHub": "Personal Hub",
+    "accountSync": "Account & Sync",
     "tokenStats": "Token Stats",
     "performance": "Performance & Resources",
     "routeLog": "Route Log",

@@ -24,6 +24,7 @@ import { LspTab } from './tabs/LspTab';
 import { WebTab } from './tabs/WebTab';
 import { PluginTab } from './tabs/PluginTab';
 import { PersonalHubTab } from './tabs/PersonalHubTab';
+import { AccountSyncTab } from './tabs/AccountSyncTab';
 import { PerformanceTab } from './tabs/PerformanceTab';
 import { TokenStatsTab } from './tabs/TokenStatsTab';
 import { createLogger } from '@/utils/logger';
@@ -53,6 +54,7 @@ const TAB_TITLE_KEYS: Record<SettingsTabId, string> = {
   'advanced': 'nav.advanced',
   'web': 'nav.web',
   'personal-hub': 'nav.personalHub',
+  'account-sync': 'nav.accountSync',
   'token-stats': 'nav.tokenStats',
   'performance': 'nav.performance',
 };
@@ -359,6 +361,13 @@ export function SettingsPage({ onClose, initialTab }: SettingsPageProps) {
                 config={localConfig}
                 onConfigChange={setLocalConfig}
                 loading={loading}
+              />
+            )}
+
+            {activeTab === 'account-sync' && (
+              <AccountSyncTab
+                config={localConfig}
+                onConfigChange={setLocalConfig}
               />
             )}
 

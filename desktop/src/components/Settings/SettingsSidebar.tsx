@@ -11,7 +11,7 @@ import {
   IconMic,
   IconMessageSquareText,
 } from '../Common/Icons';
-import { BarChart3, Download, Code2, Globe, Blocks, Server, BookOpen, Palette, Gauge } from 'lucide-react';
+import { BarChart3, Download, Code2, Globe, Blocks, Server, BookOpen, Palette, Gauge, Cloud } from 'lucide-react';
 import { isTauri } from '@/utils/platform';
 import type { ReactNode } from 'react';
 
@@ -27,6 +27,7 @@ export type SettingsTabId =
   | 'plugins'
   | 'advanced'
   | 'web'
+  | 'account-sync'
   | 'personal-hub'
   | 'token-stats'
   | 'performance';
@@ -57,13 +58,14 @@ const NAV_ITEMS: SettingsNavItem[] = [
   { id: 'plugins', icon: <Blocks size={16} />, labelKey: 'nav.plugins' },
   { id: 'app-update', icon: <Download size={16} />, labelKey: 'nav.appUpdate' },
   { id: 'web', icon: <Globe size={16} />, labelKey: 'nav.web' },
+  { id: 'account-sync', icon: <Cloud size={16} />, labelKey: 'nav.accountSync' },
   { id: 'personal-hub', icon: <BookOpen size={16} />, labelKey: 'nav.personalHub' },
   { id: 'performance', icon: <Gauge size={16} />, labelKey: 'nav.performance' },
   // { id: 'advanced', icon: <IconSettings size={16} />, labelKey: 'nav.advanced' },
 ];
 
 /** 桌面端专属 Tab ID */
-const DESKTOP_ONLY_TABS: SettingsTabId[] = ['app-update', 'web'];
+const DESKTOP_ONLY_TABS: SettingsTabId[] = ['app-update', 'web', 'account-sync'];
 
 export function SettingsSidebar({ activeTab, onTabChange, searchQuery, onSearchChange }: SettingsSidebarProps) {
   const { t } = useTranslation('settings');

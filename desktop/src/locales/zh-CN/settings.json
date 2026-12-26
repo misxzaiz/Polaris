@@ -27,6 +27,7 @@
     "web": "Web 服务",
     "appUpdate": "应用更新",
     "personalHub": "个人空间",
+    "accountSync": "账号与同步",
     "tokenStats": "Token 统计",
     "performance": "性能与资源",
     "routeLog": "路由日志",
