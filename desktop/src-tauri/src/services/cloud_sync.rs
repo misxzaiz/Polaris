@@ -62,11 +62,14 @@ pub struct SyncStatus {
     pub pushed: usize,
 }
 
+/// 单前缀的云端已知快照：key -> (value, updated_at_ms)
+type PrefixSnapshot = HashMap<String, (Value, u64)>;
+
 struct SyncEngineInner {
     state: Mutex<SyncStatus>,
     http: reqwest::Client,
-    /// 上次已知云端快照（prefix -> (key -> (value, updated_at_ms))）；推送只发差异
-    cloud_snapshot: Mutex<HashMap<String, HashMap<String, (Value, u64)>>>,
+    /// 上次已知云端快照（prefix -> key -> (value, updated_at_ms)）；推送只发差异
+    cloud_snapshot: Mutex<HashMap<String, PrefixSnapshot>>,
     /// 引擎独占的会话令牌缓存（从 config 读取；登录/刷新后写回 config）
     config_store: Arc<Mutex<crate::services::config_store::ConfigStore>>,
     storage: Arc<dyn Storage>,
@@ -356,18 +359,20 @@ impl CloudSyncHandle {
         let cursor = self
             .inner
             .storage
-            .kv_get_many(memory::KV_DOMAIN, &[cursor_key.clone()])?
+            .kv_get_many(memory::KV_DOMAIN, std::slice::from_ref(&cursor_key))?
             .pop()
             .flatten()
             .and_then(|r| r.value.as_str().map(|s| s.to_string()))
             .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string());
 
         let mut total = 0usize;
-        let last_ts = cursor.clone();
+        // 游标分页：满页时用本页最后一条的 updated_at 继续（gt 严格大于，
+        // 同毫秒并列行由 order=updated_at.asc 保证稳定序），直到不足一页
+        let mut cursor_ts = cursor.clone();
         loop {
             let qs = format!(
                 "select=prefix,key,value,updated_at,deleted_at&prefix=eq.{}&updated_at=gt.{}&order=updated_at.asc&limit={}",
-                prefix, last_ts, PULL_PAGE
+                prefix, cursor_ts, PULL_PAGE
             );
             let resp = self
                 .inner
@@ -399,9 +404,13 @@ impl CloudSyncHandle {
             if page < PULL_PAGE {
                 break;
             }
-            // 翻页：同毫秒并列行由 order=updated_at.asc + gt 游标语义收口；
-            // 用最后一条的时间戳继续，直到不足一页
-            break; // 简化：单前缀单轮最多 PULL_PAGE 条（记忆 ≤ 数百条，足够）
+            cursor_ts = {
+                let snap = self.inner.cloud_snapshot.lock().unwrap();
+                snap.get(prefix)
+                    .and_then(|b| b.values().map(|(_, ts)| *ts).max())
+                    .map(ms_to_iso)
+                    .unwrap_or(cursor_ts)
+            };
         }
         // 游标推进到最后已知时间戳（快照里最大的）
         let max_ts = {
@@ -413,7 +422,7 @@ impl CloudSyncHandle {
         if max_ts > 0 {
             let iso = chrono::DateTime::from_timestamp_millis(max_ts as i64)
                 .map(|d| d.to_rfc3339())
-                .unwrap_or_else(|| last_ts.clone());
+                .unwrap_or_else(|| cursor_ts.clone());
             self.inner.storage.kv_put(
                 memory::KV_DOMAIN,
                 &KvRecord {
@@ -568,7 +577,7 @@ impl CloudSyncHandle {
                     "key": key,
                     "value": value,
                     "updated_at": ms_to_iso(effective_ts),
-                    "deleted_at": deleted_at.map(|d| ms_to_iso(d)),
+                    "deleted_at": deleted_at.map(ms_to_iso),
                     "origin_device": self.device_id(),
                 }));
             }

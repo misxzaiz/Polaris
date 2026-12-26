@@ -1,5 +1,3 @@
-#![cfg(feature = "tauri-app")]
-
 //! 云同步与长期记忆的 Tauri 命令层（薄壳）
 //!
 //! 业务在 `services::cloud_sync`（引擎）与 `services::memory` / `cap.memory`（记忆）。

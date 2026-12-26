@@ -76,7 +76,7 @@ pub async fn handle_sync_memory_get(
     let items: Vec<Value> = memory_service::load_all(storage)
         .unwrap_or_default()
         .into_iter()
-        .filter(|it| memory_service::is_syncable(it))
+        .filter(memory_service::is_syncable)
         .filter(|it| {
             // 增量语义：updatedAt 或 deletedAt 任一晚于 since
             let ts = it.updated_at.max(it.deleted_at.unwrap_or(0));

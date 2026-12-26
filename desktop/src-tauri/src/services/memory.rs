@@ -806,7 +806,7 @@ pub fn merge(storage: &dyn Storage, source: &Source, remote: &[Value]) -> Result
         &audit(source, "memory.merge", Some(format!("remote={} taken={}", remote.len(), records.len()))),
     )?;
 
-    let mut items: Vec<MemoryItem> = by_id.into_values().filter(|it| is_syncable(it)).collect();
+    let mut items: Vec<MemoryItem> = by_id.into_values().filter(is_syncable).collect();
     items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
     Ok(MergeOutcome {
         applied: stats.applied,
