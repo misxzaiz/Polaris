@@ -28,7 +28,7 @@
  * PLITE_LONG_MEMORY=0 一键禁用整插件：路由放行、service 返回 null、工具返回禁用错误。
  */
 
-import { filterSyncableMemories, mergeMemorySets } from '../../../packages/ai-core/src/memory.mjs';
+import { filterSyncableMemories, mergeMemorySets, normalizeMemoryItem } from '../../../packages/ai-core/src/memory.mjs';
 
 const NS = 'long-memory';
 const MAX_ITEMS = 200;               // 条目上限（防膨胀；超限先清过期 event 再拒绝）
@@ -76,13 +76,44 @@ function itemsOf(kv) {
   return out;
 }
 
-/** 活跃条目：剔除 secret（永不注入）与已过期 event（kind=event 且超 TTL） */
+/** 活跃条目：剔除 secret（永不注入）与已过期 event（kind=event 且超 TTL）。
+ *
+ *  云同步（cloud-sync 插件）会把桌面端条目拉回本地，这里按规格 §5 同口径再剔两类（2026-12-26）：
+ *  - 带 deletedAt 的软删条目（桌面端 forget = 置 deletedAt 的墓碑）；
+ *  - status 存在且不为 'active'（superseded / archived / pending）——桌面端只注入 active。
+ *  kind 不在 Lite 四类之内（profile / preference 等）的条目按普通条目（等同 fact）注入，不报错。 */
 function liveItemsOf(kv, now) {
   return itemsOf(kv).filter((it) => {
     if (it.kind === 'secret') return false;
+    if (it.deletedAt) return false;
+    if (typeof it.status === 'string' && it.status !== 'active') return false;
     if (it.kind === 'event' && typeof it.expiresAt === 'number' && it.expiresAt < now) return false;
     return true;
   });
+}
+
+/** 对端胜出条目的落库形态：归一化条目 + 本地独有的装饰字段。跨端协议的归一化不带
+ *  pinned/reason/expiresAt（对端无法表达置顶），对端没带这些字段时沿用本地的，带了则以对端为准。 */
+function syncValueOf(prev, it) {
+  if (!prev || typeof prev !== 'object') return it;
+  const extra = {};
+  for (const f of ['pinned', 'reason', 'expiresAt']) {
+    if (prev[f] !== undefined && it[f] === undefined) extra[f] = prev[f];
+  }
+  return Object.keys(extra).length ? { ...it, ...extra } : it;
+}
+
+/** KV 级墓碑 → 形如条目的墓碑记录（deletedAt 即删除时间），供 /api/sync/memory 增量导出。
+ *  KV v2 起 forget/删除由 kv-store 留墓碑（changes 可见）；此前删除对同步对端完全不可见。 */
+function tombstoneItemsOf(kv, since) {
+  if (typeof kv?.changes !== 'function') return [];
+  const out = [];
+  for (const c of kv.changes(NS, 0)) {
+    if (!c.deletedAt || !c.key.startsWith('item.')) continue;
+    if (since && !(c.deletedAt > since)) continue;
+    out.push(normalizeMemoryItem({ id: c.key.slice('item.'.length), deletedAt: c.deletedAt, updatedAt: c.deletedAt, createdAt: c.deletedAt }));
+  }
+  return out;
 }
 
 /** 新条目 id：毫秒时间戳 + 随机后缀（同毫秒并发不碰撞） */
@@ -797,17 +828,49 @@ export function createServerPart(options = {}) {
       // W3-X4：跨端记忆增量同步（GET/POST /api/sync/memory），硬红线 kind==='secret' 绝不出端
       if (isSyncMemory && req.method === 'GET') {
         const since = Number(url.searchParams.get('since') ?? 0) || 0;
-        const items = filterSyncableMemories(itemsOf(k)).filter((it) => !since || it.updatedAt > since);
-        return sendJson(200, { ok: true, serverTime: Date.now(), items });
+        const live = filterSyncableMemories(itemsOf(k)).filter((it) => !since || it.updatedAt > since);
+        // KV v2：本地删除留有墓碑，一并导出（规格 §6：含带 deletedAt 的墓碑条目），对端才能感知删除
+        return sendJson(200, { ok: true, serverTime: Date.now(), items: [...live, ...tombstoneItemsOf(k, since)] });
       }
       if (isSyncMemory && req.method === 'POST') {
         const body = JSON.parse((await readBody()) || '{}');
         const remote = Array.isArray(body.items) ? body.items : [];
         const localAll = itemsOf(k);
         const merged = mergeMemorySets(localAll, remote);
-        for (const it of merged) {
-          if (it.kind === 'secret') continue;
-          k.set(NS, `item.${it.id}`, it);
+        const localRaw = new Map(localAll.map((it) => [String(it.id), it]));
+        // 对端胜出的条目（与 mergeMemorySets 同口径：按 id 比 updatedAt/deletedAt，不覆盖本地 secret）。
+        // 只落这些，本地条目原样不动（2026-12-26 修）。旧实现对 merged 全量 k.set，而归一化不带
+        // pinned/reason/expiresAt——对端每推一次，本地全部条目的置顶与事件过期时间就被抹掉；
+        // KV v2 下还会把全部本地条目的行时间戳刷成现在（行时间戳是云同步的版本号）。
+        const remoteWon = new Set();
+        for (const raw of remote) {
+          const it = normalizeMemoryItem(raw);
+          const prev = localRaw.get(it.id);
+          if (!it.id || it.kind === 'secret') continue;
+          if (!prev) { remoteWon.add(it.id); continue; }
+          if (prev.kind === 'secret') continue;
+          const p = normalizeMemoryItem(prev);
+          if (Math.max(it.updatedAt, it.deletedAt ?? 0) > Math.max(p.updatedAt, p.deletedAt ?? 0)) remoteWon.add(it.id);
+        }
+        const mergedById = new Map(merged.map((it) => [it.id, it]));
+        for (const id of remoteWon) {
+          const it = mergedById.get(id);
+          if (!it || it.kind === 'secret') continue;
+          const key = `item.${id}`;
+          const prev = localRaw.get(id);
+          // 带 deletedAt 的是墓碑：本地按删除处理（旧实现会把它当活条目落库——被对端删掉的记忆
+          // 反而留在本地并继续注入）。本地没有这条也落墓碑：删除意图可继续向下传播。
+          if (typeof k.apply === 'function') {
+            // 时间戳沿用条目自身的逻辑版本，由 KV apply「严格大于才覆盖」裁决——与云端列 updated_at 同源，
+            // 不能用 k.set（会把行时间戳盖成现在，旧编辑经本机中转后反而赢过云端的新编辑）
+            const ts = Math.max(it.updatedAt, it.deletedAt ?? 0);
+            if (it.deletedAt) k.apply(NS, [], [{ key, deletedAt: ts }]);
+            else k.apply(NS, [{ key, value: syncValueOf(prev, it), updatedAt: ts }], []);
+          } else if (it.deletedAt) {
+            k.del(NS, key); // 无 KV v2 的实现（旧 kv / 测试假件）
+          } else {
+            k.set(NS, key, syncValueOf(prev, it));
+          }
         }
         return sendJson(200, { ok: true, serverTime: Date.now(), items: filterSyncableMemories(merged) });
       }

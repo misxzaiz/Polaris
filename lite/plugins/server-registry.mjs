@@ -31,6 +31,9 @@ const RAW_SERVER_PLUGINS = [
   { id: 'system-prompt', entry: './system-prompt/server.mjs' },
   // long-memory：长期记忆（service 注入 runner + memory 工具 + /api/long-memory/*）
   { id: 'long-memory', entry: './long-memory/server.mjs' },
+  // cloud-sync：KV v2 云同步（自带 Supabase 云中继引擎 + 账号/配置端点 + /api/sync/kv Hub 端点）。
+  // 账号与会话存 kv-store 的 cloud-sync namespace（设备档，永不上云）
+  { id: 'cloud-sync', entry: './cloud-sync/server.mjs' },
   { id: 'plugin-manager', entry: './plugin-manager/server.mjs' },
   { id: 'chat-store', entry: './chat-store/server.mjs' },
   // agent-runner：AI 编排循环服务端执行器（spec：docs/chat-server-orchestration-plan.md B1）

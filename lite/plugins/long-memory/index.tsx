@@ -59,6 +59,12 @@ const KIND_LABEL: Record<MemoryKind, string> = {
   secret: '凭据',
 };
 
+/** kind 徽标文案。云同步可能带回桌面端的 kind（profile / preference 等，Lite 四类之外），
+ *  服务端按普通条目（等同 fact）注入；这里统一显示为「其他」，不留空白徽标。 */
+function kindLabel(kind: string): string {
+  return (KIND_LABEL as Record<string, string>)[kind] ?? '其他';
+}
+
 /* ---------------- HTTP 薄封装 ---------------- */
 
 async function getJson<T>(url: string): Promise<T | null> {
@@ -488,8 +494,8 @@ export function LongMemoryPanel(): JSX.Element {
               onClick={() => { if (editingId !== it.id) setOpenId(openId === it.id ? null : it.id); }}
               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { if (editingId !== it.id) { setOpenId(openId === it.id ? null : it.id); e.preventDefault(); } } }}
             >
-              <span className={`lm-item-kind ${it.kind}`} title={KIND_LABEL[it.kind]}>
-                {KIND_LABEL[it.kind]}
+              <span className={`lm-item-kind ${it.kind}`} title={kindLabel(it.kind)}>
+                {kindLabel(it.kind)}
               </span>
               {it.pinned === true && (
                 <svg className="lm-item-pin" viewBox="0 0 24 24" fill="none" aria-hidden="true">

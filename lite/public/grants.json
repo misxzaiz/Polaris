@@ -529,6 +529,13 @@
       "capabilities": [],
       "provides": [],
       "events": []
+    },
+    "cloud-sync": {
+      "capabilities": [
+        "cap.config"
+      ],
+      "provides": [],
+      "events": []
     }
   }
 }

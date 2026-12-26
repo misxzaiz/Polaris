@@ -111,6 +111,9 @@ export const PLUGIN_LIST = [
   { id: 'study-buddy', config: 'study-buddy/vite.config.ts', dist: 'study-buddy/dist', order: 61 },
   // locate-map：定位地图（locate_map 工具 + 高德 key 配置面板；合规版：用户自填 key）
   { id: 'locate-map', config: 'locate-map/vite.config.ts', dist: 'locate-map/dist', order: 71 },
+  // cloud-sync = KV v2 云同步（自带 Supabase：记忆/供应商/勾选命名空间 的云中继 + /api/sync/kv Hub 端点；
+  // 规格见 desktop/plans/global-memory-kv-sync-spec.md）。panel order 47 紧邻「记忆」
+  { id: 'cloud-sync', config: 'cloud-sync/vite.config.ts', dist: 'cloud-sync/dist', order: 72 },
 ].sort((a, b) => a.order - b.order);
 
 /** 是否启用（缺省 true）——server-registry 用它过滤 server 半边 */

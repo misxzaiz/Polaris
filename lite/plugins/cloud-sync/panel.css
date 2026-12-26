@@ -1,0 +1,123 @@
+/* cloud-sync 面板样式：只用宿主主题 token；不碰宿主命名空间/全局根。
+ * 密度与类名结构对齐 personal-hub 的 panel.css（统一 cs- 前缀）。 */
+
+.cs-root { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+/* ── 顶栏 ── */
+.cs-topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--border); flex: 0 0 auto;
+}
+.cs-topbar .cs-title { font-size: var(--plite-fs-sm); color: var(--text); font-weight: 600; }
+
+/* ── 主体滚动区 ── */
+.cs-body {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 14px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.cs-section { display: flex; flex-direction: column; gap: 8px; }
+.cs-sec-title { font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-faint); }
+.cs-subhead { font-size: 11px; font-weight: 600; color: var(--text-soft); margin-top: 4px; }
+.cs-hint { font-size: 10.5px; color: var(--text-faint); line-height: 1.7; }
+.cs-mono { font-family: var(--plite-font-mono); font-size: 10.5px; overflow-wrap: anywhere; }
+.cs-row { display: flex; align-items: center; gap: 6px; }
+.cs-row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cs-row .cs-input { flex: 1; min-width: 0; }
+
+/* ── 状态卡 ── */
+.cs-card {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elevated);
+}
+.cs-card-icon { flex: 0 0 auto; margin-top: 1px; color: var(--text-faint); }
+.cs-card-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.cs-card-title { font-size: var(--plite-fs-sm); font-weight: 600; color: var(--text); }
+.cs-card-desc { font-size: 11px; color: var(--text-dim); line-height: 1.6; overflow-wrap: anywhere; }
+.cs-card-signed-in .cs-card-icon { color: var(--plite-success); }
+.cs-card-signed-in { border-color: rgba(var(--border-rgb), 0.6); }
+.cs-card-configured .cs-card-icon { color: var(--plite-warning); }
+
+/* ── 按钮 ── */
+.cs-btn-primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  border: none; border-radius: var(--radius); cursor: pointer;
+  background: var(--accent); color: var(--on-accent); font-size: var(--plite-fs-sm);
+  padding: 7px 12px;
+}
+.cs-btn-primary:hover { background: var(--accent-bright); }
+.cs-btn-primary:disabled { opacity: 0.5; cursor: default; }
+.cs-btn-outline {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer;
+  background: transparent; color: var(--text-dim); font-size: var(--plite-fs-sm);
+  padding: 6px 10px;
+}
+.cs-btn-outline:hover { background: var(--bg-hover); color: var(--text); }
+.cs-btn-outline:disabled { opacity: 0.5; cursor: default; }
+.cs-btn-ghost {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  border: none; background: transparent; color: var(--text-dim); cursor: pointer;
+  padding: 5px; border-radius: var(--plite-radius-sm);
+}
+.cs-btn-ghost:hover { color: var(--text); background: var(--bg-hover); }
+.cs-btn-ghost:disabled { opacity: 0.4; cursor: default; }
+.cs-link {
+  align-self: flex-start; border: none; background: transparent; cursor: pointer;
+  color: var(--accent-bright); font-size: 11px; padding: 0;
+}
+.cs-link:hover { text-decoration: underline; }
+.cs-link:disabled { opacity: 0.5; cursor: default; }
+.cs-link-danger { color: var(--plite-danger); }
+
+/* ── 表单 ── */
+.cs-form { display: flex; flex-direction: column; gap: 10px; }
+.cs-label { display: block; font-size: 11px; color: var(--text-dim); margin: 0 0 5px; }
+.cs-input {
+  width: 100%; box-sizing: border-box; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg-code); color: var(--text); font-size: var(--plite-fs-sm);
+}
+.cs-input:focus { outline: none; border-color: var(--accent); }
+.cs-textarea { resize: vertical; min-height: 54px; line-height: 1.5; }
+.cs-textarea[readonly] { color: var(--text-soft); user-select: all; }
+
+/* ── 勾选项 ── */
+.cs-check { display: flex; align-items: flex-start; gap: 8px; font-size: 11px; color: var(--text-dim); }
+.cs-check input { accent-color: var(--accent); flex: 0 0 auto; margin: 3px 0 0; }
+.cs-check-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cs-check-title { color: var(--text); font-size: var(--plite-fs-sm); }
+.cs-check-desc { color: var(--text-faint); line-height: 1.6; }
+.cs-check-sub { margin-left: 22px; }
+.cs-check-disabled { opacity: 0.7; }
+.cs-check-row { align-items: center; }
+.cs-check-row .cs-check-title { flex: 1; min-width: 0; }
+.cs-tag {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; font-size: 10px;
+  background: var(--accent-soft); color: var(--accent-bright);
+}
+
+/* ── 提示条 ── */
+.cs-alert {
+  border: 1px solid var(--border); border-radius: var(--plite-radius-sm);
+  font-size: 11px; line-height: 1.6; padding: 7px 10px; overflow-wrap: anywhere;
+}
+.cs-alert-err {
+  border-color: var(--plite-danger);
+  background: color-mix(in srgb, var(--plite-danger) 12%, transparent);
+  color: var(--plite-danger);
+}
+.cs-alert-ok {
+  border-color: var(--plite-success);
+  background: color-mix(in srgb, var(--plite-success) 12%, transparent);
+  color: var(--plite-success);
+}
+.cs-alert-info {
+  border-color: var(--plite-info);
+  background: color-mix(in srgb, var(--plite-info) 12%, transparent);
+  color: var(--plite-info);
+}
+
+/* ── 窄屏（手机抽屉） ── */
+@media (max-width: 480px) {
+  .cs-body { padding: 10px 10px 14px; }
+}

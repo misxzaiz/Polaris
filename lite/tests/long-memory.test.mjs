@@ -353,3 +353,134 @@ test('scope 隔离：独享库与主库互不串、隔离模式不注入', async
   const mainAfter = service.get('ONLYXIA', '') || '';
   assert.doesNotMatch(mainAfter, /ONLYXIA/, '独享反思不污染主库');
 });
+
+/* ---------------- 跨端增量同步 /api/sync/memory 与 KV v2 墓碑（云同步规格 §6）---------------- */
+
+/** 直接驱动中间件（单元层不装配 HTTP 服务） */
+async function callSync(api, method, url, body) {
+  let status = 0;
+  let json = null;
+  const req = {
+    url, method, headers: {},
+    on(evt, cb) { if (evt === 'data') cb(JSON.stringify(body ?? {})); if (evt === 'end') cb(); return this; },
+  };
+  const res = { writeHead(code) { status = code; }, end(b) { json = JSON.parse(b); } };
+  await api(req, res, () => {});
+  return { status, json };
+}
+
+test('sync/memory 合并（无 KV v2 的 kv）：对端墓碑不落成活条目；本地未变条目不被重写', async () => {
+  const kv = fakeKv();
+  const { registry, services } = fakeRegistry({ kv });
+  const api = createServerPart({ registry, getSession: () => ({ user: 'tester' }) });
+  const service = services.get('long-memory');
+  kv.set('long-memory', 'settings', { enabled: true });
+  const now = Date.now();
+  kv.set('long-memory', 'item.pin1', { id: 'pin1', text: 'PIN保留：本地置顶条目', kind: 'config', pinned: true, reason: '用户强调', createdAt: now, updatedAt: now });
+  kv.set('long-memory', 'item.old1', { id: 'old1', text: 'OLD标记：对端要删的旧条目', kind: 'fact', createdAt: now, updatedAt: now });
+  kv.set('long-memory', 'item.stay1', { id: 'stay1', text: 'STAY标记：本地比墓碑新', kind: 'fact', createdAt: now, updatedAt: now + 9000 });
+
+  const res = await callSync(api, 'POST', '/api/sync/memory', { items: [
+    { id: 'remote1', kind: 'fact', text: 'REMOTE新增条目', updatedAt: now + 1000, createdAt: now + 1000 },
+    { id: 'old1', kind: 'fact', text: 'OLD标记：对端要删的旧条目', updatedAt: now + 2000, deletedAt: now + 2000 },
+    { id: 'gone9', kind: 'fact', text: 'GONE标记：本地从未有过', updatedAt: now + 3000, deletedAt: now + 3000 },
+    { id: 'stay1', kind: 'fact', text: 'x', updatedAt: now + 5000, deletedAt: now + 5000 },
+    { id: 'pin1', kind: 'config', text: '改过文字的置顶条目', updatedAt: now + 4000 },
+  ] });
+  assert.equal(res.status, 200);
+  const stored = (id) => kv.get('long-memory', `item.${id}`);
+  assert.equal(stored('remote1').text, 'REMOTE新增条目', '对端新条目落库');
+  assert.equal(stored('old1'), undefined, '对端墓碑删掉本地条目');
+  assert.equal(stored('gone9'), undefined, '本地没有的墓碑不会落成活条目');
+  assert.ok(stored('stay1'), '比墓碑新的本地条目保留');
+  // 对端胜出的更新：文字以对端为准，本地独有字段（置顶）保留
+  assert.equal(stored('pin1').text, '改过文字的置顶条目');
+  assert.equal(stored('pin1').pinned, true, '协议不带 pinned，沿用本地置顶');
+  const text = service.get('') ?? '';
+  assert.doesNotMatch(text, /OLD标记|GONE标记/, '已删条目不再注入');
+  assert.match(text, /\[置顶\] 改过文字的置顶条目/, '更新后的置顶条目仍带置顶标记注入');
+});
+
+test('注入容忍桌面端 kind 与状态：profile/preference 当普通条目注入；archived、pending 与软删条目不注入', () => {
+  const { kv, service } = setup();
+  const now = Date.now();
+  const put = (id, extra) => kv.set('long-memory', `item.${id}`, { id, kind: 'fact', createdAt: now, updatedAt: now, ...extra });
+  put('p1', { text: 'PROFILE标记：用户是后端工程师', kind: 'profile' });
+  put('q1', { text: 'PREF标记：回答尽量简短', kind: 'preference' });
+  put('a1', { text: 'ARCHIVED标记：已归档的旧事实', status: 'archived' });
+  put('s1', { text: 'SUPERSEDED标记：被取代的事实', status: 'superseded' });
+  put('d1', { text: 'DELETED标记：带 deletedAt 的软删条目', deletedAt: now });
+  const text = service.get('') ?? '';
+  assert.match(text, /PROFILE标记/, 'profile 当普通条目注入');
+  assert.match(text, /PREF标记/, 'preference 当普通条目注入');
+  assert.doesNotMatch(text, /ARCHIVED标记|SUPERSEDED标记|DELETED标记/, '非 active 与软删条目不注入');
+});
+
+test('HTTP sync/memory：本地删除经 KV 墓碑导出；对端墓碑即删且可继续传播；对端条目沿用自身时间戳', async (t) => {
+  const env = tempRoot();
+  const { client } = await startHost(t, env);
+  t.after(() => { try { rmSync(env.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* Windows 句柄竞态 */ } });
+
+  assert.equal((await client().send('/api/sync/memory?since=0')).status, 401, '未登录 401');
+
+  const c = client();
+  assert.equal((await c.send('/api/auth/login', { method: 'POST', body: { username: 'tester', password: 'test12345' } })).status, 200);
+  assert.equal((await c.send('/api/long-memory/settings', { method: 'POST', body: { enabled: true } })).status, 200);
+
+  const addItem = async (text, extra = {}) => {
+    const r = await c.send('/api/long-memory/items', { method: 'POST', body: { text, kind: 'fact', reason: '同步测试', ...extra } });
+    assert.equal(r.status, 200);
+    return r.json.id;
+  };
+  const tsOf = async (key) => (await c.send('/api/kv/changes?namespace=long-memory')).json.changes.find((x) => x.key === key);
+  const items = async () => (await c.send('/api/long-memory/items')).json.items;
+
+  const idLocal = await addItem('同步测试：将被本地删除');
+  const idKeep = await addItem('同步测试：未被对端触碰的本地条目');
+  const idEdit = await addItem('同步测试：将被对端改写', { pinned: true });
+  const tsKeep = await tsOf(`item.${idKeep}`);
+
+  // ---- 本地删除 → 导出墓碑（此前删除对同步对端完全不可见）----
+  assert.equal((await c.send('/api/long-memory/delete', { method: 'POST', body: { id: idLocal } })).json.ok, true);
+  const all = await c.send('/api/sync/memory?since=0');
+  const tomb = all.json.items.find((it) => it.id === idLocal);
+  assert.ok(tomb?.deletedAt > 0, `本地删除后导出墓碑，实际 ${JSON.stringify(tomb)}`);
+  assert.ok(!all.json.items.some((it) => it.id === idLocal && !it.deletedAt), '已删条目不再作为活条目导出');
+  const inc = await c.send(`/api/sync/memory?since=${tomb.deletedAt - 1}`);
+  assert.ok(inc.json.items.some((it) => it.id === idLocal && it.deletedAt === tomb.deletedAt), 'since 增量带出更新的墓碑');
+  assert.ok(!(await c.send(`/api/sync/memory?since=${tomb.deletedAt}`)).json.items.some((it) => it.id === idLocal), 'since=deletedAt 不重复导出');
+
+  // ---- 对端墓碑：本地条目消失、不再注入、KV 墓碑沿用对端时间戳 ----
+  const tsRemote = Date.now() + 1000;
+  const post = await c.send('/api/sync/memory', { method: 'POST', body: { items: [
+    { id: idKeep, kind: 'fact', text: '同步测试：未被对端触碰的本地条目', updatedAt: tsRemote, deletedAt: tsRemote },
+    { id: 'never-seen', kind: 'fact', text: '同步测试：本地从未有过NEVERSEEN', updatedAt: tsRemote + 1, deletedAt: tsRemote + 1 },
+  ] } });
+  assert.equal(post.status, 200);
+  assert.ok(!(await items()).some((it) => it.id === idKeep), '对端墓碑落本地后条目消失');
+  assert.equal((await tsOf(`item.${idKeep}`))?.deletedAt, tsRemote, 'KV 墓碑时间戳沿用对端 deletedAt（可继续向下游传播）');
+  assert.equal((await tsOf('item.never-seen'))?.deletedAt, tsRemote + 1, '本地没有的条目也落墓碑，删除意图不丢');
+  assert.equal((await c.send('/api/sync/memory?since=0')).json.items.find((it) => it.id === 'never-seen')?.deletedAt, tsRemote + 1, '墓碑经 /api/sync/memory 继续导出');
+  const pv = await c.send('/api/long-memory/preview?q=同步测试');
+  assert.doesNotMatch(pv.json.injected ?? '', /NEVERSEEN/, '墓碑不会被当成活条目注入');
+
+  // ---- 对端改写：沿用对端条目自身时间戳（不是本机现在），本地独有字段保留 ----
+  const tsEdit = (await tsOf(`item.${idEdit}`)).updatedAt + 5000;
+  const older = await c.send('/api/sync/memory', { method: 'POST', body: { items: [
+    { id: idEdit, kind: 'fact', text: '同步测试：更旧的对端版本', updatedAt: 1000, createdAt: 1000 },
+  ] } });
+  assert.equal(older.status, 200);
+  assert.ok((await items()).some((it) => it.id === idEdit && it.text === '同步测试：将被对端改写'), '比本地旧的对端条目不覆盖');
+  await c.send('/api/sync/memory', { method: 'POST', body: { items: [
+    { id: idEdit, kind: 'fact', text: '同步测试：对端改写后的文字', updatedAt: tsEdit, createdAt: tsEdit },
+    { id: 'remote-new', kind: 'profile', text: '同步测试：对端新增的profile条目', updatedAt: tsEdit, createdAt: tsEdit },
+  ] } });
+  const edited = (await items()).find((it) => it.id === idEdit);
+  assert.equal(edited?.text, '同步测试：对端改写后的文字', '对端较新版本落地');
+  assert.equal(edited?.pinned, true, '协议不带 pinned，沿用本地置顶');
+  assert.equal((await tsOf(`item.${idEdit}`)).updatedAt, tsEdit, '行时间戳 = 对端条目 updatedAt');
+  assert.equal((await tsOf('item.remote-new')).updatedAt, tsEdit, '新增条目的行时间戳 = 对端条目 updatedAt');
+  const pv2 = await c.send('/api/long-memory/preview?q=同步测试');
+  assert.match(pv2.json.injected ?? '', /\[置顶\] 同步测试：对端改写后的文字/, '改写后的置顶条目仍带置顶标记注入');
+  assert.match(pv2.json.injected ?? '', /对端新增的profile条目/, 'profile 条目按普通条目注入');
+});

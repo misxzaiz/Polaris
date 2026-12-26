@@ -10,6 +10,10 @@
  * - namespace 建议用插件 id（如 'pocket-ledger'），避免互相覆盖；
  * - key ≤200 字符；value ≤1MB；键空间前缀枚举用 list。
  *
+ * KV v2（规格 desktop/plans/global-memory-kv-sync-spec.md §4，服务端见 server.mjs）：
+ * - delete 留墓碑（30 天后清理），重新 set 同键清墓碑；
+ * - 新动作 scan（增量变更流）/ getMany（批量读）/ apply（时间戳裁决，严格大于才覆盖）。
+ *
  * 兼容说明：cap.config（localStorage）继续可用；新数据建议走 cap.kv。
  */
 import type { CapabilityHandler, LitePlugin, SlotHostApi } from '@sdk';
@@ -30,7 +34,10 @@ async function kv<T>(action: string, payload: Record<string, unknown>): Promise<
 
 function createKvHandler(): CapabilityHandler {
   return async (req) => {
-    const p = (req.payload ?? {}) as { namespace?: string; key?: string; value?: unknown };
+    const p = (req.payload ?? {}) as {
+      namespace?: string; key?: string; value?: unknown;
+      since?: number; keys?: string[]; items?: unknown[]; deletes?: unknown[];
+    };
     const ns = String(p.namespace ?? '');
     const key = String(p.key ?? '');
     try {
@@ -55,6 +62,33 @@ function createKvHandler(): CapabilityHandler {
           const j = (await resp.json()) as { keys?: string[] };
           return { ok: true, keys: j.keys ?? [] };
         }
+        // ---- KV v2（规格 desktop/plans/global-memory-kv-sync-spec.md §4）----
+        // scan：增量变更流。since=0 全量（含墓碑）；返回 {changes, serverTime}。
+        // 下次增量建议用 serverTime - 1 作 since（与 serverTime 同毫秒的后到的写入不会漏）。
+        case 'scan': {
+          const since = Number(p.since ?? 0);
+          const resp = await fetch(
+            `/api/kv/changes?namespace=${encodeURIComponent(ns)}&since=${Number.isFinite(since) ? since : 0}`,
+            { credentials: 'include' },
+          );
+          if (!resp.ok) throw new Error(`kv scan failed: ${resp.status}`);
+          const j = (await resp.json()) as { changes?: unknown[]; serverTime?: number };
+          return { ok: true, changes: j.changes ?? [], serverTime: j.serverTime ?? 0 };
+        }
+        // getMany：批量读 → { values: { key: value|null } }
+        case 'getMany': {
+          const j = await kv<{ values?: Record<string, unknown> }>('get-many', { namespace: ns, keys: p.keys ?? [] });
+          return { ok: true, values: j.values ?? {} };
+        }
+        // apply：时间戳裁决的后写者胜（严格大于才覆盖）→ { applied, skipped, deleted }
+        case 'apply': {
+          const j = await kv<{ applied: number; skipped: number; deleted: number }>('apply', {
+            namespace: ns,
+            items: p.items ?? [],
+            deletes: p.deletes ?? [],
+          });
+          return { ok: true, applied: j.applied ?? 0, skipped: j.skipped ?? 0, deleted: j.deleted ?? 0 };
+        }
         default:
           return { ok: false, error: `unknown action: ${req.action}` };
       }
@@ -68,7 +102,7 @@ export const kvStorePlugin: LitePlugin = {
   manifest: {
     id: 'kv-store',
     name: '键值存储',
-    version: '0.1.0',
+    version: '0.2.0',
     capabilities: [],
     provides: ['cap.kv'],
     events: [],
