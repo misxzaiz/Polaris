@@ -172,6 +172,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
         .route("/phone-link/poll", get(api::link::handle_phone_poll))
         .route("/phone-link/result", post(api::link::handle_phone_result))
         .route("/phone-link/command", post(api::link::handle_phone_command))
+        // 跨端同步 Hub（docs/global-memory-kv-sync-spec.md §6）：记忆与 KV 的 roam 档
+        // 增量同步，供 Phone/Lite 等配对设备拉取与合并（修复 Phone→Desktop 断链）
+        .route("/sync/memory", get(api::sync::handle_sync_memory_get).post(api::sync::handle_sync_memory_post))
+        .route("/sync/kv", get(api::sync::handle_sync_kv_get).post(api::sync::handle_sync_kv_post))
         // Health
         .route("/health", get(api::health::handle_health))
         // File preview static serving (media preview in Web mode)

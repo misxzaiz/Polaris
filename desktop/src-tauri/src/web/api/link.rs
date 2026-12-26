@@ -126,7 +126,7 @@ pub fn verify_link_bearer(token: &str) -> bool {
         .any(|d| subtle::ConstantTimeEq::ct_eq(d.token_hash.as_bytes(), digest.as_bytes()).into())
 }
 
-fn authorized_link_or_web(state: &AppState, headers: &HeaderMap) -> bool {
+pub(crate) fn authorized_link_or_web(state: &AppState, headers: &HeaderMap) -> bool {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

@@ -240,6 +240,9 @@ pub struct DispatchedTask {
 pub struct AppState {
     /// 配置存储
     pub config_store: Arc<Mutex<ConfigStore>>,
+    /// 统一存储（RouterBus 契约 Storage 的同一实例：cap.kv / cap.memory / Hub 同步
+    /// 端点 / 云同步引擎共用）。Arc 包裹以便 clone_for_web 后共享同一份。
+    pub storage: Arc<dyn crate::contracts::Storage>,
     /// 保存会话 ID 到进程 PID 的映射（保留向后兼容）
     /// 使用 PID 而不是 Child，因为 Child 会在读取输出时被消费
     pub sessions: Arc<Mutex<HashMap<String, u32>>>,
@@ -388,6 +391,14 @@ pub fn create_app_state(
             reserved_host_ports,
         ),
     );
+    // 统一存储（RouterBus 契约 Storage 的同一实例）：cap.kv / cap.memory /
+    // Hub 同步端点 / 云同步引擎共用；同时注入 AppState.storage 与记忆进程级句柄。
+    let storage: Arc<dyn crate::contracts::Storage> = Arc::new(
+        crate::services::storage::SqliteStorage::new(&config_dir)
+            .expect("SqliteStorage 初始化失败"),
+    );
+    crate::services::memory::set_storage(Arc::clone(&storage));
+
     let router = {
         use crate::contracts::Router as _; // dispatch / register_handle / subscribe
         use crate::services::router::{
@@ -398,16 +409,11 @@ pub fn create_app_state(
         };
         use crate::services::hook_registry::{HookSystem, put_hook_system};
         use crate::services::router::HookCapability;
-        use crate::services::storage::SqliteStorage;
 
     let adapter = Arc::new(EventAdapter::from_broadcaster(event_broadcast.clone()));
         // cap.hook 需要复用 EventAdapter 作为 hook 事件广播通道：
         // 先 clone 供 HookSystem 注入，原 adapter 移交 RouterBus。
         let hook_adapter = adapter.clone();
-        let storage: Arc<dyn crate::contracts::Storage> =
-            Arc::new(SqliteStorage::new(&config_dir).expect("SqliteStorage 初始化失败"));
-        // 长期记忆注入点（SimpleAI 提示词/内置工具）经进程级句柄取同一份存储
-        crate::services::memory::set_storage(Arc::clone(&storage));
 
         // 权限 gate：config.json `permissions.rules` 覆盖（装配时载入，缺省全放行）
         let initial_permissions = config_store_arc
@@ -733,6 +739,7 @@ pub fn create_app_state(
 
     AppState {
         config_store: config_store_arc.clone(),
+        storage: storage.clone(),
         sessions: Arc::new(Mutex::new(HashMap::new())),
         context_store: state_context_store.clone(),
         integration_manager: AsyncMutex::new(integration_manager),
@@ -818,6 +825,7 @@ impl AppState {
 
         AppState {
             config_store: self.config_store.clone(),
+            storage: self.storage.clone(),
             sessions: self.sessions.clone(),
             context_store: self.context_store.clone(),
             integration_manager: AsyncMutex::new(IntegrationManager::new()),

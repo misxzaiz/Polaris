@@ -6,6 +6,7 @@ pub mod health;
 pub mod ipc;
 pub mod link;
 pub mod settings;
+pub mod sync;
 pub mod ws;
 
 pub use crate::web::error::WebError;
