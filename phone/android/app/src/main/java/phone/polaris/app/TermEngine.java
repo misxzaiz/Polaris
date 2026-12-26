@@ -611,8 +611,12 @@ final class TermEngine {
     private synchronized void probeExec() {
         if (execFromData != null) return;
         try {
-            // 能跑起来就说明系统允许执行数据目录里的程序；被拒绝时 start() 直接抛「Permission denied」
-            Capture c = runCapture(Arrays.asList(new File(prefix, "bin/busybox").getPath(), "true"), null, home, 8000);
+            // 库路径要一并带上：工具箱的二进制动态链接 usr/lib 里的库，没有它第一步就 link 失败。
+            // 这里不能走 baseEnv()——它依赖 usable()，而 usable() 又依赖本探测的结果，会死锁在降级态
+            Map<String, String> env = new HashMap<>(System.getenv());
+            env.put("LD_LIBRARY_PATH", new File(prefix, "lib").getPath());
+            env.put("PATH", new File(prefix, "bin").getPath() + ":" + System.getenv("PATH"));
+            Capture c = runCapture(Arrays.asList(new File(prefix, "bin/busybox").getPath(), "true"), env, home, 8000);
             execFromData = c.exit == 0;
             if (!execFromData) Log.w(TAG, "工具箱程序无法执行，退出码 " + c.exit + "：" + c.out);
         } catch (Exception e) {
@@ -1397,7 +1401,8 @@ final class TermEngine {
             String line = lines[i];
             if (";".equals(line)) cmds.add(Arrays.asList("send-keys", "-t", s.tmuxName, "-H", "3b"));
             else if (!line.isEmpty()) cmds.add(Arrays.asList("send-keys", "-t", s.tmuxName, "-l", "--", line));
-            if (i < lines.length - 1) cmds.add(Arrays.asList("send-keys", "-t", s.tmuxName, "Enter"));
+            // 行与行之间补回车；结尾没有换行的（面板「发送」的单行命令）最后也要补一个，否则只打字不执行
+            if (i < lines.length - 1 || !text.endsWith("\n")) cmds.add(Arrays.asList("send-keys", "-t", s.tmuxName, "Enter"));
         }
         if (cmds.isEmpty()) return;
         List<String> argv = tmux();

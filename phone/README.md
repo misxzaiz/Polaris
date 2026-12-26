@@ -104,14 +104,21 @@ npm run test:e2e:android # Android 端到端测试（模拟器或 adb 真机，-
 - **Android SDK**：需安装 `platforms;android-35` 与 `build-tools`（配置 `ANDROID_HOME`）
 - **Gradle 8.13+**（自动探测 `~/.gradle/wrapper/dists`，也可通过 `GRADLE_HOME` / `GRADLE_BIN` 指定）
 
-执行构建：
+执行构建（同一套代码出两个版本，包名与签名相同，完整版可直接覆盖安装到轻量版上）：
 
 ```bash
-npm run apk                                      # 输出 release/polaris-phone-<version>.apk
+npm run apk                                      # 轻量版 → release/polaris-phone-<version>.apk（约 1.4 MB，不含终端）
+npm run apk:full                                 # 完整版 → release/polaris-phone-<version>-full.apk（约 25 MB，内置 bash 环境）
+npm run apk:all                                  # 连打两个
+npm run apk:full -- --with-x86                   # 完整版工具箱额外带 x86_64（模拟器测试用）
 npm run apk -- --skip-web                        # 仅重打原生壳（跳过前端 build）
 npm run apk -- --online                          # 强制联网拉取 Gradle 依赖（默认离线优先）
-adb install -r release/polaris-phone-12.0.2.apk
+adb install -r release/polaris-phone-12.4.0-full.apk
 ```
+
+**轻量版与完整版的差别**只在三处编译期开关：网页的 `PHONE_FULL`（轻量版产物里不含终端面板与 bash 工具代码）、Gradle 的 `-PphoneFull`（targetSdk 35 / 28，原生壳装不装终端引擎）、安装包带不带 `assets/toolbox/`。
+
+**完整版的内置终端**（规格详见 [docs/terminal-bash-capability-spec.md](docs/terminal-bash-capability-spec.md)）：AI 有 `bash` / `bash_job` / `bash_env` 三个工具（持久会话、后台任务、可安装 Alpine / Ubuntu 发行版获得 apt/apk 全量软件源），用户有「终端」面板（tmux 真画面 + ANSI 颜色渲染）。随包工具箱（bash、coreutils、git、curl、jq、ripgrep、ssh 客户端、tmux、proot）由 `scripts/build-toolbox.mjs` 按 `toolbox.lock.json` 从 Termux 包仓库构建，二进制不进版本库。完整版 targetSdk 保持在 28——Android 10 起更高的 targetSdk 不允许执行自己数据目录里的程序，这是 Termux 停在 28 的同一个原因；安装包缺当前架构工具箱或系统不允许执行时，终端自动降级为系统自带的 `sh`。
 
 默认产物使用调试签名（仅调试包开启 WebView 调试端口）。如需正式分发或长期升级，请在 `android/app/build.gradle` 中配置你自己的签名密钥库（切勿将密钥库与签名密码提交到版本库）。
 
