@@ -5,6 +5,7 @@
  *   消除“内置面板在对话里无法内嵌”的割裂问题，并共享同一份状态与数据。
  */
 import { Component, Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { PHONE_FULL } from '../../core/build-flags.ts';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { HtmlPreviewCard } from '../HtmlPreviewCard.tsx';
@@ -33,7 +34,8 @@ const LazyBrowserPanel = lazy(() => import('./BrowserPanel.tsx').then((m) => ({ 
 const LazyRecorderPanel = lazy(() => import('./RecorderPanel.tsx').then((m) => ({ default: m.RecorderPanel })));
 const LazyTempFilesPanel = lazy(() => import('./TempFilesPanel.tsx').then((m) => ({ default: m.TempFilesPanel })));
 const LazyPetStudioPanel = lazy(() => import('./PetStudioPanel.tsx').then((m) => ({ default: m.PetStudioPanel })));
-const LazyTerminalPanel = lazy(() => import('./TerminalPanel.tsx').then((m) => ({ default: m.TerminalPanel })));
+// 轻量版构建时整块摇掉：终端面板不会出现在懒加载表里，chunk 也不会产出
+const LazyTerminalPanel = PHONE_FULL ? lazy(() => import('./TerminalPanel.tsx').then((m) => ({ default: m.TerminalPanel }))) : null;
 
 export type PanelSurface = 'hub' | 'inline' | 'dock';
 export type PluginViewMode = 'run' | 'code' | 'kv';
@@ -666,7 +668,7 @@ export function PanelContent({
         {panelId === 'browser' && <LazyBrowserPanel />}
         {panelId === 'recorder' && <LazyRecorderPanel />}
         {panelId === 'files' && <LazyTempFilesPanel />}
-        {panelId === 'terminal' && <LazyTerminalPanel initialData={initRecord} />}
+        {PHONE_FULL && panelId === 'terminal' && LazyTerminalPanel ? <LazyTerminalPanel initialData={initRecord} /> : null}
         {panelId === 'phone' && <LazyPhoneControlPanel initialData={initRecord} />}
         {panelId === 'ledger' && <LazyLedgerPanel />}
         {panelId === 'map' && <LazyMapTransitPanel />}

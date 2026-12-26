@@ -17,6 +17,9 @@ import {
 } from '../core/capabilities.ts';
 import { panelRuntime } from '../core/panel-runtime.ts';
 import { buildCustomTemplatesPromptHint, resolvePanelTemplate } from '../core/panel-templates.ts';
+import { buildTerminalCapability } from '../core/terminal-capability.ts';
+import { TerminalService } from '../core/terminal.ts';
+import { PHONE_FULL } from '../core/build-flags.ts';
 import { buildExtendedCapabilities, type ConfigSnapshot } from '../core/self-ops.ts';
 import {
   isPrivateUrl,
@@ -928,6 +931,8 @@ export class AppController {
   private kv: Kv = LOCAL_KV;
   private bridge: NativeBridge | null = null;
   private computer: ComputerClient | null = null;
+  /** 内置终端服务：仅完整版安装包实例化（轻量版里为 null，能力与面板都不出现） */
+  private terminal: TerminalService | null = null;
   private aborts = new Map<string, AbortController>();
   private approvalQueues = new Map<
     string,
@@ -1305,6 +1310,49 @@ export class AppController {
       set: (k: string, v: unknown) => this.pluginKvSet(ns, k, v),
       keys: () => this.pluginKvKeys(ns),
     });
+
+    // 1.2 内置终端（仅完整版）：panel_act 是免审批的，所以这里只注册界面动作——
+    // 开关会话可以，执行命令必须走 bash 工具，否则等于绕开审批门
+    const term = this.getTerminal();
+    if (term) {
+      panelRuntime.register({
+        id: 'terminal',
+        title: '终端',
+        kind: 'builtin',
+        actions: [
+          { name: 'newSession', description: '新开一个用户终端会话 {distro?: alpine|ubuntu，默认工具箱}' },
+          { name: 'closeSession', description: '关闭某个会话 {sessionId}' },
+        ],
+        getState: () => {
+          const st = this.terminalStatusCache;
+          return {
+            backend: st?.backend ?? 'toolbox',
+            sessions: (st?.sessions ?? []).map((s) => ({ id: s.sessionId, kind: s.kind, distro: s.distro, alive: s.alive, cwd: s.cwd, busy: s.busy })),
+            runningJobs: (st?.jobs ?? []).filter((j) => j.status === 'running').length,
+            installedDistros: (st?.distro.catalog ?? []).filter((d) => d.installed).map((d) => d.id),
+            hint: '在面板里执行命令请直接操作界面；AI 要执行命令走 bash 工具（带审批）',
+          };
+        },
+        invoke: async (action, params = {}) => {
+          if (action === 'newSession') {
+            const distro = typeof params.distro === 'string' && params.distro ? params.distro : '';
+            const s = await term.openSession({ kind: 'user', mode: 'pty', distro: distro || undefined });
+            return {
+              ok: true,
+              sessionId: s.sessionId,
+              __embedPanel: { panelId: 'terminal', title: '终端', initialData: { sessionId: s.sessionId, follow: true } },
+            };
+          }
+          if (action === 'closeSession') {
+            const id = String(params.sessionId || '');
+            if (!id) throw new Error('closeSession 需要 sessionId');
+            await term.closeSession(id);
+            return { ok: true };
+          }
+          throw new Error(`终端面板不支持动作：${action}`);
+        },
+      });
+    }
 
     // 1.5 手机中枢（phone）
     panelRuntime.register({
@@ -2104,7 +2152,20 @@ export class AppController {
       },
     ];
     const builtinIds = new Set([...base.map((c) => c.id), ...extended.map((c) => c.id), ...lifeCaps.map((c) => c.id)]);
-    return [...base, ...extended, ...lifeCaps, ...plugins.filter((p) => !builtinIds.has(p.id)).map((m) => this.pluginCap(m))];
+    const caps: Capability[] = [...base, ...extended, ...lifeCaps];
+    // 内置终端：轻量版安装包里直接不装配。PHONE_FULL 放在条件最前面，构建期就能把整块代码摇掉
+    const terminal = this.getTerminal();
+    if (PHONE_FULL && terminal && !builtinIds.has('terminal')) {
+      caps.push(
+        buildTerminalCapability({
+          terminal,
+          settings: () => this.state.settings,
+          getCurrentChatId: () => this.state.sessionId,
+          updateSettings: (next, reason) => this.updateSettings(next, reason),
+        }),
+      );
+    }
+    return [...caps, ...plugins.filter((p) => !builtinIds.has(p.id)).map((m) => this.pluginCap(m))];
   }
 
   // ------------------------------------------------------------ 交互卡片挂起与回填
@@ -4210,6 +4271,7 @@ export class AppController {
       device,
       caps: visibleCaps,
       computer: capStatus.computer?.info ?? null,
+      terminal: this.terminalPromptContext(settings, workMode),
       memory,
       memoryStatic: assembledMem.staticText,
       extraSystem,
@@ -5399,6 +5461,12 @@ export class AppController {
       for (const [id, st] of entries) capStatus[id] = st;
       const info = capStatus.computer?.info ?? null;
       this.store.set({ capStatus, computerInfo: info });
+      // 终端状态也顺手缓存一份，供系统提示词组装用（轻量版没有这一项）
+      if (this.terminal && capStatus.terminal) {
+        void this.terminal.status(true).then((st) => {
+          this.terminalStatusCache = st;
+        }).catch(() => undefined);
+      }
       if (info && info.name !== this.state.settings.computer.name) {
         this.updateSettings({ computer: { ...this.state.settings.computer, name: info.name } });
       }
@@ -8330,6 +8398,67 @@ export class AppController {
   supports(action: string): boolean {
     return !!this.state.device?.actions?.includes(action);
   }
+
+  /** 内置终端服务（完整版才有；轻量版返回 null，调用方一律先判空） */
+  getTerminal(): TerminalService | null {
+    if (!PHONE_FULL) return null;
+    if (!this.terminal && this.bridge && this.supports('term.status')) {
+      this.terminal = new TerminalService(this.bridge, () => this.supports('term.status'));
+      // 有后台任务在跑时把保活原因位计入前端引用计数协调器（不另起一套原生侧保活）
+      this.terminal.onChange(() => {
+        void this.syncTerminalKeepAlive();
+      });
+    }
+    return this.terminal;
+  }
+
+  private terminalKeepAliveTick = 0;
+
+  /** 终端后台任务的保活对账：有任务在跑就占住 terminalJobs 原因位，没有就释放 */
+  private async syncTerminalKeepAlive(): Promise<void> {
+    const t = this.terminal;
+    if (!t) return;
+    const tick = ++this.terminalKeepAliveTick;
+    let running = false;
+    try {
+      running = await t.hasRunningJobs();
+    } catch {
+      running = false;
+    }
+    if (tick !== this.terminalKeepAliveTick) return;
+    if (running) {
+      this.setKeepAliveReason('terminalJobs', true, {
+        title: 'Polaris 终端任务运行中',
+        text: '有命令还在后台执行，切走也会继续跑',
+        state: 'running',
+        mode: 'task',
+      });
+    } else {
+      this.setKeepAliveReason('terminalJobs', false);
+    }
+  }
+
+  /** 系统提示词里的终端环境行；能力不可用（轻量版/被关掉）时返回 null，一行都不加 */
+  private terminalPromptContext(
+    settings: Settings,
+    workMode: 'general' | 'computer',
+  ): { backend: 'toolbox' | 'degraded'; installedDistros: string[]; defaultEnv: string } | null {
+    if (!PHONE_FULL || workMode === 'computer') return null;
+    if (!capEnabled(settings, 'terminal') || this.state.capStatus.terminal?.available === false) return null;
+    const t = this.terminal;
+    if (!t || !t.available()) return null;
+    const st = this.terminalStatusCache;
+    if (!st) return { backend: 'toolbox', installedDistros: [], defaultEnv: '' };
+    const defaultEnv = settings.terminal.defaultEnv === 'linux' ? (settings.terminal.defaultDistro || 'alpine') : '';
+    return {
+      backend: st.backend,
+      installedDistros: st.distro.catalog.filter((d) => d.installed).map((d) => d.title),
+      defaultEnv: defaultEnv && st.distro.catalog.some((d) => d.id === defaultEnv && d.installed) ? defaultEnv : '',
+    };
+  }
+
+  /** 最近一次拿到的终端状态（提示词组装用，避免每轮对话都去问原生侧） */
+  private terminalStatusCache: import('../core/terminal.ts').TermStatus | null = null;
 
   async takePhoto(): Promise<Attach> {
     if (!this.bridge) throw new Error('未就绪');
