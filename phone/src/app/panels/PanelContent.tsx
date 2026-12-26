@@ -33,6 +33,7 @@ const LazyBrowserPanel = lazy(() => import('./BrowserPanel.tsx').then((m) => ({ 
 const LazyRecorderPanel = lazy(() => import('./RecorderPanel.tsx').then((m) => ({ default: m.RecorderPanel })));
 const LazyTempFilesPanel = lazy(() => import('./TempFilesPanel.tsx').then((m) => ({ default: m.TempFilesPanel })));
 const LazyPetStudioPanel = lazy(() => import('./PetStudioPanel.tsx').then((m) => ({ default: m.PetStudioPanel })));
+const LazyTerminalPanel = lazy(() => import('./TerminalPanel.tsx').then((m) => ({ default: m.TerminalPanel })));
 
 export type PanelSurface = 'hub' | 'inline' | 'dock';
 export type PluginViewMode = 'run' | 'code' | 'kv';
@@ -665,6 +666,7 @@ export function PanelContent({
         {panelId === 'browser' && <LazyBrowserPanel />}
         {panelId === 'recorder' && <LazyRecorderPanel />}
         {panelId === 'files' && <LazyTempFilesPanel />}
+        {panelId === 'terminal' && <LazyTerminalPanel initialData={initRecord} />}
         {panelId === 'phone' && <LazyPhoneControlPanel initialData={initRecord} />}
         {panelId === 'ledger' && <LazyLedgerPanel />}
         {panelId === 'map' && <LazyMapTransitPanel />}

@@ -363,6 +363,11 @@ export class TerminalService {
     };
   }
 
+  /** 往会话的标准输入写一整行（用户接管 AI 会话时用；有命令在跑会被拒绝） */
+  async writeSession(sessionId: string, data: string): Promise<void> {
+    await this.call('session.write', { sessionId, data });
+  }
+
   /**
    * 取这个对话的 AI 会话，没有就开一个。会话可能自己退出（命令里敲了 exit），
    * 所以先到原生侧核对还活着没有。同一对话同一环境共用一个会话。

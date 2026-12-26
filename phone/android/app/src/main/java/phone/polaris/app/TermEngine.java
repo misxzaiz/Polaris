@@ -65,7 +65,7 @@ final class TermEngine {
 
     static final List<String> ACTIONS = Collections.unmodifiableList(Arrays.asList(
             "term.status", "term.bootstrap",
-            "term.session.open", "term.session.list", "term.session.read", "term.session.close",
+            "term.session.open", "term.session.list", "term.session.read", "term.session.write", "term.session.close",
             "term.run.start", "term.run.poll", "term.run.cancel",
             "term.job.start", "term.job.list", "term.job.output", "term.job.stop",
             "term.pty.read", "term.pty.write", "term.pty.key", "term.pty.resize",
@@ -336,6 +336,9 @@ final class TermEngine {
                 return obj("ok", true, "sessions", sessionsJson());
             case "session.read":
                 return sessionRead(a);
+            case "session.write":
+                sessionWrite(a);
+                return obj("ok", true);
             case "session.close":
                 closeSession(a);
                 return obj("ok", true);
@@ -765,6 +768,31 @@ final class TermEngine {
         int maxChars = (int) clamp(a.optLong("maxChars", RUN_READ_MAX_CHARS), 256, RUN_READ_MAX_CHARS);
         TermBuffer.Chunk c = s.buf.read(since, maxChars);
         return obj("ok", true, "sessionId", s.id, "data", c.data, "next", c.next, "trimmed", c.trimmed, "session", describeSession(s));
+    }
+
+    /**
+     * 往会话的标准输入写一整行（用户接管 AI 会话时用）。
+     * 管道会话正有命令在跑时拒绝：随手写进去的文本会打断哨兵协议的输出边界。
+     */
+    private void sessionWrite(JSONObject a) throws Exception {
+        Session s = session(need(a, "sessionId", "会话"));
+        String data = a.optString("data", "");
+        if (data.isEmpty()) return;
+        if (data.length() > 16 * 1024) throw new IllegalArgumentException("一次输入的文本太长");
+        if (!data.endsWith("\n")) data = data + "\n";
+        synchronized (s.runLock) {
+            if (!s.alive || s.stdin == null) throw new IllegalArgumentException("会话已经断开");
+            if ("pipe".equals(s.mode) && s.active != null && !s.active.done) {
+                throw new IllegalArgumentException("这条会话里有命令正在执行，等它结束再输入");
+            }
+            try {
+                s.stdin.write(data.getBytes(StandardCharsets.UTF_8));
+                s.stdin.flush();
+            } catch (IOException e) {
+                s.alive = false;
+                throw new IllegalArgumentException("会话已经断开");
+            }
+        }
     }
 
     private void closeSession(JSONObject a) throws Exception {
