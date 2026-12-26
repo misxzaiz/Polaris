@@ -26,6 +26,7 @@ pub mod mcp_tool_gates;
 pub mod prompt_store;
 pub mod storage;
 pub mod memory;
+pub mod cloud_sync;
 pub mod ask_listener_meta;
 pub mod ask_mcp_server;
 pub mod ask_listener;

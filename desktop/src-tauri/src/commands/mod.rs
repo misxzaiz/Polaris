@@ -117,6 +117,10 @@ pub mod mcp_manager;
 pub use mcp_manager::{mcp_list_servers, mcp_get_server, mcp_health_check, mcp_health_check_one, mcp_add_server, mcp_remove_server, mcp_start_auth};
 
 pub mod claude_settings;
+#[cfg(feature = "tauri-app")]
+pub mod cloud_sync;
+#[cfg(feature = "tauri-app")]
+pub use cloud_sync::{cloud_sync_status, cloud_sync_sign_in, cloud_sync_sign_out, cloud_sync_test, cloud_sync_now, memory_list, memory_save, memory_forget, memory_get_config, memory_set_config};
 pub use claude_settings::{read_claude_settings, write_claude_settings, get_claude_settings_path};
 
 pub mod model_profile;

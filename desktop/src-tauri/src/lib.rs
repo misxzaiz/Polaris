@@ -1137,6 +1137,17 @@ pub fn run() {
             scheduler_build_prompt,
             // Protocol Task 相关
             scheduler_read_protocol_documents,
+            // 云同步与长期记忆（docs/global-memory-kv-sync-spec.md）：命令层薄壳，业务在 services::cloud_sync / services::memory
+            commands::cloud_sync::cloud_sync_status,
+            commands::cloud_sync::cloud_sync_sign_in,
+            commands::cloud_sync::cloud_sync_sign_out,
+            commands::cloud_sync::cloud_sync_test,
+            commands::cloud_sync::cloud_sync_now,
+            commands::cloud_sync::memory_list,
+            commands::cloud_sync::memory_save,
+            commands::cloud_sync::memory_forget,
+            commands::cloud_sync::memory_get_config,
+            commands::cloud_sync::memory_set_config,
             scheduler_update_protocol,
             scheduler_update_supplement,
             scheduler_update_memory_index,

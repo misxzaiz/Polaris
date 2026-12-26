@@ -243,6 +243,8 @@ pub struct AppState {
     /// 统一存储（RouterBus 契约 Storage 的同一实例：cap.kv / cap.memory / Hub 同步
     /// 端点 / 云同步引擎共用）。Arc 包裹以便 clone_for_web 后共享同一份。
     pub storage: Arc<dyn crate::contracts::Storage>,
+    /// 云同步引擎句柄（登录/推送/拉取；装配时创建，Some = 已启用云同步）
+    pub cloud_sync: Mutex<Option<Arc<crate::services::cloud_sync::CloudSyncHandle>>>,
     /// 保存会话 ID 到进程 PID 的映射（保留向后兼容）
     /// 使用 PID 而不是 Child，因为 Child 会在读取输出时被消费
     pub sessions: Arc<Mutex<HashMap<String, u32>>>,
@@ -740,6 +742,10 @@ pub fn create_app_state(
     AppState {
         config_store: config_store_arc.clone(),
         storage: storage.clone(),
+        cloud_sync: Mutex::new(Some(Arc::new(crate::services::cloud_sync::CloudSyncHandle::new(
+            config_store_arc.clone(),
+            storage.clone(),
+        )))),
         sessions: Arc::new(Mutex::new(HashMap::new())),
         context_store: state_context_store.clone(),
         integration_manager: AsyncMutex::new(integration_manager),
@@ -826,6 +832,7 @@ impl AppState {
         AppState {
             config_store: self.config_store.clone(),
             storage: self.storage.clone(),
+            cloud_sync: Mutex::new(self.cloud_sync.lock().unwrap().clone()),
             sessions: self.sessions.clone(),
             context_store: self.context_store.clone(),
             integration_manager: AsyncMutex::new(IntegrationManager::new()),
