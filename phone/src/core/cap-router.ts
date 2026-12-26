@@ -167,6 +167,14 @@ export const CAP_SKILLS: Record<string, string> = {
     '【联网搜索与全网情报 Skill】',
     '- 查全网最新动态先 hot_radar 扫实时榜单，再用 web_search 精准追查关键词，最后用 web_fetch_batch 并发精读多篇原文交叉核实。',
   ].join('\n'),
+  terminal: [
+    '【本机 bash 环境 Skill】',
+    '- bash 在本对话的专属持久会话里执行：cd、export、函数定义跨调用延续，工作目录从家目录 ~ 开始。先 pwd / ls 确认位置再操作；失败时分析原因再改，不要原样重复。',
+    '- 命令的标准输入默认是空的，不会挂住：要喂数据用 stdin 参数；交互式程序（vim、top）不要经 bash 跑，提示用户在「终端」面板里操作。',
+    '- 跑不完的命令（编译、下载、dev server）用 background=true 转后台任务，再用 bash_job(output / wait / stop) 跟踪。',
+    '- 随包工具箱只有命令行工具（bash、git、curl、jq、ripgrep、ssh 客户端、tmux）。需要 python、node 等时：bash_env(action="install", distro="alpine"|"ubuntu") → bash 带 env 参数在发行版里执行 → apk add / apt-get install 装软件；手机家目录挂在发行版的 /mnt/polaris。',
+    '- 环境以应用自己的 uid 运行：家目录 ~ 随便读写；共享存储只有媒体类公开目录；看不到其他应用的数据。删改前先看清目录，破坏性命令会请求用户确认。',
+  ].join('\n'),
 };
 
 /** 简单 0~1 参工具的极简签名提示，允许模型在目录中一眼识别并跳过 cap_help 直接 cap_call */

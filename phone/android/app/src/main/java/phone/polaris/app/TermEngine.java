@@ -65,7 +65,7 @@ final class TermEngine {
 
     static final List<String> ACTIONS = Collections.unmodifiableList(Arrays.asList(
             "term.status", "term.bootstrap",
-            "term.session.open", "term.session.list", "term.session.close",
+            "term.session.open", "term.session.list", "term.session.read", "term.session.close",
             "term.run.start", "term.run.poll", "term.run.cancel",
             "term.job.start", "term.job.list", "term.job.output", "term.job.stop",
             "term.pty.read", "term.pty.write", "term.pty.key", "term.pty.resize",
@@ -334,6 +334,8 @@ final class TermEngine {
                 return openSession(a);
             case "session.list":
                 return obj("ok", true, "sessions", sessionsJson());
+            case "session.read":
+                return sessionRead(a);
             case "session.close":
                 closeSession(a);
                 return obj("ok", true);
@@ -756,6 +758,15 @@ final class TermEngine {
         return s;
     }
 
+    /** 读会话缓冲里 since 之后的全部输出，不区分属于哪次运行；面板显示 AI 会话用 */
+    private JSONObject sessionRead(JSONObject a) {
+        Session s = session(need(a, "sessionId", "会话"));
+        long since = Math.max(0, a.optLong("since", 0));
+        int maxChars = (int) clamp(a.optLong("maxChars", RUN_READ_MAX_CHARS), 256, RUN_READ_MAX_CHARS);
+        TermBuffer.Chunk c = s.buf.read(since, maxChars);
+        return obj("ok", true, "sessionId", s.id, "data", c.data, "next", c.next, "trimmed", c.trimmed, "session", describeSession(s));
+    }
+
     private void closeSession(JSONObject a) throws Exception {
         Session s = sessions.remove(need(a, "sessionId", "会话"));
         if (s == null) return;
@@ -955,6 +966,7 @@ final class TermEngine {
         long timeoutMs = clamp(a.optLong("timeoutMs", 0), 0, RUN_MAX_TIMEOUT_MS);
         String stdin = a.isNull("stdin") ? null : a.optString("stdin", "");
         Run run;
+        long started;
         synchronized (s.runLock) {
             if (!s.alive) throw new NotReadyException("会话已经结束，请重新打开");
             if (s.active != null) throw new IllegalArgumentException("这个会话里还有命令在执行，等它结束或先取消");
@@ -969,6 +981,8 @@ final class TermEngine {
             }
             run = new Run("r" + seq.incrementAndGet(), timeoutMs, stdinFile);
             s.active = run;
+            // 记下这次运行开始前的输出末尾：调用方从这里开始读，就不会把更早的输出算进这次的结果
+            long since = s.buf.endSeq();
             try {
                 s.stdin.write(buildFrame(command, stdinPath).getBytes(StandardCharsets.UTF_8));
                 s.stdin.flush();
@@ -980,8 +994,9 @@ final class TermEngine {
             if (timeoutMs > 0) {
                 run.watchdog = timers.schedule(() -> timeoutRun(s, run), timeoutMs, TimeUnit.MILLISECONDS);
             }
+            started = since;
         }
-        return obj("ok", true, "runId", run.id, "sessionId", s.id);
+        return obj("ok", true, "runId", run.id, "sessionId", s.id, "since", started);
     }
 
     private JSONObject pollRun(JSONObject a) throws Exception {
@@ -1544,8 +1559,14 @@ final class TermEngine {
     }
 
     private JSONObject envStatusJson() {
+        // 安装结束后保留最后一条进度（就绪或出错），页面据此收尾；进行中的进度只在真的在安装时才报
+        JSONObject progress = envProgress;
+        if (installing == null && progress != null) {
+            String stage = progress.optString("stage");
+            if (!"ready".equals(stage) && !"error".equals(stage)) progress = null;
+        }
         return obj("ok", true,
-                "installing", installing == null ? JSONObject.NULL : envProgress,
+                "installing", installing == null && progress == null ? JSONObject.NULL : progress,
                 "lastError", lastEnvError,
                 "catalog", catalogJson());
     }
