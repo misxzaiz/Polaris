@@ -1030,6 +1030,8 @@ impl OldConfig {
             floating_window: Default::default(),
             baidu_translate: None,
             personal_hub: Default::default(),
+            account: Default::default(),
+            sync: Default::default(),
             speech: Default::default(),
             tts: Default::default(),
             wake_word: None,

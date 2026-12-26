@@ -121,6 +121,109 @@ pub struct PersonalHubConfig {
     pub session_token: String,
 }
 
+/// 账号与云同步连接（docs/global-memory-kv-sync-spec.md §8）
+///
+/// 连接信息与个人空间（personal_hub）解耦：`url`/`publishable_key` 为空时回退到
+/// personal_hub 的 Supabase 连接（迁移读取，不回写）。`backend == "supabase"` 且
+/// 连接非空、已登录时云同步才生效。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AccountConfig {
+    /// `none`（不连云）| `supabase`
+    pub backend: String,
+    /// Supabase 项目 URL（托管 `*.supabase.co` 或自托管地址）
+    pub url: String,
+    /// Publishable key（兼容旧 anon key；公开信息，配合 RLS）
+    pub publishable_key: String,
+    /// 访问令牌（设备档：各端各自登录，不漫游；读路径脱敏）
+    pub session_token: String,
+    /// 刷新令牌（由 Rust 同步引擎独占刷新；读路径脱敏）
+    pub refresh_token: String,
+    /// 已登录账号邮箱（展示用）
+    pub user_email: String,
+    /// 本机设备标识（首次需要时生成并落盘；写入云端 `origin_device`）
+    pub device_id: String,
+    /// 设备名（展示用）
+    pub device_name: String,
+    /// 可选的端到端加密口令（预留；读路径脱敏）
+    pub encryption_key: String,
+}
+
+/// 云同步生效的连接端点 `(url, publishable_key)`。
+///
+/// `account` 为空时回退到 personal_hub 的 Supabase 连接（迁移读取，不回写）；
+/// 两处都不完整返回 None。返回 `(端点, 是否来自回退)`。
+pub fn cloud_endpoint(config: &Config) -> Option<((String, String), bool)> {
+    let url = config.account.url.trim().to_string();
+    let key = config.account.publishable_key.trim().to_string();
+    if !url.is_empty() && !key.is_empty() {
+        return Some(((url, key), false));
+    }
+    let url = config.personal_hub.supabase_url.trim().to_string();
+    let key = config.personal_hub.supabase_anon_key.trim().to_string();
+    if !url.is_empty() && !key.is_empty() {
+        return Some(((url, key), true));
+    }
+    None
+}
+
+/// 云同步的数据范围（默认拒绝：只有记忆与主题默认漫游）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncConfig {
+    /// 长期记忆（`memory` 前缀；secret 类永不出端）
+    pub memory: SyncToggle,
+    /// 主题（`polaris.themes`）
+    pub themes: SyncToggle,
+    /// 模型供应商与 API Key（`polaris.providers`）：默认关闭，需显式开启
+    pub providers: SyncProvidersConfig,
+    /// 用户勾选漫游的插件键前缀（默认空 = 不漫游任何插件数据）
+    pub kv_prefixes: Vec<String>,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            memory: SyncToggle { enabled: true },
+            themes: SyncToggle { enabled: true },
+            providers: SyncProvidersConfig::default(),
+            kv_prefixes: Vec::new(),
+        }
+    }
+}
+
+/// 单项同步开关（缺省开启）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncToggle {
+    pub enabled: bool,
+}
+
+impl Default for SyncToggle {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// 模型供应商漫游配置
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncProvidersConfig {
+    /// 是否漫游供应商（默认关：API Key 是高敏数据）
+    pub enabled: bool,
+    /// 漫游是否携带 API Key（关闭时只同步端点与模型清单，对端需自行填 Key）
+    pub include_keys: bool,
+}
+
+impl Default for SyncProvidersConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            include_keys: true,
+        }
+    }
+}
+
 /// 模型 Profile — 描述一个第三方模型端点配置
 ///
 /// Claude Code 通过 --settings 临时文件 + 环境变量覆盖路由到 Anthropic 兼容端点。
@@ -1492,6 +1595,14 @@ pub struct Config {
     #[serde(default)]
     pub personal_hub: PersonalHubConfig,
 
+    /// 账号与云同步连接（docs/global-memory-kv-sync-spec.md §8）
+    #[serde(default)]
+    pub account: AccountConfig,
+
+    /// 云同步的数据范围（默认只漫游记忆与主题）
+    #[serde(default)]
+    pub sync: SyncConfig,
+
     /// QQ Bot 集成配置
     #[serde(default)]
     pub qqbot: QQBotConfig,
@@ -1708,6 +1819,8 @@ impl Default for Config {
             floating_window: FloatingWindowConfig::default(),
             baidu_translate: None,
             personal_hub: PersonalHubConfig::default(),
+            account: AccountConfig::default(),
+            sync: SyncConfig::default(),
             qqbot: QQBotConfig::default(),
             feishu: FeishuConfig::default(),
             dingtalk: DingTalkConfig::default(),

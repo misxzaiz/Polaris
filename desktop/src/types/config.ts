@@ -167,6 +167,43 @@ export interface PersonalHubConfig {
   sessionToken?: string;
 }
 
+/** 账号与云同步连接（docs/global-memory-kv-sync-spec.md §8）。
+ *  url/publishableKey 为空时回退到 personalHub 的 Supabase 连接；backend==='supabase' 且已登录时云同步生效。 */
+export interface AccountConfig {
+  /** 'none'（不连云）| 'supabase' */
+  backend: 'none' | 'supabase' | string;
+  /** Supabase 项目 URL（托管 *.supabase.co 或自托管地址） */
+  url: string;
+  /** Publishable key（兼容旧 anon key；公开信息，配合 RLS） */
+  publishableKey: string;
+  /** 已登录账号邮箱（展示用；经 cap.config 读取时令牌字段为掩码，这里只保留展示字段） */
+  userEmail?: string;
+  deviceId?: string;
+  deviceName?: string;
+}
+
+/** 单项同步开关 */
+export interface SyncToggle {
+  enabled: boolean;
+}
+
+/** 模型供应商漫游配置 */
+export interface SyncProvidersConfig {
+  /** 是否漫游供应商（默认关：API Key 是高敏数据） */
+  enabled: boolean;
+  /** 漫游是否携带 API Key */
+  includeKeys: boolean;
+}
+
+/** 云同步的数据范围（默认只漫游记忆与主题） */
+export interface SyncConfig {
+  memory: SyncToggle;
+  themes: SyncToggle;
+  providers: SyncProvidersConfig;
+  /** 用户勾选漫游的插件键前缀 */
+  kvPrefixes: string[];
+}
+
 /** 消息显示模式 */
 export type IntegrationDisplayMode = 'chat' | 'separate' | 'both';
 
@@ -352,6 +389,10 @@ export interface Config {
   baiduTranslate?: BaiduTranslateConfig;
   /** Personal Hub 内部插件配置 */
   personalHub?: PersonalHubConfig;
+  /** 账号与云同步连接 */
+  account?: AccountConfig;
+  /** 云同步的数据范围 */
+  sync?: SyncConfig;
   /** QQ Bot 集成配置 */
   qqbot: QQBotConfig;
   /** Feishu 集成配置 */

@@ -143,6 +143,20 @@ fn config_schema() -> Vec<SectionSchema> {
             // v11.3.0：允许通过设置页修改/清空 token（掩码回写仍走 no-op 保护，不烧毁真值）
             fields: &["enabled", "host", "port", "token", "allowedOrigins"],
         },
+        // 账号与云同步连接（docs/global-memory-kv-sync-spec.md §8）：只放行公开字段。
+        // 会话/刷新令牌与加密口令不在白名单——写入只走 Rust 同步引擎（登录/刷新），
+        // 读路径脱敏；回写掩码经 masked no-op 保持现值。
+        SectionSchema {
+            name: "account",
+            kind: SectionKind::Object,
+            fields: &["backend", "url", "publishableKey", "deviceName"],
+        },
+        // 云同步的数据范围（默认只漫游记忆与主题；供应商与插件前缀需显式开启）
+        SectionSchema {
+            name: "sync",
+            kind: SectionKind::Object,
+            fields: &["memory", "themes", "providers", "kvPrefixes"],
+        },
         // modelProfiles / providerGroups 不列入白名单：patch 走透传整体替换
         //（do_patch 第 0 步，与摘旧前 update_config_patch 行为对齐）。
         // 原因：这两 section 含 apiKey 敏感字段，若列入白名单走深层合并，
@@ -180,6 +194,7 @@ fn default_performance_json() -> Value {
 fn is_sensitive_field(section: &str, field: &str) -> bool {
     match section {
         "web" => matches!(field, "token"),
+        "account" => matches!(field, "sessionToken" | "refreshToken" | "encryptionKey"),
         "modelProfiles" | "providerGroups" => matches!(field, "apiKey"),
         _ => false,
     }
@@ -211,12 +226,27 @@ fn mask_value(v: &str) -> String {
 /// 已删除——这两 section 仅经 section=full 读；Remote 来源的脱敏改走
 /// `mask_remote_secrets`（P0 安全部署闸，plans/p0-web-security-gate-spec.md §3）。
 fn apply_masks(section: &str, obj: &mut Value) {
-    if section == "web" {
-        if let Some(token) = obj.get_mut("token") {
-            if let Some(s) = token.as_str() {
-                *token = Value::String(mask_value(s));
+    match section {
+        "web" => {
+            if let Some(token) = obj.get_mut("token") {
+                if let Some(s) = token.as_str() {
+                    *token = Value::String(mask_value(s));
+                }
             }
         }
+        // 账号令牌对各来源统一掩码：桌面 UI 只需知道「是否已登录」，真值由 Rust 引擎直读 config
+        "account" => {
+            if let Some(map) = obj.as_object_mut() {
+                for field in ["sessionToken", "refreshToken", "encryptionKey"] {
+                    if let Some(Value::String(s)) = map.get_mut(field) {
+                        if !s.is_empty() {
+                            *s = mask_value(s);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -535,7 +565,7 @@ fn do_get(config: &Config, section: &str, remote: bool) -> Result<Value, String>
         let mut out = serde_json::Map::new();
         for (k, v) in full_obj {
             let mut v = v.clone();
-            if k == "web" {
+            if k == "web" || k == "account" {
                 apply_masks(k, &mut v);
             }
             out.insert(k.clone(), v);
@@ -596,11 +626,14 @@ fn do_get(config: &Config, section: &str, remote: bool) -> Result<Value, String>
     Ok(Value::Object(out))
 }
 
-/// 对响应中的 `web.token` 脱敏（各来源统一掩码，防止 patch 返回明文导致二次保存校验失配或远端泄露）
+/// 对响应中的 `web.token` 与账号令牌脱敏（各来源统一掩码，防止 patch 返回明文
+/// 导致二次保存校验失配或远端泄露）
 fn mask_web_token_in_full(full: &mut Value) {
     if let Some(obj) = full.as_object_mut() {
-        if let Some(web) = obj.get_mut("web") {
-            apply_masks("web", web);
+        for section in ["web", "account"] {
+            if let Some(value) = obj.get_mut(section) {
+                apply_masks(section, value);
+            }
         }
     }
 }
