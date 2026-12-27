@@ -13,6 +13,8 @@ export interface PromptContext {
   /** 本次交给模型的能力标题 */
   caps: string[];
   computer: ComputerInfo | null;
+  /** 内置终端的当前状态（仅完整版且能力启用时传，生成一行运行环境说明） */
+  terminal?: { backend: 'toolbox' | 'degraded'; installedDistros: string[]; defaultEnv: string } | null;
   /** 用户保存的长期偏好（旧数组兜底；优先使用 memoryStatic 静态层） */
   memory: string[];
   /** 新版动静分离记忆引擎产出的静态记忆层（Tier1 置顶规则 + Tier2 画像总览，放 system 尾部保 Prompt Cache） */
@@ -117,6 +119,20 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
     `- 设备：${deviceLine(ctx.device)}`,
     `- 可用能力：${ctx.caps.length ? ctx.caps.join('、') : '无（只能对话）'}`,
   ];
+
+  if (ctx.terminal) {
+    if (ctx.terminal.backend === 'degraded') {
+      lines.push('- 手机终端：只有系统自带的 sh（内置 bash 工具箱不可用）。bash 工具能跑基础命令，没有 git、curl 等，也不能安装发行版。');
+    } else {
+      const installed = ctx.terminal.installedDistros;
+      const envText = installed.length
+        ? `已装发行版：${installed.join('、')}（bash 带 env 参数可进入）`
+        : '需要 python/node 或 apt/apk 时先用 bash_env 安装发行版';
+      lines.push(
+        `- 手机终端：bash 工具在本机执行命令（持久会话，cd 与变量跨调用延续，从家目录 ~ 开始）${ctx.terminal.defaultEnv ? `，默认在 ${ctx.terminal.defaultEnv} 里执行` : ''}。随包有 bash、git、curl、jq、ripgrep、ssh 客户端、tmux；${envText}。跑不完的命令用 background=true 转后台任务再用 bash_job 跟踪。`,
+      );
+    }
+  }
 
   if (ctx.computer) {
     const c = ctx.computer.caps;

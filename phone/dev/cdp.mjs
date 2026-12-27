@@ -93,7 +93,7 @@ export async function pageTargetWs(port, { timeoutMs = 15_000 } = {}) {
   while (Date.now() < until) {
     try {
       const list = (await (await fetch(`${base}/json/list`)).json()) ?? [];
-      const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      const page = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl && t.url) || list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
       if (page) return String(page.webSocketDebuggerUrl).replace(/^ws:\/\/[^/]+/i, `ws://127.0.0.1:${port}`);
       last = `目标列表：${list.map((t) => t.type).join(',') || '空'}`;
     } catch (e) {
@@ -207,7 +207,16 @@ export async function wrapPage(cdp, { width, height, scale } = {}) {
 
   const click = async (spec) => {
     const c = await locate(spec);
-    if (!c) throw new Error(`找不到可点击元素：${typeof spec === 'string' ? spec : spec.text}`);
+    if (!c) {
+      const ctx = await evaluate(() => JSON.stringify({
+        url: location.href,
+        labels: [...document.querySelectorAll('[aria-label]')].map((n) => n.getAttribute('aria-label')).slice(0, 30),
+        testids: [...document.querySelectorAll('[data-testid]')].map((n) => n.dataset.testid).slice(0, 15),
+        body: document.body.innerText.slice(0, 120),
+        ready: document.readyState,
+      })).catch(() => null);
+      throw new Error(`找不到可点击元素：${typeof spec === 'string' ? spec : spec.text}；页面上下文：${ctx ?? '（取不到）'}`);
+    }
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: c.x, y: c.y });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: c.x, y: c.y, button: 'left', clickCount: 1 });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: c.x, y: c.y, button: 'left', clickCount: 1 });

@@ -8,6 +8,7 @@
  */
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 
 /** 逐跳头与解压后的长度信息不透传 */
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'upgrade', 'host', 'content-encoding']);
@@ -82,7 +83,280 @@ export function devBridgePlugin() {
     queue = queue.slice(-50);
   };
 
+  // ---------- 内置终端桩：term.* 动作映射到本机真实进程 ----------
+  // 协议与 Android 侧 TermEngine 一致（哨兵帧、按序号增量读），桌面浏览器里可以全链路调通面板与 bash 工具。
+  // Windows 桩用 cmd 的 ERRORLEVEL 记号代替控制字符哨兵（cmd 没有 base64），shell 分支用与真机相同的帧。
+  const termSessions = new Map();
+  const termJobs = new Map();
+  let termSeq = 0;
+  const IS_WIN = os.platform() === 'win32';
+  const TERM_SHELL = IS_WIN ? process.env.ComSpec || 'cmd.exe' : '/bin/sh';
+  const nextTermId = (prefix) => `${prefix}${++termSeq}`;
+
+  function termFrameArgv(command) {
+    const b64 = Buffer.from(command, 'utf8').toString('base64');
+    if (IS_WIN) return ['/c', `${command}\r\n@echo __PP__%ERRORLEVEL%__QQ__%CD%__RR__`];
+    return [
+      '-c',
+      `__PP=$'\\001' __QQ=$'\\002' __RR=$'\\003'; { eval "$(printf %s '${b64}' | base64 -d)"; } </dev/null; __rc=$?; printf '%s%s%s%s%s\\n' "$__PP" "$__rc" "$__QQ" "$(pwd | base64 | tr -d '\\n')" "$__RR"`,
+    ];
+  }
+
+  function openTermSession(kind = 'user') {
+    const id = nextTermId('t');
+    const state = {
+      id,
+      kind,
+      mode: 'pipe', // 桩没有 tmux：面板里的用户会话也按管道模式跑（真机是 pty）
+      distro: '',
+      alive: true,
+      cwd: process.cwd(),
+      busy: false,
+      runningRunId: null,
+      createdAt: Date.now(),
+      cols: 80,
+      rows: 24,
+      out: '',
+      runId: null,
+      startedAt: 0,
+      done: true,
+      exitCode: null,
+      cancelled: false,
+      timedOut: false,
+      sessionDead: false,
+      child: null,
+      timer: null,
+    };
+    termSessions.set(id, state);
+    return state;
+  }
+
+  function startTermRun(state, command, timeoutMs = 0) {
+    const child = spawn(TERM_SHELL, termFrameArgv(command), { cwd: state.cwd, env: { ...process.env, TERM: 'xterm-256color' } });
+    state.child = child;
+    state.runId = nextTermId('r');
+    state.startedAt = Date.now();
+    state.done = false;
+    state.exitCode = null;
+    state.out = '';
+    state.cancelled = false;
+    state.timedOut = false;
+    state.sessionDead = false;
+    let pending = '';
+    child.stdout.on('data', (c) => {
+      pending += c.toString('utf8');
+      for (;;) {
+        const m = pending.match(IS_WIN ? /__PP__(\d+)__QQ__(.*?)__RR__(\r?\n|$)/ : /\x01(\d+)\x02([A-Za-z0-9+/=]+)\x03\n/);
+        if (!m) break;
+        state.out += pending.slice(0, m.index);
+        state.exitCode = Number(m[1]);
+        if (!IS_WIN) {
+          try {
+            state.cwd = Buffer.from(m[2], 'base64').toString('utf8');
+          } catch {}
+        }
+        pending = pending.slice(m.index + m[0].length);
+        state.done = true;
+      }
+    });
+    child.stderr.on('data', (c) => {
+      state.out += c.toString('utf8');
+    });
+    child.on('error', () => {
+      state.sessionDead = true;
+      state.done = true;
+      state.busy = false;
+    });
+    child.on('close', (code) => {
+      // 没等到哨兵也按进程退出码收尾（cmd 桩走这条），残余的 pending 原样并入输出
+      if (!state.done) {
+        state.done = true;
+        state.exitCode = code ?? -1;
+        state.out += pending;
+      }
+      if (state.timer) clearTimeout(state.timer);
+      state.busy = false;
+      state.runningRunId = null;
+    });
+    state.busy = true;
+    state.runningRunId = state.runId;
+    if (timeoutMs > 0) {
+      state.timer = setTimeout(() => {
+        if (!state.done) {
+          state.timedOut = true;
+          child.kill('SIGKILL');
+        }
+      }, Math.min(timeoutMs, 900_000));
+      state.timer.unref?.();
+    }
+    return state.runId;
+  }
+
+  function termStatus() {
+    const sessions = [...termSessions.values()].map((s) => {
+      const { child, timer, ...info } = s;
+      return info;
+    });
+    const jobs = [...termJobs.values()].map((j) => ({
+      jobId: j.id,
+      command: j.command,
+      cwd: j.cwd,
+      distro: '',
+      status: j.exitCode === null ? 'running' : j.exitCode === 0 ? 'done' : 'failed',
+      exitCode: j.exitCode,
+      pid: j.pid,
+      startedAt: j.startedAt,
+      endedAt: j.endedAt,
+      logBytes: j.log.length,
+    }));
+    return {
+      abi: IS_WIN ? 'x86_64' : 'aarch64',
+      backend: 'toolbox',
+      bootstrap: 'ready',
+      bootstrapError: '',
+      execFromData: true,
+      toolbox: { revision: 'dev-stub', prefix: '', tmux: false, proot: false },
+      home: os.homedir(),
+      shell: TERM_SHELL,
+      maxSessions: 12,
+      distro: { installed: [], installing: null, lastError: '', catalog: [] },
+      sessions,
+      jobs,
+    };
+  }
+
+  const termNative = (action, args) => {
+    const name = action.slice('term.'.length);
+    switch (name) {
+      case 'status':
+      case 'bootstrap':
+        return termStatus();
+      case 'session.open': {
+        const s = openTermSession(args.kind === 'ai' ? 'ai' : 'user');
+        return { ok: true, session: { ...s, child: undefined, timer: undefined }, sessionId: s.id, mode: s.mode, cwd: s.cwd };
+      }
+      case 'session.list':
+        return { ok: true, sessions: termStatus().sessions };
+      case 'session.read': {
+        const s = termSessions.get(String(args.sessionId ?? ''));
+        if (!s) throw new Error(`会话不存在或已关闭：${args.sessionId}`);
+        const max = Math.max(1, Number(args.maxChars) || 16000);
+        return { ok: true, sessionId: s.id, data: s.out.slice(0, max), next: s.out.length, trimmed: false, session: { ...s, child: undefined, timer: undefined } };
+      }
+      case 'session.write': {
+        const s = termSessions.get(String(args.sessionId ?? ''));
+        if (!s) throw new Error(`会话不存在或已关闭：${args.sessionId}`);
+        if (s.busy) throw new Error('这条会话里有命令正在执行，等它结束再输入');
+        return { ok: true };
+      }
+      case 'session.close': {
+        const s = termSessions.get(String(args.sessionId ?? ''));
+        if (s) {
+          if (s.timer) clearTimeout(s.timer);
+          try {
+            s.child?.kill('SIGKILL');
+          } catch {}
+          termSessions.delete(s.id);
+        }
+        return { ok: true };
+      }
+      case 'run.start': {
+        const s = termSessions.get(String(args.sessionId ?? ''));
+        if (!s) throw new Error(`会话不存在或已关闭：${args.sessionId}`);
+        if (s.busy) throw new Error('这个会话里还有命令在执行，等它结束或先取消');
+        const runId = startTermRun(s, String(args.command ?? ''), Number(args.timeoutMs) || 0);
+        return { ok: true, runId, sessionId: s.id, since: 0 };
+      }
+      case 'run.poll': {
+        const s = termSessions.get(String(args.sessionId ?? ''));
+        if (!s) throw new Error(`会话不存在或已关闭：${args.sessionId}`);
+        if (s.runId !== String(args.runId ?? '')) throw new Error('这次运行已经结束并被新的运行取代，取不到它的输出了');
+        return {
+          ok: true,
+          runId: s.runId,
+          sessionId: s.id,
+          data: s.out,
+          next: s.out.length,
+          done: s.done,
+          exitCode: s.done ? s.exitCode : null,
+          cwd: s.cwd,
+          cancelled: s.cancelled,
+          timedOut: s.timedOut,
+          sessionDead: s.sessionDead,
+          trimmed: false,
+          startedAt: s.startedAt,
+        };
+      }
+      case 'run.cancel': {
+        const s = termSessions.get(String(args.sessionId ?? ''));
+        if (s && s.runId === String(args.runId ?? '') && !s.done) {
+          s.cancelled = true;
+          try {
+            s.child?.kill('SIGKILL');
+          } catch {}
+        }
+        return { ok: true, cancelled: true };
+      }
+      case 'job.start': {
+        const id = nextTermId('j');
+        const cwd = String(args.cwd || process.cwd());
+        const argv = IS_WIN ? ['/c', String(args.command ?? '')] : ['-c', String(args.command ?? '')];
+        const child = spawn(TERM_SHELL, argv, { cwd, env: { ...process.env, TERM: 'xterm-256color' } });
+        const job = { id, command: String(args.command ?? ''), cwd, pid: child.pid ?? -1, startedAt: Date.now(), endedAt: 0, exitCode: null, log: '' };
+        termJobs.set(id, job);
+        child.stdout?.on('data', (c) => {
+          job.log += c.toString('utf8');
+        });
+        child.stderr?.on('data', (c) => {
+          job.log += c.toString('utf8');
+        });
+        child.on('close', (code) => {
+          job.exitCode = code ?? -1;
+          job.endedAt = Date.now();
+        });
+        return {
+          ok: true,
+          job: { jobId: id, command: job.command, cwd: job.cwd, distro: '', status: 'running', exitCode: null, pid: job.pid, startedAt: job.startedAt, endedAt: null, logBytes: 0 },
+        };
+      }
+      case 'job.list':
+        return { ok: true, jobs: termStatus().jobs };
+      case 'job.output': {
+        const j = termJobs.get(String(args.jobId ?? ''));
+        if (!j) throw new Error(`任务不存在：${args.jobId}`);
+        const since = Math.max(0, Number(args.since) || 0);
+        const max = Math.max(1, Number(args.maxChars) || 12000);
+        return {
+          ok: true,
+          jobId: j.id,
+          data: j.log.slice(since, since + max),
+          next: Math.min(j.log.length, since + max),
+          done: j.exitCode !== null,
+          status: j.exitCode === null ? 'running' : j.exitCode === 0 ? 'done' : 'failed',
+          exitCode: j.exitCode,
+          startedAt: j.startedAt,
+        };
+      }
+      case 'job.stop': {
+        const j = termJobs.get(String(args.jobId ?? ''));
+        if (!j) throw new Error(`任务不存在：${args.jobId}`);
+        if (j.exitCode === null) {
+          try {
+            process.kill(j.pid, 'SIGKILL');
+          } catch {}
+          j.exitCode = 130;
+          j.endedAt = Date.now();
+        }
+        return { ok: true, job: { jobId: j.id, status: 'stopped', exitCode: j.exitCode, pid: j.pid } };
+      }
+      default:
+        // pty.*（没有 tmux）、fs.*、env.*：桩不支持，让前端按需提示（真机可用）
+        throw new Error(`桌面开发桩不支持 term.${name}（真机可用）`);
+    }
+  };
+
   const native = (action, args) => {
+    if (action.startsWith('term.')) return termNative(action, args);
     switch (action) {
       case 'device.info':
         return {
@@ -91,6 +365,19 @@ export function devBridgePlugin() {
           os: `${os.platform()} ${os.release()}`,
           app: '1.2.0-dev',
           actions: [
+            'term.status',
+            'term.session.open',
+            'term.session.list',
+            'term.session.read',
+            'term.session.write',
+            'term.session.close',
+            'term.run.start',
+            'term.run.poll',
+            'term.run.cancel',
+            'term.job.start',
+            'term.job.list',
+            'term.job.output',
+            'term.job.stop',
             'photo.take',
             'data.save',
             'keep_awake',

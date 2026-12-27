@@ -71,14 +71,20 @@ export class BridgeError extends Error {
 
 /** 启动时探测：有本地服务就是壳，否则按纯浏览器处理。 */
 export async function detectBridge(): Promise<NativeBridge> {
-  try {
-    const r = await fetch('/~native/device.info', { method: 'POST', signal: AbortSignal.timeout(2500) });
-    if (r.ok) {
-      const j = (await r.json()) as { ok?: boolean; data?: DeviceInfo };
-      if (j?.ok) return createShellBridge(j.data);
+  // 壳里的本地服务与 WebView 同时冷启动：启动高峰期一次 2.5 秒可能不够，
+  // 误判成纯浏览器后整个会话都拿不到原生能力。多重试几轮，全部失败才按浏览器处理。
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const r = await fetch('/~native/device.info', { method: 'POST', signal: AbortSignal.timeout(2500) });
+      if (r.ok) {
+        const j = (await r.json()) as { ok?: boolean; data?: DeviceInfo };
+        if (j?.ok) return createShellBridge(j.data);
+      }
+      break; // 服务在但回复异常：不是慢，是没这个端点，按浏览器处理
+    } catch {
+      // 还没起来：稍等再试
+      await new Promise((r2) => setTimeout(r2, 600));
     }
-  } catch {
-    // 没有本地服务：纯浏览器
   }
   return createWebBridge();
 }

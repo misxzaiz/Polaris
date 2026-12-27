@@ -129,6 +129,18 @@ export interface ComputerConfig {
   allowPhoneLink?: boolean;
 }
 
+/** 内置终端（仅完整版安装包）：AI 的 bash 工具怎么跑 */
+export interface TerminalSettings {
+  /** AI 的 bash 工具每条命令的默认超时（毫秒；0 = 不限时，上限 15 分钟由原生侧封顶） */
+  execDefaultMs: number;
+  /** 在手机上执行命令之前先询问用户。默认关：只对一份很短的破坏性命令名单确认 */
+  askFirst: boolean;
+  /** AI 默认在哪个环境里执行：toolbox = 随包的 bash 工具箱；linux = 已安装的发行版（apt/apk） */
+  defaultEnv: 'toolbox' | 'linux';
+  /** defaultEnv 为 linux 时用哪个发行版 */
+  defaultDistro: string;
+}
+
 export type PromptMode = 'full' | 'compact' | 'bare';
 export type CapExposure = 'direct' | 'cap' | 'off';
 
@@ -467,6 +479,7 @@ export interface Settings {
   /** 能力暴露模式（三态）：direct=直出工具Schema / cap=按需经cap_help+cap_call调用 / off=关闭 */
   capExposure: Record<string, CapExposure>;
   computer: ComputerConfig;
+  terminal: TerminalSettings;
   /** AI 自主操作权限档位：strict=保守确认 / balanced=标准（默认）/ yolo=全自动自由 */
   autonomyMode: AutonomyMode;
   /** 长任务模式：工具轮数上限临时提到 runtime.longRunMinSteps、操作免逐条审批，回复末尾附过程摘要 */
@@ -747,6 +760,7 @@ export const DEFAULT_SETTINGS: Settings = {
     activeHostId: '',
     allowPhoneLink: false,
   },
+  terminal: { execDefaultMs: 0, askFirst: false, defaultEnv: 'toolbox', defaultDistro: 'alpine' },
   autonomyMode: 'balanced',
   longRun: false,
   enterToSend: true,
@@ -1019,6 +1033,18 @@ function normalizeProvider(o: Record<string, unknown>): Provider {
 }
 
 /** 把任意来源（旧版本、导入文件、损坏数据）的设置整形成合法结构。 */
+/** 内置终端设置：每项各自兜底，装过旧版本的设备升级上来也不会缺字段 */
+function normalizeTerminal(v: unknown): TerminalSettings {
+  const t = rec(v);
+  const defaultEnv = t.defaultEnv === 'linux' ? 'linux' : 'toolbox';
+  return {
+    execDefaultMs: Math.round(clamp(num(t.execDefaultMs, DEFAULT_SETTINGS.terminal.execDefaultMs), 0, 900_000)),
+    askFirst: bool(t.askFirst, DEFAULT_SETTINGS.terminal.askFirst),
+    defaultEnv,
+    defaultDistro: str(t.defaultDistro, DEFAULT_SETTINGS.terminal.defaultDistro) || 'alpine',
+  };
+}
+
 export function normalizeSettings(raw: unknown): Settings {
   const r = rec(raw);
   const providersRaw = Array.isArray(r.providers) ? (r.providers as unknown[]) : [];
@@ -1579,6 +1605,7 @@ export function normalizeSettings(raw: unknown): Settings {
         allowPhoneLink: effAllowPhoneLink,
       };
     })(),
+    terminal: normalizeTerminal(r.terminal),
     autonomyMode,
     longRun: bool(r.longRun, false),
     enterToSend: bool(r.enterToSend, true),

@@ -9,6 +9,7 @@ import { EXEC_DEFAULT_TIMEOUT, type ComputerClient, type ComputerInfo, type GuiA
 import type { ToolDef, ToolOutput } from './loop.ts';
 import { isSensitivePhoneAutomate } from './phone-control.ts';
 import type { Settings } from './settings.ts';
+import { isDestructiveCommand } from './terminal-guard.ts';
 import { readTempFile, saveTempFile, type TempKv } from './temp-files.ts';
 import { clipText, extractTitle, htmlToText } from './htmltext.ts';
 import {
@@ -72,6 +73,7 @@ export const BUILTIN_CAP_IDS: ReadonlySet<string> = new Set([
   'pet',
   'chatroom',
   'self_ops',
+  'terminal',
 ]);
 
 type Args = Record<string, unknown>;
@@ -1227,6 +1229,9 @@ export function bytesToBase64(bytes: Uint8Array): string {
  * - yolo（全自动自由）：所有操作免审直通；
  * - balanced（标准，默认）：电脑写操作按 computer.askFirst 审批；AI 改配置/热部署插件需审批（支持本轮免审）；记忆/HTML 预览/面板免审；
  * - strict（保守）：电脑写操作、改配置、热部署插件均需审批。
+ *
+ * 手机终端（terminal）单独一档：应用自己的 uid 下默认免审，只有破坏性命令名单必须确认——
+ * 名单放在 yolo 与长任务模式之前判定，因为那两档免的是例行确认，不是「别把手机清空」。
  */
 export function makeApprovalPolicy(
   settings: () => Settings,
@@ -1235,6 +1240,19 @@ export function makeApprovalPolicy(
 ): (tool: ToolDef, args: Args) => boolean {
   return (tool, args) => {
     const s = settings();
+    if (tool.capability === 'terminal') {
+      // 破坏性命令（rm -rf ~ 一类）任何档位都要确认
+      if (tool.name === 'bash' && isDestructiveCommand(String(args.command ?? ''))) return true;
+      const askFirst = s.terminal.askFirst;
+      if (tool.name === 'bash_job') return askFirst && String(args.action ?? '') === 'stop';
+      if (tool.name === 'bash_env') {
+        const act = String(args.action ?? '');
+        // 装系统级环境、切默认环境算改配置：balanced/strict 审，yolo 不审
+        const configish = act === 'install' || act === 'remove' || act === 'use';
+        return askFirst || (configish && s.autonomyMode !== 'yolo');
+      }
+      return askFirst;
+    }
     if (s.autonomyMode === 'yolo') return false;
     if (suppressed?.()) return false;
     if (tool.name === 'phone_automate') {

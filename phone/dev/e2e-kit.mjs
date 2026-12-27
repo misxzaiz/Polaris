@@ -164,7 +164,14 @@ export function pageHelpers(P) {
  */
 export async function clickUntil(P, spec, condition, { tries = 3, timeoutMs = 1500 } = {}) {
   for (let i = 1; i <= tries; i++) {
-    await P.click(spec);
+    try {
+      await P.click(spec);
+    } catch (e) {
+      // 重试时元素可能已被上一次点击消费掉（比如点「设置」进了设置页，按钮随之隐藏）：
+      // 先看条件是否已经满足，满足了就算成功
+      if (await P.waitFor(condition, { timeoutMs: 300 }).then(() => true, () => false)) return;
+      if (i === tries) throw e;
+    }
     try {
       await P.waitFor(condition, { timeoutMs });
       if (i > 1) console.log(`  （「${typeof spec === 'string' ? spec : spec.text}」点了 ${i} 次才生效）`);
@@ -211,7 +218,10 @@ export const flows = {
   async openSettings(P, tab) {
     const inSettings = await P.evaluate(() => !!document.querySelector('[data-testid="settings-screen"]'));
     if (!inSettings) {
-      await clickUntil(P, S.capsButton, () => !!document.querySelector('[data-testid="settings-screen"]'));
+      // 设置页是懒加载 chunk，冷启动首开可能要好几秒：这里条件达成窗口放宽到 12 秒，
+      // 否则点进去后按钮被隐藏、重试再也找不到，误报「找不到可点击元素」
+      await clickUntil(P, S.capsButton, () => !!document.querySelector('[data-testid="settings-screen"]'), { tries: 3, timeoutMs: 4000 });
+      await P.waitFor(() => !!document.querySelector('[data-testid="settings-screen"]'), { timeoutMs: 8000 });
     }
     if (!tab) return;
     const id = SETTINGS_ENTRY_MAP[tab] ?? tab;
@@ -245,10 +255,13 @@ export const flows = {
     await P.type(S.provider.base, url);
     await P.type(S.provider.key, key);
     await P.type(S.provider.model, model);
-    await clickUntil(P, { text: '添加', exact: true, root: '.pp-sheet' }, () => !!document.querySelector('.pp-sheet [role="switch"]'));
-    await P.click(S.provider.vision);
+    // 「添加」把模型名收进列表（b16365a5 多 Key 池改版后 sheet 里的 [role=switch] 是
+    // 「启用此供应商」，不再是模型的看图开关；开关藏进模型卡详情，这里不再去点它）
+    // sheet 里有两个「添加」（API Key 的「+ 添加 Key」不含二字，但 Key 池另有一个禁用的「添加」）：
+    // 精确匹配第 1 个可点的（模型输入旁那个）
+    await clickUntil(P, { text: '添加', exact: true, root: '.pp-sheet', index: 1 }, () => /模型列表（[1-9]/.test(document.querySelector('.pp-sheet')?.innerText ?? ''), { tries: 4, timeoutMs: 1500 });
     // 点下去按钮会立刻变成「测试中…」，以此确认点击生效；结果要等网络往返，另行等待
-    await clickUntil(P, { text: '测试连接' }, () => /测试中…/.test(document.querySelector('.pp-sheet')?.innerText ?? ''));
+    await clickUntil(P, { text: '测试连接' }, () => /测试中…/.test(document.querySelector('.pp-sheet')?.innerText ?? ''), { tries: 4, timeoutMs: 2500 });
     await P.evaluate(
       () =>
         new Promise((resolve, reject) => {

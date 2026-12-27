@@ -106,7 +106,7 @@ final class NativeActions {
     static final String FAILED = "failed";
 
     /** 这台设备（这个壳）支持的动作，随 device.info 告诉页面，页面据此决定显示哪些入口。 */
-    private static final List<String> SUPPORTED = buildSupported();
+    private final List<String> supported = buildSupported();
 
     private static List<String> buildSupported() {
         java.util.ArrayList<String> list = new java.util.ArrayList<>(Arrays.asList(
@@ -153,6 +153,8 @@ final class NativeActions {
     private final ExecutorService a11yExec = Executors.newSingleThreadExecutor();
     private final PhoneControlActions phoneCtrl;
     private final BrowserEngine browserEngine;
+    /** 内置终端；轻量版安装包里为 null，此时 term.* 动作一律按「不支持」回复 */
+    private final TermEngine termEngine;
     private int notificationSeq = 1000;
     private static final int REC_SAMPLE_RATE = 16000;
     private static final int REC_MAX_PCM_BYTES = REC_SAMPLE_RATE * 2 * 120; // 最长 120 秒 (~3.84MB)
@@ -181,10 +183,14 @@ final class NativeActions {
         this.events = events;
         this.phoneCtrl = new PhoneControlActions(activity, host, io, a11yExec);
         this.browserEngine = browserEngine;
+        // 完整版与轻量版是同一套代码：构建时按 phoneFull 注入布尔资源，只有完整版装配终端引擎
+        this.termEngine = activity.getResources().getBoolean(R.bool.phone_full) ? new TermEngine(context) : null;
+        if (termEngine != null) supported.addAll(TermEngine.ACTIONS);
     }
 
     void destroy() {
         phoneCtrl.destroy();
+        if (termEngine != null) termEngine.destroy();
     }
 
     void handle(String action, JSONObject args, Callback cb) {
@@ -245,7 +251,8 @@ final class NativeActions {
             case "backup.asset_list": io.execute(() -> backupAssetList(cb)); break;
             case "backup.asset_get": io.execute(() -> backupAssetGet(args, cb)); break;
             default:
-                if (!phoneCtrl.handle(action, args, cb) && (browserEngine == null || !browserEngine.handle(action, args, cb))) {
+                if (!phoneCtrl.handle(action, args, cb) && (browserEngine == null || !browserEngine.handle(action, args, cb))
+                        && (termEngine == null || !termEngine.handle(action, args, cb))) {
                     cb.fail(UNSUPPORTED, "这台设备不支持「" + action + "」");
                 }
         }
@@ -270,7 +277,7 @@ final class NativeActions {
                     "model", Build.MODEL == null ? "" : Build.MODEL,
                     "os", "Android " + Build.VERSION.RELEASE,
                     "app", version,
-                    "actions", new JSONArray(SUPPORTED),
+                    "actions", new JSONArray(supported),
                     // 原生进程的纪元：页面凭它判断「上次留下的分享文件还在不在」
                     "epoch", events.epoch);
         });

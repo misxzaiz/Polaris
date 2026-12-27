@@ -24,3 +24,6 @@ android/app/build/
 android/local.properties
 # 打包时由 scripts/build-apk.mjs 从 dist/ 复制过来
 android/app/src/main/assets/www/
+
+# 打包时由 scripts/build-apk.mjs 从 .build/toolbox/out/ 复制（工具箱二进制不进版本库）
+android/app/src/main/assets/toolbox/

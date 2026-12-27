@@ -2,6 +2,7 @@
  * 内置工作台面板统一注册表（单一真理源）：
  * 工作台分类宫格（PanelHub）、蓝球功能菜单（FloatingOrbs）、斜杠命令与 AI panel_list 共用此表。
  */
+import { PHONE_FULL } from '../../core/build-flags.ts';
 import type { IconName } from '../ui.tsx';
 
 export type PanelCategory = 'daily' | 'creative' | 'device' | 'system';
@@ -38,6 +39,10 @@ export const BUILTIN_PANELS: BuiltinPanelMeta[] = [
   { id: 'recorder', title: '录屏演播', shortTitle: '录屏', desc: '跨应用录屏、字幕与剪辑', category: 'creative', icon: 'play', capabilityId: 'recorder', dockable: false },
   { id: 'phone', title: '手机中枢', shortTitle: '手机', desc: '硬件遥控、传感器、定时与通知', category: 'device', icon: 'phone', capabilityId: 'phone_control', dockable: false },
   { id: 'files', title: '临时文件箱', shortTitle: '文件箱', desc: '上传附件、临时文件与一键识图', category: 'device', icon: 'file', capabilityId: 'temp_files', dockable: false },
+  // 完整版专属：轻量版构建时被编译开关裁掉，面板列表里不会出现
+  ...(PHONE_FULL
+    ? [{ id: 'terminal', title: '终端', shortTitle: '终端', desc: '本机 bash：会话、后台任务与发行版环境', category: 'device' as PanelCategory, icon: 'code' as IconName, capabilityId: 'terminal', dockable: false }]
+    : []),
   { id: 'token-ledger', title: 'Token 台账', shortTitle: '台账', desc: 'Token 用量、缓存命中与模型分布', category: 'system', icon: 'sliders', dockable: false, hiddenInHub: true },
   { id: 'suggestions', title: '开场建议', shortTitle: '开场白', desc: '管理新会话空态推荐提问池', category: 'system', icon: 'message', capabilityId: 'suggestions', dockable: false, hiddenInHub: true },
 ];

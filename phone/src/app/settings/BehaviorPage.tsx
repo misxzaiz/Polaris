@@ -1,5 +1,6 @@
 /** 设置：对话行为与权限（AI 自主自由度、长任务模式、回车发送、继续对话建议、默认上下文压缩策略）。 */
 import { useState } from 'react';
+import { PHONE_FULL } from '../../core/build-flags.ts';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { getProviderModels, type AutonomyMode, type PromptMode } from '../../core/settings.ts';
@@ -78,6 +79,69 @@ export function BehaviorPage(): React.JSX.Element {
           ))}
         </div>
       </div>
+
+      {/* 手机终端（仅完整版） */}
+      {PHONE_FULL && (
+        <div className="pp-card pp-stack">
+          <div className="pp-card-title">手机终端</div>
+          <div className="pp-muted pp-small">
+            AI 的 bash 工具在本机执行命令。默认免审批，只有破坏性命令（删家目录、格式化一类）会请求确认。
+          </div>
+          <Toggle
+            label="执行命令前先询问"
+            on={settings.terminal.askFirst}
+            onChange={(v) => app.updateSettings({ terminal: { ...settings.terminal, askFirst: v } })}
+          />
+          <div className="pp-row">
+            <div className="pp-grow">
+              <div className="pp-card-title" style={{ fontSize: 13 }}>
+                默认超时
+              </div>
+              <div className="pp-muted pp-small">单条命令超过这个时长自动终止（0 = 不限时，上限 15 分钟）。</div>
+            </div>
+            <input
+              className="pp-input"
+              style={{ width: 90 }}
+              type="number"
+              min={0}
+              max={900000}
+              step={1000}
+              value={Math.round((settings.terminal.execDefaultMs || 0) / 1000)}
+              onChange={(e) => {
+                const sec = Math.max(0, Math.min(900, Number(e.target.value) || 0));
+                app.updateSettings({ terminal: { ...settings.terminal, execDefaultMs: sec * 1000 } });
+              }}
+            />
+            <span className="pp-muted pp-small">秒</span>
+          </div>
+          <div className="pp-row">
+            <div className="pp-grow">
+              <div className="pp-card-title" style={{ fontSize: 13 }}>
+                默认运行环境
+              </div>
+              <div className="pp-muted pp-small">
+                {settings.terminal.defaultEnv === 'linux'
+                  ? `在 ${settings.terminal.defaultDistro} 里执行（apt/apk 可用）`
+                  : '随包工具箱（bash、git、curl、jq 等，无语言运行时）'}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="pp-btn"
+              onClick={() =>
+                app.updateSettings({
+                  terminal: {
+                    ...settings.terminal,
+                    defaultEnv: settings.terminal.defaultEnv === 'linux' ? 'toolbox' : 'linux',
+                  },
+                })
+              }
+            >
+              {settings.terminal.defaultEnv === 'linux' ? '切到工具箱' : '切到发行版'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 长任务 & 回车发送 */}
       <div className="pp-card pp-row">
