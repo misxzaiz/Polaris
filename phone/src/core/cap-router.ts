@@ -417,20 +417,18 @@ export function buildCapMetaTools(ctx: CapRouterContext): ToolDef[] {
         return lines.join('\n');
       }
 
-      // 3) 关键词检索
+      // 3) 关键词检索：按空白切词，任一词命中即算匹配（模型常把多个词拼成一句 query，整串 includes 会全部落空）
       if (queryArg) {
+        const keywords = queryArg.split(/[\s,，、;；/]+/).filter(Boolean);
+        const hitAll = (text: string) => {
+          const lower = text.toLowerCase();
+          return keywords.some((k) => lower.includes(k));
+        };
         const matched: Array<{ cap: Capability; exposure: CapExposure; status?: CapStatus; tool: ToolDef }> = [];
         for (const item of availableCaps) {
-          const capMatch =
-            item.cap.id.toLowerCase().includes(queryArg) ||
-            item.cap.title.toLowerCase().includes(queryArg) ||
-            item.cap.desc.toLowerCase().includes(queryArg);
+          const capMatch = hitAll(item.cap.id) || hitAll(item.cap.title) || hitAll(item.cap.desc || '');
           for (const t of item.tools) {
-            const toolMatch =
-              capMatch ||
-              t.name.toLowerCase().includes(queryArg) ||
-              t.label.toLowerCase().includes(queryArg) ||
-              t.description.toLowerCase().includes(queryArg);
+            const toolMatch = capMatch || hitAll(t.name) || hitAll(t.label) || hitAll(t.description);
             if (toolMatch) {
               matched.push({ cap: item.cap, exposure: item.exposure, status: item.status, tool: t });
             }

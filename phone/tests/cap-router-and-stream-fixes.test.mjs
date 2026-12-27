@@ -209,6 +209,12 @@ test('cap_help 渐进披露：无参仅返轻目录、按 cap 返 Skill+参数�
   const dirPrompt = buildCapDirectoryPrompt(ctx);
   assert.ok(dirPrompt.includes('cap_help') && dirPrompt.includes('cap_call'));
   assert.ok(estimateCapSchemaCost(sampleCaps[0]).tokens > 0);
+
+  // 6) 多关键词 query：按词切分、任一词命中即匹配（模型常把「bash 终端 命令」拼成一句 query，整串匹配会全落空）
+  const multiHit = await capHelp.run({ query: '桌宠 定制' });
+  assert.ok(String(multiHit).includes('pet_character'), '多词 query 任一词命中就应返回工具');
+  const noneHit = await capHelp.run({ query: '不存在的词汇' });
+  assert.ok(String(noneHit).includes('未搜索到'), '全部词都不命中才提示未搜索到');
 });
 
 test('cap_call 经 loop.ts 原生解包：审批门不绕过、串并行保真、Trace 身份穿透、缺失参数自愈', async () => {
