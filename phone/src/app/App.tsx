@@ -239,6 +239,12 @@ export function App(): React.JSX.Element {
   const appearance = useStore(app.store, (s) => s.settings.appearance);
   const chrome = useStore(app.store, (s) => s.settings.ui.chrome);
   const customCss = useStore(app.store, (s) => s.settings.ui.customCss);
+  const bridgeKind = useStore(app.store, (s) => s.bridgeKind);
+
+  // 桥类型标到 body 上：端到端测试等它从「半成品 web」变成 shell 再开跑，避免读到未就绪状态
+  useEffect(() => {
+    document.body.setAttribute('data-bridge', bridgeKind);
+  }, [bridgeKind]);
 
   // 同步主题 / 明暗 / 字号 / 极简降噪属性与 AI 热注入自定义 CSS 到根节点
   useEffect(() => {
