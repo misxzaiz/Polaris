@@ -58,6 +58,7 @@ function panelTitle(panelId: string, plugins: Array<{ id: string; name: string }
 export function FloatingWorkspaceHost(): React.JSX.Element | null {
   const state = useStore(app.store, (s) => s.workspacePanel);
   const plugins = useStore(app.store, (s) => s.plugins);
+  const isRightMode = state.mode === 'right';
   const [fullscreen, setFullscreen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [pos, setPos] = useState(() => {
@@ -121,7 +122,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
   if (!state.open || state.tabs.length === 0) return null;
 
   const onBarDown = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (fullscreen || (event.target as HTMLElement).closest('button')) return;
+    if (fullscreen || isRightMode || (event.target as HTMLElement).closest('button')) return;
     const box = event.currentTarget.parentElement?.getBoundingClientRect();
     dragRef.current = {
       dx: event.clientX - (box?.left ?? posRef.current.x),
@@ -185,6 +186,19 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
     setDragging(false);
   };
+
+  const onRatioDown = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (!isRightMode) return;
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  };
+
+  const onRatioMove = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (!isRightMode) return;
+    const b = screenBounds();
+    app.setWorkspacePanelRatio((b.right - event.clientX) / b.width);
+  };
+
+  const onRatioUp = (): void => { /* pointer capture releases automatically */ };
 
   const onOrbDown = (event: React.PointerEvent<HTMLButtonElement>): void => {
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
@@ -253,9 +267,15 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
       )}
 
       <section
-        className={`pp-fpanel pp-workspace-panel${fullscreen ? ' is-full' : ''}${isCollapsed ? ' is-collapsed-keepalive' : ''}${dragging ? ' is-dragging' : ''}`}
+        className={`pp-fpanel pp-workspace-panel${isRightMode ? ' is-right' : ''}${fullscreen ? ' is-full' : ''}${isCollapsed ? ' is-collapsed-keepalive' : ''}${dragging ? ' is-dragging' : ''}`}
         data-testid="floating-workspace-panel"
-        style={fullscreen ? undefined : { left: pos.x, top: pos.y, width: size.w, height: size.h }}
+        style={
+          isRightMode
+            ? { width: `${Math.round(state.ratio * 100)}%` }
+            : fullscreen
+              ? undefined
+              : { left: pos.x, top: pos.y, width: size.w, height: size.h }
+        }
       >
         <div className="pp-fpanel-bar" onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={onBarUp} onPointerCancel={onBarUp}>
           <div className="pp-workspace-tabs" role="tablist" aria-label="工具面板页签">
@@ -269,17 +289,31 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
                 onClick={() => app.setActiveWorkspacePanel(tab.panelId)}
               >
                 <span className="pp-ellipsis">{panelTitle(tab.panelId, plugins)}</span>
-                <IconButton
-                  label={`关闭 ${panelTitle(tab.panelId, plugins)}`}
-                  onClick={() => app.closeWorkspacePanelTab(tab.panelId)}
+                <span
+                  className="pp-workspace-tab-close"
+                  role="button"
+                  tabIndex={-1}
+                  aria-label={`关闭 ${panelTitle(tab.panelId, plugins)}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    app.closeWorkspacePanelTab(tab.panelId);
+                  }}
                 >
-                  <Icon name="x" size={11} />
-                </IconButton>
+                  ×
+                </span>
               </button>
             ))}
           </div>
           <div className="pp-fpanel-acts">
             <button type="button" className="pp-mini-btn" onClick={() => app.toggleWorkspacePanelCollapsed(true)}>折叠</button>
+            <button
+              type="button"
+              className="pp-mini-btn"
+              onClick={() => app.setWorkspacePanelMode(isRightMode ? 'floating' : 'right')}
+              title={isRightMode ? '转为可移动悬浮窗' : '转为固定右侧栏'}
+            >
+              {isRightMode ? '悬浮' : '右侧栏'}
+            </button>
             <button type="button" className={`pp-mini-btn${fullscreen ? ' on' : ''}`} onClick={() => setFullscreen((v) => !v)}>
               {fullscreen ? '退出全屏' : '全屏'}
             </button>
@@ -312,6 +346,18 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
             </div>
           )}
         </div>
+        {isRightMode && (
+          <div
+            className="pp-workspace-ratio"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整右侧栏宽度"
+            onPointerDown={onRatioDown}
+            onPointerMove={onRatioMove}
+            onPointerUp={onRatioUp}
+            onPointerCancel={onRatioUp}
+          />
+        )}
       </section>
     </>
   );

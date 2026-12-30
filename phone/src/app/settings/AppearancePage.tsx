@@ -177,6 +177,42 @@ export function AppearancePage(): React.JSX.Element {
       </div>
 
       {/* 快捷悬浮球 */}
+      <div className="pp-card pp-stack">
+        <div className="pp-card-title">工具工作区</div>
+        <div className="pp-muted pp-small">从工作台选择面板后，可以固定在右侧栏，或转为可自由移动的悬浮窗；折叠后实例持续保活。</div>
+        <Field label="工作区宿主">
+          <div className="pp-seg">
+            {([
+              ['floating', '可移动悬浮窗'],
+              ['right', '固定右侧栏'],
+            ] as Array<[typeof settings.ui.workspaceMode, string]>).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                className={settings.ui.workspaceMode === mode ? 'is-on' : ''}
+                onClick={() => patchUi({ workspaceMode: mode })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </Field>
+        <div className="pp-row">
+          <span className="pp-grow pp-small">右侧栏宽度</span>
+          <span className="pp-muted pp-small">{Math.round(settings.ui.workspaceRatio * 100)}%</span>
+        </div>
+        <input
+          type="range"
+          min={30}
+          max={70}
+          step={1}
+          value={Math.round(settings.ui.workspaceRatio * 100)}
+          aria-label="右侧栏宽度百分比"
+          onChange={(e) => patchUi({ workspaceRatio: Number(e.target.value) / 100 })}
+        />
+      </div>
+
+      {/* 快捷悬浮球 */}
       <div className="pp-card pp-row">
         <div className="pp-grow">
           <div className="pp-card-title">双悬浮球（对话球 + 功能球）</div>

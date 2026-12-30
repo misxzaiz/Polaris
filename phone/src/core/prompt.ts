@@ -29,6 +29,8 @@ export interface PromptContext {
   computerDocs?: ComputerProjectDoc[];
   /** 轻量能力路由与 Cap 总线目录（启用省流按需模式时替代冗长的全量工具说明） */
   capDirectory?: string;
+  /** 通用工具工作区目标：right 面板活跃时 AI 可引用 workspace.right / 面板 ID */
+  workspace?: { open: boolean; collapsed: boolean; mode: 'floating' | 'right'; activePanelId: string | null } | null;
 }
 
 export function formatNow(d: Date): string {
@@ -132,6 +134,15 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
         `- 手机终端：bash 工具在本机执行命令（持久会话，cd 与变量跨调用延续，从家目录 ~ 开始）${ctx.terminal.defaultEnv ? `，默认在 ${ctx.terminal.defaultEnv} 里执行` : ''}。随包有 bash、git、curl、jq、ripgrep、ssh 客户端、tmux；${envText}。跑不完的命令用 background=true 转后台任务再用 bash_job 跟踪。`,
       );
     }
+  }
+
+  if (ctx.workspace?.open) {
+    const target = ctx.workspace.activePanelId
+      ? `workspace.right=面板 ${ctx.workspace.activePanelId}`
+      : 'workspace.right=未选择面板';
+    lines.push(
+      `- 工具工作区：${ctx.workspace.collapsed ? `已折叠（${target}，实例保活）` : `已打开（${target}，宿主=${ctx.workspace.mode === 'right' ? '固定右侧栏' : '可移动悬浮窗'}）`}。需要操作右侧/悬浮工具时优先引用该目标，避免误操作主对话区 workspace.left。`,
+    );
   }
 
   if (ctx.computer) {

@@ -6077,15 +6077,20 @@ h6.md-h {
   font-weight: 650;
 }
 .pp-workspace-tab > span:first-child { min-width: 0; }
-.pp-workspace-tab .pp-iconbtn {
+.pp-workspace-tab-close {
   flex: 0 0 auto;
   width: 18px;
   height: 18px;
+  display: grid;
+  place-items: center;
   background: transparent;
+  border: 0;
   color: var(--muted);
-  place-self: center;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
 }
-.pp-workspace-tab .pp-iconbtn:hover {
+.pp-workspace-tab-close:hover {
   background: var(--surface-3);
   color: var(--text);
 }
@@ -6107,6 +6112,51 @@ h6.md-h {
 }
 .pp-workspace-panel.is-full .pp-workspace-page {
   padding: 12px;
+}
+.pp-workspace-panel.is-right {
+  top: 52px !important;
+  right: 0;
+  bottom: 0;
+  left: auto;
+  height: auto !important;
+  border: none;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  z-index: 38;
+}
+.pp-workspace-panel.is-right .pp-fpanel-bar {
+  cursor: default;
+}
+.pp-workspace-ratio {
+  position: absolute;
+  left: -6px;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 5;
+}
+.pp-workspace-ratio::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  border-radius: 999px;
+  background: var(--border);
+}
+.pp-workspace-ratio:hover::after,
+.pp-workspace-ratio:active::after {
+  background: var(--accent);
+}
+.pp-screen.has-workspace-right .pp-pager,
+.pp-screen.has-workspace-right > .pp-topbar {
+  margin-right: var(--workspace-ratio, 44%);
+}
+.pp-screen.has-workspace-right .pp-composer-wrap {
+  margin-right: var(--workspace-ratio, 44%);
 }
 .pp-html-compact {
   display: flex;

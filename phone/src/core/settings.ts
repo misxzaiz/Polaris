@@ -431,6 +431,7 @@ export interface CustomSlashCommand {
 }
 
 export type InteractivePanelMode = 'floating' | 'inline' | 'studio';
+export type WorkspacePanelMode = 'floating' | 'right';
 
 /** 界面与面板参数 */
 export interface UiConfig {
@@ -451,6 +452,10 @@ export interface UiConfig {
   chrome: UiChromeConfig;
   /** 工作台顶栏默认展示的内建面板 ID 清单（其余收进「更多工具」菜单，AI 可随时增删排序） */
   visiblePanels: string[];
+  /** 通用工具工作区宿主：floating=可移动悬浮窗，right=固定右侧栏 */
+  workspaceMode: WorkspacePanelMode;
+  /** 右侧栏占主工作区宽度比例（0.30–0.70） */
+  workspaceRatio: number;
   /** AI 或用户热注入的自定义 CSS（实时生效，带快照回滚保护，上限 16KB） */
   customCss: string;
   /** AI 或用户热定义的自定义 `/` 斜杠命令 */
@@ -720,6 +725,8 @@ export const DEFAULT_UI: UiConfig = {
   orbs: { ...DEFAULT_ORBS, pinnedIds: [...DEFAULT_ORBS.pinnedIds], clicks: {} },
   chrome: { ...DEFAULT_UI_CHROME },
   visiblePanels: [...DEFAULT_VISIBLE_PANELS],
+  workspaceMode: 'floating',
+  workspaceRatio: 0.44,
   customCss: '',
   customSlashCommands: [],
 };
@@ -1401,6 +1408,8 @@ export function normalizeSettings(raw: unknown): Settings {
     rawIpMode === 'floating' || rawIpMode === 'inline' || rawIpMode === 'studio'
       ? rawIpMode
       : DEFAULT_UI.interactivePanelMode;
+  const rawWorkspaceMode = str(u.workspaceMode, DEFAULT_UI.workspaceMode);
+  const workspaceMode: WorkspacePanelMode = rawWorkspaceMode === 'right' ? 'right' : 'floating';
 
   const ui: UiConfig = {
     composerMinPx: Math.round(clamp(num(u.composerMinPx, DEFAULT_UI.composerMinPx), 44, 160)),
@@ -1415,6 +1424,8 @@ export function normalizeSettings(raw: unknown): Settings {
     orbs,
     chrome,
     visiblePanels,
+    workspaceMode,
+    workspaceRatio: clamp(num(u.workspaceRatio, DEFAULT_UI.workspaceRatio), 0.3, 0.7),
     customCss,
     customSlashCommands,
   };

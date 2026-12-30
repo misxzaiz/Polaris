@@ -101,6 +101,11 @@ AI 操作指定目标
 
 - 已新增 `AppState.workspacePanel`，作为通用工具工作区唯一状态源。
 - 已新增 `FloatingWorkspaceHost`：承载 `PanelContent` 全量内置/插件面板，支持拖拽、缩放、全屏、多页签、折叠为可移动悬浮球。
+- 第二阶段已支持同一工作区在 `floating`（可移动悬浮窗）与 `right`（固定右侧栏）之间无损切换；`workspaceRatio` 持久化 30%–70%。
+- `AppearancePage` 提供默认宿主与右侧栏宽度设置。
+- `app_state` 暴露 `workspace.right` 的打开、折叠、宿主、比例、页签与活跃面板。
+- `app_act` 支持 `workspace.open / close / collapse / set_mode / set_ratio / select`。
+- 系统提示词注入当前 `workspace.left/right` 目标，避免 AI 误操作主对话区。
 - `PanelHub` 单面板视图提供「悬浮」入口，用户可把任意工作台面板转为悬浮工作区。
 - 关闭/折叠仅更新显示状态，不卸载面板；页签栈保留，重新打开恢复最后活跃页签。
 - 横屏/桌面端的系统级左右分栏暂不作为第一阶段实现；当前先以可移动工作区承接，避免侵入 `ChatScreen` 消息流与原生浏览器状态机。

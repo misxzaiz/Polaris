@@ -671,8 +671,10 @@ export interface WorkspacePanelTab {
 export interface WorkspacePanelState {
   open: boolean;
   collapsed: boolean;
+  mode: 'floating' | 'right';
   tabs: WorkspacePanelTab[];
   activeTabId: string;
+  ratio: number;
 }
 
 export interface AppState {
@@ -916,7 +918,7 @@ export class AppController {
     aiTraceDetails: {},
     aiTraceListOpen: false,
     floatingPanel: null,
-    workspacePanel: { open: false, collapsed: false, tabs: [], activeTabId: '' },
+    workspacePanel: { open: false, collapsed: false, mode: 'floating', tabs: [], activeTabId: '', ratio: 0.44 },
     phonePrefs: { ...DEFAULT_PHONE_PREFS },
     recentNotifications: [],
     lastNfcTag: null,
@@ -1066,6 +1068,7 @@ export class AppController {
   private capsBusy = 0;
   private capsRefreshedAt = 0;
   private capsSeq = 0;
+  private workspaceRatioTimer: number | undefined;
   private memoryStore: MemoryStore = new MemoryStore(new InMemoryMemoryRepo());
   private memoryDreamer: MemoryDreamer | null = null;
   private memoryUnsub: (() => void) | null = null;
@@ -2590,6 +2593,12 @@ export class AppController {
       extraSystem: insightExtraSystem,
       workMode,
       capDirectory,
+      workspace: {
+        open: this.state.workspacePanel.open,
+        collapsed: this.state.workspacePanel.collapsed,
+        mode: this.state.workspacePanel.mode,
+        activePanelId: this.state.workspacePanel.tabs.find((t) => t.panelId === this.state.workspacePanel.activeTabId)?.panelId ?? null,
+      },
     });
     const insightTurnPrefixParts: string[] = [];
     if (settings.promptMode === 'full') insightTurnPrefixParts.push(buildTurnTimeNote(new Date()));
@@ -4360,6 +4369,12 @@ export class AppController {
       activeWorkspace: activeWorkspace || undefined,
       computerDocs,
       capDirectory,
+      workspace: {
+        open: this.state.workspacePanel.open,
+        collapsed: this.state.workspacePanel.collapsed,
+        mode: this.state.workspacePanel.mode,
+        activePanelId: this.state.workspacePanel.tabs.find((t) => t.panelId === this.state.workspacePanel.activeTabId)?.panelId ?? null,
+      },
     });
 
     // 以模型真实 maxInputTokens 为主预算（不再用 80000 字符硬卡大模型），仅 bare/compact 模式按小模型上限裁剪
@@ -4849,7 +4864,7 @@ export class AppController {
             model,
             effort,
             m,
-            { ...o, signal: ac.signal, timeoutMs: reqTimeoutMs },
+            { ...o, signal: ac.signal, timeoutMs: reqTimeoutMs, onTraceSnapshot: o.onTraceSnapshot },
             { notifySwitch: true },
           ),
       });
@@ -5680,6 +5695,7 @@ export class AppController {
     let startedOutput = false;
     const wrappedOpts: ChatOptions = {
       ...opts,
+      onTraceSnapshot: opts.onTraceSnapshot,
       onDelta: opts.onDelta
         ? (d) => {
             if (d) startedOutput = true;
@@ -6374,8 +6390,10 @@ export class AppController {
         workspacePanel: {
           open: true,
           collapsed: false,
+          mode: this.state.settings.ui.workspaceMode,
           tabs,
           activeTabId: id,
+          ratio: this.state.settings.ui.workspaceRatio,
         },
       };
     });
@@ -6424,6 +6442,26 @@ export class AppController {
         },
       };
     });
+  }
+
+  setWorkspacePanelMode(mode: 'floating' | 'right'): void {
+    this.updateSettings({ ui: { ...this.state.settings.ui, workspaceMode: mode } });
+    this.store.set((s) => ({
+      workspacePanel: {
+        ...s.workspacePanel,
+        mode,
+        ...(s.workspacePanel.open ? { collapsed: false } : {}),
+      },
+    }));
+  }
+
+  setWorkspacePanelRatio(ratio: number): void {
+    const clamped = Math.min(0.7, Math.max(0.3, Number.isFinite(ratio) ? ratio : 0.44));
+    this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, ratio: clamped } }));
+    window.clearTimeout(this.workspaceRatioTimer);
+    this.workspaceRatioTimer = window.setTimeout(() => {
+      this.updateSettings({ ui: { ...this.state.settings.ui, workspaceRatio: clamped } });
+    }, 300);
   }
 
   // ------------------------------------------------------------ 结构化长期记忆引擎
@@ -7606,6 +7644,15 @@ export class AppController {
       drawerOpen: s.drawerOpen,
       panelHubOpen: s.panelHubOpen,
       activePanelId: s.activePanelId,
+      workspace: {
+        targetId: 'workspace.right',
+        open: s.workspacePanel.open,
+        collapsed: s.workspacePanel.collapsed,
+        mode: s.workspacePanel.mode,
+        ratio: s.workspacePanel.ratio,
+        activePanelId: s.workspacePanel.tabs.find((t) => t.panelId === s.workspacePanel.activeTabId)?.panelId ?? null,
+        tabIds: s.workspacePanel.tabs.map((t) => t.panelId),
+      },
       sessionSettingsOpen: s.sessionSettingsOpen,
       sessionSettingsTab: s.sessionSettingsTab,
       contextMeterOpen: s.contextMeterOpen,
@@ -7737,6 +7784,47 @@ export class AppController {
     if (action === 'nav.panel_close') {
       this.closePanelHub();
       return { ok: true };
+    }
+    if (action === 'workspace.open') {
+      const panelId = strP('panelId', '');
+      if (!panelId) throw new Error('workspace.open 需要 panelId');
+      const initialData =
+        params.props && typeof params.props === 'object' && !Array.isArray(params.props)
+          ? (params.props as Record<string, unknown>)
+          : undefined;
+      this.openWorkspacePanel(panelId, initialData);
+      return {
+        ok: true,
+        targetId: 'workspace.right',
+        panelId,
+        mode: this.state.workspacePanel.mode,
+        activePanelId: this.state.workspacePanel.activeTabId,
+      };
+    }
+    if (action === 'workspace.close') {
+      this.closeWorkspacePanel();
+      return { ok: true, targetId: 'workspace.right', tabs: this.state.workspacePanel.tabs.map((t) => t.panelId) };
+    }
+    if (action === 'workspace.collapse') {
+      this.toggleWorkspacePanelCollapsed(params.collapsed !== false);
+      return { ok: true, collapsed: this.state.workspacePanel.collapsed };
+    }
+    if (action === 'workspace.set_mode') {
+      const mode = strP('mode') === 'right' ? 'right' : 'floating';
+      this.setWorkspacePanelMode(mode);
+      return { ok: true, mode, targetId: 'workspace.right' };
+    }
+    if (action === 'workspace.set_ratio') {
+      const ratio = typeof params.ratio === 'number' ? params.ratio : Number(params.ratio);
+      if (!Number.isFinite(ratio)) throw new Error('workspace.set_ratio 需要 0.30–0.70 的数值');
+      this.setWorkspacePanelRatio(ratio);
+      return { ok: true, ratio: this.state.workspacePanel.ratio };
+    }
+    if (action === 'workspace.select') {
+      const panelId = strP('panelId', '');
+      if (!panelId) throw new Error('workspace.select 需要 panelId');
+      this.setActiveWorkspacePanel(panelId);
+      return { ok: true, targetId: 'workspace.right', activePanelId: this.state.workspacePanel.activeTabId };
     }
     if (action === 'nav.session_settings') {
       if (params.open === false) this.closeSessionSettings();
@@ -12276,8 +12364,6 @@ export class AppController {
           tools,
           signal: call.signal ?? new AbortController().signal,
           resolveToolCall: (tc) => resolveCapToolCall(tc, chatroomRouterCtx),
-          detailMessageId: `chatroom:${call.purpose}`,
-          detailSessionId: 'chatroom',
           config: {
             maxSteps: call.deep ? 12 : Math.max(6, Math.min(12, this.state.settings.maxSteps || 8)),
             needsApproval: (tool, args) => needsApproval(tool, args),

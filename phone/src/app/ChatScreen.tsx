@@ -284,6 +284,11 @@ export function ChatScreen(): React.JSX.Element {
   const studyActive = useStore(app.store, (s) => s.studyActive);
   const hasStudyStages = useStore(app.store, (s) => !!(s.studyState && s.studyState.stages.length > 0));
   const browserReserveTop = useStore(app.store, (s) => s.webBrowser.nativeReserveTopDp ?? 0);
+  const workspaceRight = useStore(
+    app.store,
+    (s) => s.workspacePanel.open && !s.workspacePanel.collapsed && s.workspacePanel.mode === 'right',
+  );
+  const workspaceRightRatio = useStore(app.store, (s) => s.workspacePanel.ratio);
 
   const bgStreamingCount = Object.keys(turnActivity).filter((id) => id !== sessionId).length;
 
@@ -559,7 +564,10 @@ export function ChatScreen(): React.JSX.Element {
   const emptyNode = useMemo(() => <EmptyState />, []);
 
   return (
-    <div className={`pp-screen${glassClass}${studyActive ? ' is-study-focus' : ''}`}>
+    <div
+      className={`pp-screen${glassClass}${studyActive ? ' is-study-focus' : ''}${workspaceRight ? ' has-workspace-right' : ''}`}
+      style={workspaceRight ? ({ ['--workspace-ratio' as string]: `${Math.round(workspaceRightRatio * 100)}%` } as React.CSSProperties) : undefined}
+    >
       {!studyActive && <StageDock zone="background" />}
       <header className="pp-topbar">
         <IconButton label="会话列表" className="pp-menu-btn" onClick={() => app.setDrawer(true)}>
