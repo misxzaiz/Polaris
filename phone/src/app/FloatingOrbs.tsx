@@ -233,10 +233,6 @@ export function FloatingOrbs(): React.JSX.Element | null {
         fixed: true,
         run: () => {
           setOpenKind(null);
-          if (window.innerWidth > window.innerHeight) {
-            app.openWorkspacePanel('map');
-            return;
-          }
           app.openPanelHub();
         },
       },

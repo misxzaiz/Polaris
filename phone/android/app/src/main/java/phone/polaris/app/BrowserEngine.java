@@ -60,7 +60,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class BrowserEngine {
     static final List<String> ACTIONS = Arrays.asList(
-            "browser.open", "browser.mode", "browser.nav", "browser.inspect",
+            "browser.open", "browser.mode", "browser.nav", "browser.inspect", "browser.viewport",
             "browser.act", "browser.video", "browser.screenshot", "browser.status", "browser.tabs",
             "browser.translate"
     );
@@ -167,6 +167,9 @@ final class BrowserEngine {
 
     private final Activity activity;
     private final FrameLayout overlayParent;
+    private final WebView appWeb;
+    private final android.graphics.RectF workspaceRect = new android.graphics.RectF();
+    private long viewportSeq;
     private final FrameLayout fullscreenLayer;
     private final Events events;
     private final FrameLayout shell;
@@ -224,7 +227,9 @@ final class BrowserEngine {
     private View customVideoView;
     private WebChromeClient.CustomViewCallback customVideoCallback;
 
-    BrowserEngine(Activity activity, FrameLayout overlayParent, FrameLayout fullscreenLayer, Events events) {
+    BrowserEngine(Activity activity, FrameLayout overlayParent, FrameLayout fullscreenLayer, Events events, WebView appWeb) {
+        this.appWeb = appWeb;
+        appWeb.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> layoutWorkspace());
         this.activity = activity;
         this.overlayParent = overlayParent;
         this.fullscreenLayer = fullscreenLayer;
@@ -491,6 +496,7 @@ final class BrowserEngine {
                     translateBusy = false;
                     updateTranslateBtnUi();
                     refreshBarTitle();
+                    if ("workspace".equals(mode)) emitLayoutReserve(0);
                 }
                 view.evaluateJavascript(DESKTOP_VIEWPORT_JS + "(" + desktopUa + ");", null);
                 if (tab == activeTab()) {
@@ -1104,6 +1110,11 @@ final class BrowserEngine {
         try {
             JSONObject o = new JSONObject();
             o.put("mode", mode);
+            if ("workspace".equals(mode)) {
+                o.put("workspace", true);
+                TabEntry current = activeTab();
+                if (current != null) o.put("url", current.url);
+            }
             o.put("reserveTopDp", Math.max(0, pxToDp(reservePx)));
             events.emit(Events.BROWSER_LAYOUT, o);
         } catch (Exception ignored) {
@@ -1146,10 +1157,82 @@ final class BrowserEngine {
         shell.setElevation(elevated ? dp(12) : dp(2));
     }
 
+    // 网页与应用 WebView 同级，不能把 CSS 坐标直接当成屏幕像素（系统栏、IME、缩放）。
+    private void layoutWorkspace() {
+        if (!"workspace".equals(mode)) return;
+        int w = appWeb.getWidth(), h = appWeb.getHeight();
+        if (workspaceRect.isEmpty() || w <= 0 || h <= 0) {
+            shell.setVisibility(View.INVISIBLE);
+            return;
+        }
+        int[] host = new int[2], parent = new int[2];
+        appWeb.getLocationInWindow(host);
+        overlayParent.getLocationInWindow(parent);
+        int left = Math.round(workspaceRect.left * w), top = Math.round(workspaceRect.top * h);
+        int width = Math.round(workspaceRect.right * w) - left;
+        int height = Math.round(workspaceRect.bottom * h) - top;
+        if (width <= 0 || height <= 0) {
+            shell.setVisibility(View.INVISIBLE);
+            return;
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.LEFT);
+        lp.leftMargin = host[0] - parent[0] + left;
+        lp.topMargin = host[1] - parent[1] + top;
+        shell.setLayoutParams(lp);
+        shell.setVisibility(View.VISIBLE);
+    }
+
+    private void opViewport(JSONObject args, NativeActions.Callback cb) {
+        String op = args.optString("op", "");
+        if (op.isEmpty()) {
+            long seq = args.optLong("seq", 0);
+            if (seq > viewportSeq) {
+                viewportSeq = seq;
+                workspaceRect.setEmpty();
+                float left = (float) args.optDouble("left", -1), top = (float) args.optDouble("top", -1);
+                float right = (float) args.optDouble("right", -1), bottom = (float) args.optDouble("bottom", -1);
+                if (args.optBoolean("visible") && left >= 0 && top >= 0 && right <= 1 && bottom <= 1 && left < right && top < bottom) {
+                    workspaceRect.set(left, top, right, bottom);
+                }
+                layoutWorkspace();
+            }
+        } else if ("workspace".equals(mode) && activeWeb() != null) {
+            WebView w = activeWeb();
+            switch (op) {
+                case "reload": w.reload(); break;
+                case "back": if (w.canGoBack()) w.goBack(); break;
+                case "forward": if (w.canGoForward()) w.goForward(); break;
+                case "ua": setUserAgent(!desktopUa); break;
+                case "next":
+                    if (tabs.size() < 2) { cb.fail(NativeActions.UNAVAILABLE, "当前只有一个网页"); return; }
+                    switchToTab((activeTabIndex + 1) % tabs.size());
+                    emitLayoutReserve(0);
+                    break;
+                default: cb.fail(NativeActions.BAD_REQUEST, "未知浏览器操作"); return;
+            }
+        }
+        cb.ok(new JSONObject());
+    }
+
     private void applyMode(String nextMode) {
         String m = nextMode == null ? "floating" : nextMode.toLowerCase(Locale.ROOT);
         if ("split".equals(m)) m = "top";
         if ("mini".equals(m)) m = "floating";
+        if ("workspace".equals(m)) {
+            mode = m;
+            modeBeforeLandscape = null;
+            mountActiveWebView();
+            applyCardBorder(false, false);
+            bar.setVisibility(View.GONE);
+            setMoreOpen(false);
+            topSplitter.setVisibility(View.GONE);
+            resizeCorner.setVisibility(View.GONE);
+            collapsedOrb.setVisibility(View.GONE);
+            layoutWorkspace();
+            emitLayoutReserve(0);
+            return;
+        }
+        bar.setVisibility(View.VISIBLE);
         if (!"hide".equals(m) && !"top".equals(m) && !"floating".equals(m) && !"full".equals(m) && !"collapsed".equals(m)) {
             m = "floating";
         }
@@ -1300,6 +1383,7 @@ final class BrowserEngine {
 
     boolean handle(String action, JSONObject args, NativeActions.Callback cb) {
         switch (action) {
+            case "browser.viewport": main.post(() -> opViewport(args, cb)); return true;
             case "browser.open": main.post(() -> opOpen(args, cb)); return true;
             case "browser.mode": main.post(() -> opMode(args, cb)); return true;
             case "browser.nav": main.post(() -> opNav(args, cb)); return true;
@@ -1632,7 +1716,9 @@ final class BrowserEngine {
             }
 
             boolean forceMode = args.optBoolean("forceMode", false);
-            if (!isActive() || forceMode) {
+            if (args.optBoolean("workspace", false)) {
+                applyMode("workspace");
+            } else if (!isActive() || forceMode) {
                 String reqMode = args.optBoolean("background", false)
                         ? "collapsed"
                         : args.optString("mode", "");

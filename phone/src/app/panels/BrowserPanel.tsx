@@ -131,7 +131,7 @@ export function WebBrowserDock(): React.JSX.Element | null {
       const vh = window.innerHeight;
       const mobileLand = vw > vh && vh <= 560;
       const cur = app.state.webBrowser;
-      if (cur.visible) {
+      if (cur.visible && !cur.workspace) {
         if (mobileLand && (cur.mode === 'floating' || cur.mode === 'top')) {
           modeBeforeLandRef.current = cur.mode;
           app.setWebBrowserMode('full');
@@ -172,7 +172,7 @@ export function WebBrowserDock(): React.JSX.Element | null {
     return () => window.clearTimeout(orbTuckTimerRef.current);
   }, [wb.visible, wb.mode, orbMenuOpen, orbPos]);
 
-  if (!wb.visible || !wb.url) return null;
+  if (wb.workspace || !wb.visible || !wb.url) return null;
 
   const isFloating = wb.mode === 'floating';
   const isFull = wb.mode === 'full';
@@ -552,7 +552,7 @@ interface BiliSearchItem {
   duration?: string;
 }
 
-export function BrowserPanel(): React.JSX.Element {
+export function BrowserPanel({ embedded = false, onOpened }: { embedded?: boolean; onOpened?: () => void } = {}): React.JSX.Element {
   const wb = useStore(app.store, (s) => s.webBrowser);
   const nativeSupported = app.supports('browser.open');
 
@@ -565,8 +565,9 @@ export function BrowserPanel(): React.JSX.Element {
 
   const go = async (opts: { url?: string; bvid?: string; title?: string; ua?: 'mobile' | 'desktop'; mode?: BrowserViewMode }): Promise<void> => {
     try {
-      await app.openBrowser({ ...opts, mode: opts.mode ?? openMode, forceMode: !wbVisible });
-      app.closePanelHub();
+      await app.openBrowser({ ...opts, workspace: embedded, mode: opts.mode ?? openMode, forceMode: !wbVisible });
+      if (embedded) onOpened?.();
+      else app.closePanelHub();
     } catch (e) {
       app.toast(e instanceof Error ? e.message : String(e), 'error');
     }
@@ -599,6 +600,7 @@ export function BrowserPanel(): React.JSX.Element {
 
   return (
     <div className="pp-stack" data-testid="browser-panel">
+      {!embedded && <>
       <div className="pp-note pp-small">
         {nativeSupported
           ? 'Android 原生轻浏览器就绪：默认悬浮画中画（支持自由缩放、置顶、横屏自动全屏与折叠态 AI 后台操控，绝不压下应用顶栏）。'
@@ -625,8 +627,10 @@ export function BrowserPanel(): React.JSX.Element {
         ))}
       </div>
 
+      </>}
       {/* 网址 / BV号直达 */}
       <div className="pp-card pp-stack">
+        {!embedded && <>
         <div className="pp-card-title">打开网页或直接播放视频</div>
         <div className="pp-row">
           <input
@@ -643,6 +647,7 @@ export function BrowserPanel(): React.JSX.Element {
             打开
           </Button>
         </div>
+        </>}
         <div className="pp-row pp-wrap-row">
           {QUICK_SITES.map((s) => (
             <button
@@ -657,9 +662,10 @@ export function BrowserPanel(): React.JSX.Element {
         </div>
       </div>
 
-      {/* B 站视频直搜直播 */}
-      <div className="pp-card pp-stack">
-        <div className="pp-card-title">B 站视频直搜直播</div>
+      {/* 低频搜索默认收起，首屏把空间让给地址与历史。 */}
+      <details className="pp-card" open={!embedded}>
+        <summary className="pp-card-title">B 站视频搜索</summary>
+        <div className="pp-stack">
         <div className="pp-row">
           <input
             className="pp-input pp-grow"
@@ -697,6 +703,7 @@ export function BrowserPanel(): React.JSX.Element {
         )}
       </div>
 
+      </details>
       {/* 播放与浏览历史 */}
       {wb.history.length > 0 && (
         <div className="pp-card pp-stack">

@@ -37,7 +37,6 @@ const LazyTempFilesPanel = lazy(() => import('./TempFilesPanel.tsx').then((m) =>
 const LazyPetStudioPanel = lazy(() => import('./PetStudioPanel.tsx').then((m) => ({ default: m.PetStudioPanel })));
 // 轻量版构建时整块摇掉：终端面板不会出现在懒加载表里，chunk 也不会产出
 const LazyTerminalPanel = PHONE_FULL ? lazy(() => import('./TerminalPanel.tsx').then((m) => ({ default: m.TerminalPanel }))) : null;
-const LazyWebBrowserDock = lazy(() => import('./BrowserPanel.tsx').then((m) => ({ default: m.WebBrowserDock })));
 
 export type PanelSurface = 'hub' | 'inline' | 'dock';
 export type PluginViewMode = 'run' | 'code' | 'kv';
@@ -655,7 +654,6 @@ export function PanelContent({
   onClose,
 }: PanelContentProps): React.JSX.Element {
   const plugins = useStore(app.store, (s) => s.plugins);
-  const webBrowserVisible = useStore(app.store, (s) => s.webBrowser.visible && !!s.webBrowser.url);
   const plugin = panelId.startsWith('plugin:')
     ? plugins.find((p) => p.id === panelId.slice('plugin:'.length)) ?? null
     : null;
@@ -669,8 +667,7 @@ export function PanelContent({
       <Suspense fallback={<div className="pp-card pp-muted">正在加载面板…</div>}>
         {panelId === 'settings' && <SettingsPanelBody />}
         {panelId === 'pet' && <LazyPetStudioPanel />}
-        {panelId === 'browser' && !webBrowserVisible && <LazyBrowserPanel />}
-        {panelId === 'browser' && webBrowserVisible && <LazyWebBrowserDock />}
+        {panelId === 'browser' && <LazyBrowserPanel />}
         {panelId === 'recorder' && <LazyRecorderPanel />}
         {panelId === 'files' && <LazyTempFilesPanel />}
         {PHONE_FULL && panelId === 'terminal' && LazyTerminalPanel ? <LazyTerminalPanel initialData={initRecord} /> : null}

@@ -7,7 +7,7 @@ import { useLandscape } from './useLandscape.ts';
 import { StageDock, NovelStatusBar } from './StageDock.tsx';
 import { StudyStudio } from './StudyStudio.tsx';
 import { FloatingInteractiveHost } from './FloatingInteractiveHost.tsx';
-import { ActiveWorkspaceHost, LandscapeWorkspaceHost } from './FloatingWorkspaceHost.tsx';
+import { FloatingWorkspaceHost } from './FloatingWorkspaceHost.tsx';
 import { WebBrowserDock } from './panels/BrowserPanel.tsx';
 import { SessionWindowCell, type SavedScrollPos } from './SessionWindowCell.tsx';
 import { resolveActiveModel } from '../core/settings.ts';
@@ -621,15 +621,7 @@ export function ChatScreen(): React.JSX.Element {
         <IconButton
           label="工作台面板"
           className="pp-panel-btn"
-          onClick={() => {
-            if (isLandscape) {
-              // 横屏直达右栏：先展示面板中心选择页，选定工具后进右侧工作区（openWorkspacePanel 横屏默认 right 模式）
-              app.showPanelHubHome();
-              app.openPanelHub();
-              return;
-            }
-            app.openPanelHub();
-          }}
+          onClick={() => app.openPanelHub()}
         >
           <Icon name="apps" size={19} />
           {settings.ui.chrome.showTopbarBadge && artifactsCount > 0 && (
@@ -661,14 +653,12 @@ export function ChatScreen(): React.JSX.Element {
       )}
 
       {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
-      {!workspaceRight && !studyActive && <ActiveWorkspaceHost />}
 
       <div
         className={`pp-workspace-split${workspaceRight ? ' is-open' : ''}`}
         style={workspaceRight ? ({ ['--workspace-ratio' as string]: `${Math.round(workspaceRightRatio * 100)}%` } as React.CSSProperties) : undefined}
       >
         <section className="pp-workspace-main" data-testid="workspace-left-pane">
-          {/* 顶栏横屏直达右栏（openWorkspacePanel 默认 right）；竖屏先打开面板中心 Sheet 供选择 */}
           {pagerMode ? (
             <div
               ref={pagerRef}
@@ -738,9 +728,10 @@ export function ChatScreen(): React.JSX.Element {
               竖屏时结构与旧版一致，任何形态下都始终渲染 */}
           <Composer />
         </section>
-        {workspaceRight && <LandscapeWorkspaceHost />}
+        {/* 同一挂载点切换定位，避免旋转或折叠时销毁网页与插件实例。 */}
+        <FloatingWorkspaceHost />
       </div>
-      {!workspaceRight && <WebBrowserDock />}
+      <WebBrowserDock />
       <FloatingInteractiveHost />
 
       {winManagerOpen && pagerMode && (

@@ -152,6 +152,64 @@ test('AI workspace target is visible in app state, app actions, and system promp
   assert.equal(controller.state.workspacePanel.tabs.length, 1, 'AI 关闭宿主不销毁页签栈');
 });
 
+test('browser foreground owns one workspace tab; collapse, rotate and closing the host keep it', async () => {
+  installNodeGlobals();
+  const controller = new AppController();
+  const win = globalThis.window;
+  try {
+    win.innerWidth = 844;
+    win.innerHeight = 390;
+    await controller.openBrowser({ url: 'https://example.com' });
+    controller.openPanelHub('browser');
+    assert.equal(controller.state.panelHubOpen, false);
+    assert.equal(controller.state.webBrowser.workspace, true);
+    assert.equal(controller.state.workspacePanel.mode, 'right');
+    assert.equal(controller.state.workspacePanel.tabs.length, 1);
+    controller.toggleWorkspacePanelCollapsed(true);
+    controller.alignWorkspacePanelToOrientation(false);
+    assert.equal(controller.state.workspacePanel.collapsed, true);
+    controller.closeWorkspacePanel();
+    assert.equal(controller.state.webBrowser.workspace, true, '隐藏不应回落到独立 Dock');
+    controller.openWorkspacePanel('browser');
+    assert.equal(controller.state.webBrowser.url, 'https://example.com');
+    controller.closeWorkspacePanelTab('browser');
+    assert.equal(controller.state.webBrowser.visible, false);
+    assert.equal(controller.state.workspacePanel.open, false);
+  } finally {
+    win.innerWidth = 390;
+    win.innerHeight = 844;
+  }
+});
+
+test('native workspace viewport keeps layout messages ordered and has no independent dock fallback', async () => {
+  installNodeGlobals();
+  const controller = new AppController();
+  const calls = [];
+  controller.bridge = { native: async (name, data) => { calls.push({ name, data }); return {}; } };
+  controller.store.set({ device: { actions: ['browser.open', 'browser.viewport', 'browser.mode'] } });
+  await controller.openBrowser({ workspace: true, url: 'example.com' });
+  assert.equal(calls[0].name, 'browser.open');
+  assert.equal(calls[0].data.workspace, true);
+  const box = { left: 0.6, top: 0.3, right: 1, bottom: 1 };
+  controller.updateBrowserViewport(box);
+  controller.updateBrowserViewport(null);
+  assert.equal(calls[1].name, 'browser.viewport');
+  assert.equal(calls[1].data.left, box.left);
+  assert.equal(calls[1].data.visible, true);
+  assert.equal(calls[2].data.visible, false);
+  assert.ok(calls[2].data.seq > calls[1].data.seq);
+  controller.handleEvent({ type: 'browser-layout', data: { workspace: true, url: 'https://example.com/page' } });
+  assert.equal(controller.state.webBrowser.url, 'https://example.com/page');
+  controller.closeWorkspacePanelTab('browser');
+  assert.equal(calls.at(-1).data.mode, 'hide');
+  controller.handleEvent({ type: 'browser-layout', data: { workspace: true, url: 'https://example.com/stale' } });
+  assert.equal(controller.state.webBrowser.visible, false);
+  assert.equal(controller.state.webBrowser.url, 'https://example.com/page');
+  await controller.openBrowser({ mode: 'collapsed', url: 'https://example.com/quiet' });
+  assert.equal(calls.at(-1).data.workspace, false);
+  assert.equal(controller.state.workspacePanel.open, false);
+});
+
 test('landscape opens workspace as right pane and orientation realigns mode', async () => {
   installNodeGlobals();
   const originalFetch = globalThis.fetch;

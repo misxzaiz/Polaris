@@ -129,7 +129,7 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
         outer.addView(dockRoot, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         outer.addView(fullscreenLayer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // BrowserEngine 全部在 outer 锚定于应用顶栏(.pp-topbar)下方，绝不压下应用顶栏
-        browserEngine = new BrowserEngine(this, outer, fullscreenLayer, events);
+        browserEngine = new BrowserEngine(this, outer, fullscreenLayer, events, web);
         nativeActions = new NativeActions(this, this, files, speaker, events, browserEngine);
         server = new LocalServer(this, events, files, nativeActions);
         setContentView(outer);

@@ -120,6 +120,11 @@ export function PanelHub(): React.JSX.Element | null {
       togglePin(id);
       return;
     }
+    if (app.state.page === 'chat' && (id === 'browser' || window.innerWidth > window.innerHeight)) {
+      app.openWorkspacePanel(id);
+      app.closePanelHub();
+      return;
+    }
     app.setActivePanel(id);
   };
 

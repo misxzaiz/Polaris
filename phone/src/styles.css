@@ -1955,16 +1955,16 @@ h6.md-h {
     height: 44px;
   }
 
-  .pp-workspace-composer .pp-composer-wrap {
-    padding: 5px 10px calc(7px + env(safe-area-inset-right, 0px));
+  .pp-workspace-split.is-open .pp-workspace-main .pp-composer-wrap {
+    padding: 5px 10px calc(7px + env(safe-area-inset-bottom, 0px));
   }
 
-  .pp-workspace-composer .pp-input {
+  .pp-workspace-split.is-open .pp-workspace-main .pp-input {
     max-height: 120px;
     font-size: 14px;
   }
 
-  .pp-workspace-composer .pp-menu.pp-menu-float {
+  .pp-workspace-split.is-open .pp-workspace-main .pp-menu.pp-menu-float {
     left: auto;
     right: 4px;
     max-width: min(560px, 100%);
@@ -2496,6 +2496,16 @@ h6.md-h {
   justify-content: center;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* 缩小对话栏时先让出模型文字，不牺牲发送、语音和附件操作。 */
+.pp-workspace-split.is-open .pp-composer-wrap { container-type: inline-size; }
+@container (max-width: 332px) {
+  .pp-toolbar-six .pp-settings-chip-text { display: none; }
+  .pp-toolbar-six .pp-iconbtn, .pp-toolbar-six .pp-settings-chip { width: 36px; padding: 0; justify-content: center; }
+  .pp-toolbar-six, .pp-toolbar-six .pp-toolbar-left { gap: 2px; }
+  .pp-toolbar-six .pp-toolbar-left { overflow-x: auto; scrollbar-width: none; }
+  .pp-toolbar-six .pp-settings-chip { flex: none; }
 }
 
 /* 6 键精简输入工具栏 */
@@ -4143,17 +4153,6 @@ h6.md-h {
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-.pp-workspace-composer {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.pp-workspace-composer > .pp-composer-wrap {
-  width: 100%;
-  max-width: 100%;
 }
 .pp-pager-cell {
   flex: 0 0 calc(100% - 28px);
@@ -5878,14 +5877,6 @@ h6.md-h {
   overflow: hidden;
   z-index: 8;
 }
-.pp-workspace-page > .pp-webb {
-  flex: 1 1 auto;
-  height: 100%;
-  margin: 0;
-  border: 0;
-  border-radius: 0;
-  z-index: 1;
-}
 .pp-webb.is-floating {
   position: fixed;
   margin: 0;
@@ -6131,56 +6122,114 @@ h6.md-h {
 }
 
 /* ===== 通用工具悬浮工作区（FloatingWorkspaceHost） ===== */
+.pp-screen:has(.pp-workspace-panel:not([hidden])) ~ .pp-drawer-backdrop { z-index: 87; }
+.pp-screen:has(.pp-workspace-panel:not([hidden])) .pp-sheet-backdrop { z-index: 87; }
+.pp-workspace-panel[hidden], .pp-browser-content[hidden] { display: none; }
 .pp-workspace-panel .pp-fpanel-bar {
+  flex-basis: 42px;
+  height: 42px;
+  padding: 0 4px 0 8px;
   gap: 6px;
+  touch-action: auto;
+}
+.pp-workspace-grip {
+  width: 20px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+}
+.pp-workspace-grip::before {
+  content: '';
+  width: 5px;
+  height: 14px;
+  border-inline: 2px dotted var(--muted);
 }
 .pp-workspace-tabs {
-  flex: 1 1 auto;
+  flex: 1;
   min-width: 0;
+  height: 100%;
   display: flex;
-  align-items: center;
-  gap: 3px;
+  gap: 4px;
   overflow-x: auto;
+  touch-action: pan-x;
   scrollbar-width: none;
 }
 .pp-workspace-tabs::-webkit-scrollbar { display: none; }
 .pp-workspace-tab {
-  flex: 0 0 auto;
-  max-width: 96px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
-  border-radius: 8px;
-  border: 1px solid transparent;
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 0 10px;
+  border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: .9em;
 }
 .pp-workspace-tab.is-active {
-  border-color: var(--border);
-  background: var(--surface-2);
+  box-shadow: inset 0 -2px var(--accent);
   color: var(--text);
   font-weight: 650;
 }
-.pp-workspace-tab > span:first-child { min-width: 0; }
-.pp-workspace-tab-close {
-  flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
-  display: grid;
-  place-items: center;
+.pp-workspace-panel .pp-fpanel-acts .pp-iconbtn, .pp-browser-nav .pp-iconbtn { width: 38px; height: 38px; }
+.pp-workspace-options {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 4px;
+  max-height: 50%;
+  overflow: auto;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.pp-workspace-options button {
   background: transparent;
-  border: 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1;
-  cursor: pointer;
-}
-.pp-workspace-tab-close:hover {
-  background: var(--surface-3);
   color: var(--text);
+  font-size: .9em;
+  border: 0;
+  padding: 0 10px;
+  min-height: 40px;
+  border-radius: 8px;
 }
+.pp-workspace-options button:is(:hover, :active), .pp-workspace-panel button[aria-expanded=true] { background: var(--surface-2); }
+.pp-workspace-page.is-browser { padding: 0; overflow: hidden; }
+.pp-browser-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+}
+.pp-browser-nav {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  padding: 3px 4px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.pp-browser-nav input {
+  flex: 1;
+  min-width: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  padding: 0 9px;
+  height: 34px;
+  color: var(--text);
+  font-size: .9em;
+  background: var(--surface-2);
+}
+.pp-browser-nav input:focus { outline: none; border-color: var(--accent); }
+.pp-browser-error { color: var(--danger); padding: 4px 8px; overflow-wrap: anywhere; }
+.pp-browser-home { overflow: auto; padding: 10px; }
+.pp-browser-home > .pp-row { margin-bottom: 10px; }
+.pp-browser-home .pp-mini-btn { min-height: 36px; }
+.pp-browser-home summary { cursor: pointer; }
+.pp-browser-content { flex: 1; min-height: 0; }
+.pp-browser-slot { height: 100%; }
+.pp-workspace-panel:not(.is-right):not(.is-full) .pp-browser-pane { padding-bottom: 26px; }
+.pp-workspace-panel.is-dragging iframe { pointer-events: none; }
 .pp-workspace-body {
   position: relative;
   flex: 1 1 auto;
@@ -6197,18 +6246,22 @@ h6.md-h {
 .pp-workspace-page[aria-hidden='true'] {
   display: none;
 }
-.pp-workspace-panel.is-full .pp-workspace-page {
+.pp-workspace-panel.is-full .pp-workspace-page:not(.is-browser) {
   padding: 12px;
 }
 .pp-workspace-panel.is-right {
   position: relative !important;
   inset: auto !important;
-  flex: 0 0 var(--workspace-ratio, 44%);
-  width: var(--workspace-ratio, 44%) !important;
+  /* 保留输入工具栏和地址栏的可用宽度，窄屏不改写已存比例。 */
+  --pane-width: clamp(min(242px, 44%), var(--workspace-ratio, 38%), max(44%, 100% - 288px));
+  flex: 0 0 var(--pane-width);
+  width: var(--pane-width) !important;
   height: 100% !important;
   border: none;
   border-left: 1px solid var(--border);
   border-radius: 0;
+  padding-left: 10px;
+  background: var(--bg);
   z-index: auto;
   box-shadow: none;
 }
@@ -6217,10 +6270,10 @@ h6.md-h {
 }
 .pp-workspace-ratio {
   position: absolute;
-  left: -6px;
+  left: 0;
   top: 0;
   bottom: 0;
-  width: 12px;
+  width: 10px;
   cursor: col-resize;
   touch-action: none;
   z-index: 5;
@@ -6228,9 +6281,9 @@ h6.md-h {
 .pp-workspace-ratio::after {
   content: '';
   position: absolute;
-  left: 4px;
-  top: 0;
-  bottom: 0;
+  left: 3px;
+  top: calc(50% - 22px);
+  height: 44px;
   width: 4px;
   border-radius: 999px;
   background: var(--border);
@@ -8455,6 +8508,26 @@ h6.md-h {
   color: var(--muted);
   opacity: 0.7;
   flex: none;
+}
+
+/* 工作台选择器必须高于工作区浮窗；横屏短边优先让工具名出现在首屏。 */
+.pp-sheet-backdrop:has(.pp-panelhub) { z-index: 87; }
+@media (orientation: landscape) {
+  .pp-sheet-backdrop:has(.pp-panelhub) { max-width: none; left: 0; transform: none; justify-content: flex-end; }
+  .pp-panelhub:has([data-testid="panel-hub-home"]) {
+    width: min(100%, 620px);
+    max-height: 100dvh;
+    height: 100dvh;
+    border-radius: 0;
+  }
+  .pp-panelhub .pp-hub-grid { grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr)); }
+  .pp-panelhub .pp-hub-card:not(.is-pinned) { padding: 7px 8px; }
+  .pp-panelhub .pp-hub-card:not(:has(.pp-hub-pin-tag)) { flex-direction: row; align-items: center; gap: 6px; }
+  .pp-panelhub .pp-hub-card:not(:has(.pp-hub-pin-tag)) .pp-hub-card-top { width: auto; flex: none; }
+  .pp-panelhub .pp-hub-card-title { min-width: 0; }
+  .pp-panelhub .pp-hub-card-desc { display: none; }
+  .pp-panelhub .pp-hub-ic { width: 24px; height: 24px; }
+  .pp-panelhub .pp-hub-pin { min-height: 36px; }
 }
 
 /* ---------- 工作台分类宫格首页（PanelHub Home） ---------- */

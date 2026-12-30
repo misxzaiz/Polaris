@@ -28,6 +28,8 @@ export interface ParsedBrowserTarget {
 }
 
 export interface WebBrowserState {
+  /** 由工作区决定几何与显隐；独立播放器不可再次挂载同一网页。 */
+  workspace?: boolean;
   visible: boolean;
   mode: BrowserViewMode;
   preferredMode: 'floating' | 'top';
@@ -193,6 +195,7 @@ export function formatInspectSummary(snap: InspectSnap | undefined | null, maxIt
 export interface BrowserToolHost {
   bridge: () => NativeBridge;
   supportsNativeBrowser: () => boolean;
+  prepareWorkspace?: (target: ParsedBrowserTarget, mode?: BrowserViewMode) => boolean;
   openWebBrowser: (target: ParsedBrowserTarget, mode?: BrowserViewMode, forceMode?: boolean) => void;
   setWebBrowserMode: (mode: BrowserViewMode) => void;
   closeWebBrowser: () => void;
@@ -234,7 +237,6 @@ export function buildBrowserTools(host: BrowserToolHost): ToolDef[] {
           ? 'collapsed'
           : (typeof args.mode === 'string' && args.mode.trim() ? normalizeBrowserMode(args.mode, 'floating') : undefined);
         if (explicitMode === 'hide' && !args.url && !args.bvid) {
-          if (host.supportsNativeBrowser()) await nativeCall('browser.mode', { mode: 'hide' });
           host.closeWebBrowser();
           return { text: '已关闭内置轻浏览器。' };
         }
@@ -245,7 +247,9 @@ export function buildBrowserTools(host: BrowserToolHost): ToolDef[] {
         });
         const ua = args.ua === 'mobile' || args.ua === 'desktop' ? args.ua : target.recommendedUa;
         if (host.supportsNativeBrowser()) {
+          const workspace = host.prepareWorkspace?.(target, explicitMode);
           const snap = await nativeCall<InspectSnap & { mode?: string }>('browser.open', {
+            ...(workspace ? { workspace: true } : {}),
             url: target.url,
             title: target.title,
             ...(explicitMode ? { mode: explicitMode } : {}),

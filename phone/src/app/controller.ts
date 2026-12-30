@@ -2022,6 +2022,7 @@ export class AppController {
             return this.bridge;
           },
           supportsNativeBrowser: () => this.supports('browser.open'),
+          prepareWorkspace: (target, mode) => this.prepareWorkspaceBrowser(target, mode),
           openWebBrowser: (target, mode, forceMode) => this.openWebBrowserTarget(target, mode, forceMode),
           setWebBrowserMode: (mode) => this.setWebBrowserMode(mode),
           closeWebBrowser: () => this.closeWebBrowser(),
@@ -6394,6 +6395,11 @@ export class AppController {
 
   openPanelHub(panelId?: string, props?: Record<string, unknown>): void {
     const cleanId = panelId?.trim() || '';
+    if (cleanId && this.state.page === 'chat' && (cleanId === 'browser' || (typeof window !== 'undefined' && window.innerWidth > window.innerHeight))) {
+      this.openWorkspacePanel(cleanId, props);
+      this.store.set({ drawerOpen: false, panelHubOpen: false });
+      return;
+    }
     this.store.set((s) => ({
       panelHubOpen: true,
       panelHubView: cleanId ? 'panel' : 'home',
@@ -6431,7 +6437,7 @@ export class AppController {
         : [...s.workspacePanel.tabs, { panelId: id, ...(props ? { initialData: props } : {}) }];
       // 横屏默认固定右侧栏（真左右分栏）；竖屏沿用用户设置的宿主（默认悬浮窗）
       const landscape = typeof window !== 'undefined' && window.innerWidth > window.innerHeight;
-      const mode = landscape ? 'right' : this.state.settings.ui.workspaceMode;
+      const mode = landscape ? 'right' : s.settings.ui.workspaceMode;
       return {
         workspacePanel: {
           open: true,
@@ -6439,7 +6445,7 @@ export class AppController {
           mode,
           tabs,
           activeTabId: id,
-          ratio: this.state.settings.ui.workspaceRatio,
+          ratio: this.workspaceRatioTimer !== undefined ? s.workspacePanel.ratio : s.settings.ui.workspaceRatio,
         },
       };
     });
@@ -6470,6 +6476,7 @@ export class AppController {
 
   closeWorkspacePanelTab(panelId: string): void {
     const id = panelId.trim();
+    if (id === 'browser' && this.state.webBrowser.workspace) this.closeWebBrowser();
     if (!id) return;
     this.store.set((s) => {
       const idx = s.workspacePanel.tabs.findIndex((t) => t.panelId === id);
@@ -6508,9 +6515,9 @@ export class AppController {
     const wp = this.state.workspacePanel;
     if (!wp.open || wp.tabs.length === 0) return;
     if (landscape && wp.mode !== 'right') {
-      this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, mode: 'right', collapsed: false } }));
+      this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, mode: 'right' } }));
     } else if (!landscape && wp.mode === 'right') {
-      this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, mode: 'floating', collapsed: false } }));
+      this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, mode: 'floating' } }));
     }
   }
 
@@ -6519,6 +6526,7 @@ export class AppController {
     this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, ratio: clamped } }));
     window.clearTimeout(this.workspaceRatioTimer);
     this.workspaceRatioTimer = window.setTimeout(() => {
+      this.workspaceRatioTimer = undefined;
       this.updateSettings({ ui: { ...this.state.settings.ui, workspaceRatio: clamped } });
     }, 300);
   }
@@ -7078,10 +7086,13 @@ export class AppController {
         this.store.set({ speechPartial: d.text });
       }
     } else if (e.type === 'browser-layout') {
-      const d = (e.data ?? {}) as { mode?: string; reserveTopDp?: number };
+      const d = (e.data ?? {}) as { mode?: string; reserveTopDp?: number; url?: string; workspace?: boolean };
       const reserve = Number.isFinite(Number(d.reserveTopDp)) ? Math.max(0, Math.round(Number(d.reserveTopDp))) : 0;
       this.store.set((s) => ({
-        webBrowser: { ...s.webBrowser, nativeReserveTopDp: reserve },
+        webBrowser: {
+          ...s.webBrowser, nativeReserveTopDp: reserve,
+          ...(s.webBrowser.workspace && d.workspace && d.url && /^https?:\/\//i.test(d.url) ? { url: d.url } : {}),
+        },
       }));
     } else if (e.type === 'browser-translate') {
       const d = (e.data ?? {}) as {
@@ -8893,12 +8904,8 @@ export class AppController {
   openMediaInFloatingBrowser(url: string, title?: string): void {
     const clean = url.trim();
     if (!clean) return;
-    if (this.bridge && this.supports('browser.open')) {
-      void this.bridge.native('browser.open', { url: clean, title: title || '', mode: 'floating', forceMode: true }).catch(() => {});
-      return;
-    }
-    const target = normalizeBrowserTarget({ url: clean, ...(title ? { title } : {}) });
-    this.openWebBrowserTarget(target, 'floating', true);
+    void this.openBrowser({ url: clean, title, mode: 'floating', forceMode: true })
+      .catch((e) => this.toast(this.errorText(e), 'error'));
   }
 
   // ------------------------------------------------------------ v2.0 宿主能力总线（供插件面板与微应用调用）
@@ -10522,21 +10529,49 @@ export class AppController {
 
   // ------------------------------------------------------------ 内置轻量浏览器引擎（v3.1）
 
-  async openBrowser(input: { url?: string; bvid?: string; title?: string; mode?: BrowserViewMode; ua?: 'mobile' | 'desktop'; forceMode?: boolean }): Promise<void> {
-    const target = normalizeBrowserTarget(input);
-    const ua = input.ua ?? target.recommendedUa;
+  /** 同一条前台路径供工作台、消息链接、AI 使用。明确后台请求不抢占会话。 */
+  private prepareWorkspaceBrowser(target: ParsedBrowserTarget, mode?: BrowserViewMode, fromPane = false): boolean {
+    if (this.state.page !== 'chat' || mode === 'collapsed' || mode === 'hide') return false;
+    if (this.supports('browser.open') && !this.supports('browser.viewport')) return false;
+    const wp = this.state.workspacePanel;
+    const inPane = wp.open && !wp.collapsed && wp.activeTabId === 'browser';
+    if (!fromPane && !inPane && !this.state.webBrowser.workspace &&
+        !(typeof window !== 'undefined' && window.innerWidth > window.innerHeight)) return false;
+    if (!inPane) this.openWorkspacePanel('browser');
     this.recordBrowserHistory(target);
+    this.store.set((s) => ({ webBrowser: {
+      ...s.webBrowser, workspace: true, visible: true, mode: 'floating', nativeReserveTopDp: 0,
+      kind: target.kind, title: target.title || target.url, url: target.url, bvid: target.bvid, embedUrl: target.embedUrl,
+    } }));
+    return true;
+  }
+
+  async openBrowser(input: { url?: string; bvid?: string; title?: string; mode?: BrowserViewMode; ua?: 'mobile' | 'desktop'; forceMode?: boolean; workspace?: boolean }): Promise<void> {
+    const target = normalizeBrowserTarget(input);
+    const workspace = this.prepareWorkspaceBrowser(target, input.mode, input.workspace);
     if (this.supports('browser.open') && this.bridge) {
+      if (!workspace) this.recordBrowserHistory(target);
       await this.bridge.native('browser.open', {
-        url: target.url,
-        title: target.title,
+        url: target.url, title: target.title, workspace,
         ...(input.mode ? { mode: input.mode } : {}),
-        forceMode: input.forceMode === true,
-        ua,
+        forceMode: input.forceMode === true, ua: input.ua ?? target.recommendedUa,
       });
-      return;
+    } else if (!workspace) {
+      this.openWebBrowserTarget(target, input.mode, input.forceMode === true);
     }
-    this.openWebBrowserTarget(target, input.mode, input.forceMode === true);
+  }
+
+  // 原生桥经 HTTP 转发，拖拽时按序号丢弃晚到的旧矩形，关闭信号也参与排序。
+  private viewportSeq = Date.now() * 1000;
+  updateBrowserViewport(rect: { left: number; top: number; right: number; bottom: number } | null): void {
+    if (!this.supports('browser.viewport') || !this.bridge) return;
+    void this.bridge.native('browser.viewport', { seq: ++this.viewportSeq, visible: !!rect, ...rect })
+      .catch((e) => this.toast(this.errorText(e), 'error'));
+  }
+
+  async navigateWorkspaceBrowser(op: 'back' | 'forward' | 'reload' | 'next' | 'ua'): Promise<void> {
+    if (!this.bridge || !this.supports('browser.viewport')) return;
+    await this.bridge.native('browser.viewport', { op });
   }
 
   private recordBrowserHistory(target: ParsedBrowserTarget): void {
@@ -10548,6 +10583,7 @@ export class AppController {
   }
 
   openWebBrowserTarget(target: ParsedBrowserTarget, mode?: BrowserViewMode, forceMode = false): void {
+    if (this.prepareWorkspaceBrowser(target, mode)) return;
     this.store.set((s) => {
       const entry = { url: target.url, title: target.title || target.url, kind: target.kind, bvid: target.bvid, at: Date.now() };
       const hist = [entry, ...s.webBrowser.history.filter((x) => x.url !== target.url)].slice(0, 20);
@@ -10560,7 +10596,7 @@ export class AppController {
       return {
         webBrowser: {
           ...s.webBrowser,
-          visible: nextMode !== 'hide',
+          workspace: false, visible: nextMode !== 'hide',
           mode: nextMode,
           preferredMode,
           kind: target.kind,
@@ -10583,6 +10619,7 @@ export class AppController {
         ...s.webBrowser,
         mode,
         preferredMode: mode === 'floating' || mode === 'top' ? mode : s.webBrowser.preferredMode,
+        ...(mode === 'hide' ? { workspace: false } : {}),
         visible: mode !== 'hide',
       },
     }));
@@ -10594,7 +10631,7 @@ export class AppController {
 
   private controlWebBrowserVideo(cmd: string, params: Record<string, unknown>): { ok: boolean; text: string } {
     if (typeof document === 'undefined') return { ok: false, text: '当前无浏览器视图' };
-    const vid = document.querySelector('[data-testid="web-browser-dock"] video') as HTMLVideoElement | null;
+    const vid = document.querySelector('.pp-browser-content video, [data-testid="web-browser-dock"] video') as HTMLVideoElement | null;
     if (!vid) {
       return { ok: true, text: `当前为第三方内嵌播放器（${this.state.webBrowser.title}），请在上方播放画面直接操作或换用 Android App 原生浏览器引擎获得完整遥控能力。` };
     }

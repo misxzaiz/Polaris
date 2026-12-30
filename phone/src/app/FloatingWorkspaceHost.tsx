@@ -13,6 +13,7 @@ import {
   type OrbPt,
 } from '../core/floating-orbs.ts';
 import { BUILTIN_PANELS } from './panels/registry.ts';
+import { BrowserPane } from './panels/BrowserPane.tsx';
 import { PanelContent } from './panels/PanelContent.tsx';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
@@ -50,7 +51,7 @@ function saveOrbPos(pos: OrbPt): void {
 }
 
 function panelTitle(panelId: string, plugins: Array<{ id: string; name: string }>): string {
-  if (panelId.startsWith('settings:')) return '设置';
+  if (panelId === 'settings' || panelId.startsWith('settings:')) return '设置';
   if (panelId.startsWith('plugin:')) {
     return plugins.find((p) => `plugin:${p.id}` === panelId)?.name ?? '插件面板';
   }
@@ -63,11 +64,14 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
   // 响应式横竖屏：随 useLandscape 订阅更新，避免渲染期直读 window 导致旋转后陈旧
   const isLandscape = useLandscape();
   const isRightMode = state.mode === 'right' && isLandscape;
+  const [menu, setMenu] = useState(false);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const ratioPointer = useRef<number | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [pos, setPos] = useState(() => {
     const b = screenBounds();
-    return { x: b.right - 352, y: b.top + 58 };
+    return { x: b.left + 8, y: b.top + 58 };
   });
   const [size, setSize] = useState(() => {
     const b = screenBounds();
@@ -80,28 +84,45 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
 
   const posRef = useRef(pos);
   const sizeRef = useRef(size);
+  // 旋转和键盘只限制当前显示尺寸，不能把临时高度当成用户缩放后的偏好。
+  const preferredSize = useRef<{ w: number; h: number } | null>(null);
   const orbPosRef = useRef(orbPos);
   const dragRef = useRef<{ dx: number; dy: number; w: number; h: number } | null>(null);
   const resizeRef = useRef<{ sx: number; sy: number; sw: number; sh: number; left: number; top: number } | null>(null);
   const orbDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
   const tuckTimerRef = useRef<number | undefined>(undefined);
+  const suppressOrbClick = useRef(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  orbPosRef.current = orbPos;
+  posRef.current = pos;
+  sizeRef.current = size;
+  useEffect(() => {
+    setMenu(false);
+    if (!state.open || state.collapsed) setFullscreen(false);
+    tabsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [state.activeTabId, state.open, state.collapsed]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let previousWidth = window.innerWidth;
     const sync = (): void => {
       const b = screenBounds();
+      const preferred = preferredSize.current ?? { w: Math.min(540, b.width * 0.92), h: b.height * 0.68 };
       const nextSize = {
-        w: Math.max(220, Math.min(Math.round(b.width - 16), sizeRef.current.w)),
-        h: Math.max(200, Math.min(Math.round(b.height - 176), sizeRef.current.h)),
+        w: Math.round(Math.min(b.width - 16, Math.max(220, preferred.w))),
+        h: Math.round(Math.min(Math.max(144, b.height - 172), preferred.h)),
       };
       setSize(nextSize);
       setPos((p) => ({
-        x: Math.max(b.left + 8, Math.min(b.right - nextSize.w - 8, p.x)),
+        x: preferredSize.current ? Math.max(b.left + 8, Math.min(b.right - nextSize.w - 8, p.x)) : Math.round(b.left + (b.width - nextSize.w) / 2),
         y: Math.max(b.top + 56, Math.min(b.bottom - nextSize.h - 116, p.y)),
       }));
-      setOrbPos((p) => clampPos(p, ORB_SIZE, window.innerWidth, window.innerHeight));
+      const width = window.innerWidth, height = window.innerHeight;
+      const oldWidth = previousWidth;
+      previousWidth = width;
+      setOrbPos((p) => clampPos({ x: oldWidth - p.x < ORB_SIZE ? width - ORB_SIZE / 2 - EDGE_PAD : p.x, y: p.y }, ORB_SIZE, width, height));
     };
+    sync();
     window.addEventListener('resize', sync);
     window.addEventListener('orientationchange', sync);
     return () => {
@@ -125,11 +146,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     return () => window.clearTimeout(tuckTimerRef.current);
   }, [state.open, state.collapsed, orbPos]);
 
-  useEffect(() => {
-    if (!state.open) setFullscreen(false);
-  }, [state.open]);
-
-  if (!state.open || state.tabs.length === 0) return null;
+  if (!state.tabs.length) return null;
 
   const onBarDown = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (fullscreen || isRightMode || (event.target as HTMLElement).closest('button')) return;
@@ -158,6 +175,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
 
   const onBarUp = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (!dragRef.current) return;
+    preferredSize.current ??= sizeRef.current;
     dragRef.current = null;
     try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
     setDragging(false);
@@ -186,6 +204,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
       w: Math.round(Math.max(220, Math.min(b.right - resize.left - 8, resize.sw + event.clientX - resize.sx))),
       h: Math.round(Math.max(200, Math.min(b.bottom - resize.top - 116, resize.sh + event.clientY - resize.sy))),
     };
+    preferredSize.current = next;
     sizeRef.current = next;
     setSize(next);
   };
@@ -199,21 +218,22 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
 
   const onRatioDown = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (!isRightMode) return;
+    ratioPointer.current = event.pointerId;
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
   };
 
   const onRatioMove = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (!isRightMode) return;
+    if (!isRightMode || ratioPointer.current !== event.pointerId) return;
     const b = screenBounds();
     app.setWorkspacePanelRatio((b.right - event.clientX) / b.width);
   };
 
-  const onRatioUp = (): void => { /* pointer capture releases automatically */ };
+  const onRatioUp = (): void => { ratioPointer.current = null; };
 
   const onOrbDown = (event: React.PointerEvent<HTMLButtonElement>): void => {
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
-    window.clearTimeout(tuckTimerRef.current);
-    setOrbTucked(false);
+    // 按下即移出贴边态会改变触控目标，导致 Android 首次轻触丢失。
+    suppressOrbClick.current = false;
     orbDragRef.current = { sx: event.clientX, sy: event.clientY, ox: orbPosRef.current.x, oy: orbPosRef.current.y, moved: false };
   };
 
@@ -224,6 +244,8 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     const dy = event.clientY - drag.sy;
     if (!drag.moved && Math.hypot(dx, dy) > CLICK_SLOP) drag.moved = true;
     if (!drag.moved) return;
+    suppressOrbClick.current = true;
+    setOrbTucked(false);
     const next = clampPos({ x: drag.ox + dx, y: drag.oy + dy }, ORB_SIZE, window.innerWidth, window.innerHeight);
     orbPosRef.current = next;
     setOrbPos(next);
@@ -233,11 +255,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     const drag = orbDragRef.current;
     orbDragRef.current = null;
     try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
-    if (!drag) return;
-    if (!drag.moved) {
-      app.toggleWorkspacePanelCollapsed(false);
-      return;
-    }
+    if (!drag?.moved) return;
     const snapped = snapPos(orbPosRef.current, ORB_SIZE, window.innerWidth);
     orbPosRef.current = snapped;
     setOrbPos(snapped);
@@ -245,7 +263,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
   };
 
   const activeTab = state.tabs.find((t) => t.panelId === state.activeTabId) ?? state.tabs[0];
-  const isCollapsed = state.collapsed && !fullscreen;
+  const isCollapsed = state.open && state.collapsed;
   const orbOnRight = orbPos.x > window.innerWidth / 2;
   const tuckShift = orbTucked ? (orbOnRight ? ORB_SIZE * ORB_TUCK_RATIO : -ORB_SIZE * ORB_TUCK_RATIO) : 0;
   const bodyHeight = bodyRef.current?.clientHeight ?? 0;
@@ -266,22 +284,26 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
             className="pp-fold-orb"
             data-testid="workspace-collapsed-orb"
             aria-label="展开工具工作区"
+            onClick={(event) => {
+              if (!suppressOrbClick.current || event.detail === 0) app.toggleWorkspacePanelCollapsed(false);
+            }}
             onPointerDown={onOrbDown}
             onPointerMove={onOrbMove}
             onPointerUp={onOrbUp}
             onPointerCancel={onOrbUp}
           >
-            <Icon name="grid" size={18} />
+            <Icon name={activeTab.panelId === 'browser' ? 'globe' : 'grid'} size={18} />
             {state.tabs.length > 1 && <span className="pp-fold-orb-badge">{state.tabs.length}</span>}
           </button>
         </div>
       )}
 
       <section
-        className={`pp-fpanel pp-workspace-panel${isRightMode ? ' is-right' : ''}${fullscreen ? ' is-full' : ''}${isCollapsed ? ' is-collapsed-keepalive' : ''}${dragging ? ' is-dragging' : ''}`}
+        className={`pp-fpanel pp-workspace-panel${isRightMode && !fullscreen ? ' is-right' : ''}${fullscreen ? ' is-full' : ''}${isCollapsed ? ' is-collapsed-keepalive' : ''}${dragging ? ' is-dragging' : ''}`}
+        hidden={!state.open || isCollapsed}
         data-testid="floating-workspace-panel"
         style={
-          isRightMode
+          isRightMode && !fullscreen
             ? { width: `${Math.round(state.ratio * 100)}%` }
             : fullscreen
               ? undefined
@@ -289,73 +311,57 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
         }
       >
         <div className="pp-fpanel-bar" onPointerDown={onBarDown} onPointerMove={onBarMove} onPointerUp={onBarUp} onPointerCancel={onBarUp}>
-          <div className="pp-workspace-tabs" role="tablist" aria-label="工具面板页签">
+          {!isRightMode && !fullscreen && <span className="pp-workspace-grip" aria-hidden="true" />}
+          <div className="pp-workspace-tabs" ref={tabsRef} role="tablist" aria-label="工具面板页签">
             {state.tabs.map((tab) => (
               <button
-                key={tab.panelId}
-                type="button"
-                role="tab"
+                key={tab.panelId} type="button" role="tab"
                 aria-selected={tab.panelId === activeTab.panelId}
                 className={`pp-workspace-tab${tab.panelId === activeTab.panelId ? ' is-active' : ''}`}
                 onClick={() => app.setActiveWorkspacePanel(tab.panelId)}
               >
-                <span className="pp-ellipsis">{panelTitle(tab.panelId, plugins)}</span>
-                <span
-                  className="pp-workspace-tab-close"
-                  role="button"
-                  tabIndex={-1}
-                  aria-label={`关闭 ${panelTitle(tab.panelId, plugins)}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    app.closeWorkspacePanelTab(tab.panelId);
-                  }}
-                >
-                  ×
-                </span>
+                {panelTitle(tab.panelId, plugins)}
               </button>
             ))}
           </div>
           <div className="pp-fpanel-acts">
-            {!isRightMode && (
-              <button type="button" className="pp-mini-btn" onClick={() => app.toggleWorkspacePanelCollapsed(true)}>
-                折叠
-              </button>
-            )}
-            <button
-              type="button"
-              className="pp-mini-btn"
-              onClick={() => app.setWorkspacePanelMode(isRightMode ? 'floating' : 'right')}
-              title={isRightMode ? '转为可移动悬浮窗' : '转为固定右侧栏'}
-            >
-              {isRightMode ? '悬浮' : '右侧栏'}
-            </button>
-            <button type="button" className={`pp-mini-btn${fullscreen ? ' on' : ''}`} onClick={() => setFullscreen((v) => !v)}>
-              {fullscreen ? '退出全屏' : '全屏'}
-            </button>
-            <IconButton label="关闭工具工作区" onClick={() => app.closeWorkspacePanel()}>
-              <Icon name="x" size={15} />
-            </IconButton>
+            {fullscreen && <IconButton label="退出全屏" onClick={() => setFullscreen(false)}><Icon name="minimize" size={17} /></IconButton>}
+            <IconButton label="工作区更多操作" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="more" size={18} /></IconButton>
+            <IconButton label="收起工作区" onClick={() => app.toggleWorkspacePanelCollapsed(true)}><Icon name="down" size={18} /></IconButton>
           </div>
         </div>
+        {menu && (
+          <div className="pp-workspace-options" onKeyDown={(e) => { if (e.key === 'Escape') setMenu(false); }}>
+            <button type="button" onClick={() => { setMenu(false); setFullscreen(!fullscreen); }}>{fullscreen ? '退出全屏' : '全屏显示'}</button>
+            {isLandscape && <button type="button" onClick={() => { setMenu(false); setFullscreen(false); app.setWorkspacePanelMode(isRightMode ? 'floating' : 'right'); }}>{isRightMode ? '转为悬浮窗' : '停靠右侧'}</button>}
+            <button type="button" onClick={() => { setMenu(false); app.openPanelHub(); }}>添加工具</button>
+            <button type="button" onClick={() => { setMenu(false); app.closeWorkspacePanelTab(activeTab.panelId); }}>关闭当前页签</button>
+            <button type="button" onClick={() => app.closeWorkspacePanel()}>关闭工具工作区</button>
+          </div>
+        )}
 
         <div className="pp-workspace-body" ref={bodyRef}>
           {state.tabs.map((tab) => (
             <div
               key={tab.panelId}
-              className={`pp-workspace-page${tab.panelId === activeTab.panelId ? ' is-active' : ''}`}
+              className={`pp-workspace-page${tab.panelId === 'browser' ? ' is-browser' : ''}${tab.panelId === activeTab.panelId ? ' is-active' : ''}`}
               role="tabpanel"
               aria-hidden={tab.panelId !== activeTab.panelId}
             >
-              <PanelContent
-                panelId={tab.panelId}
-                initialData={tab.initialData}
-                surface={isRightMode ? 'hub' : 'dock'}
-                height={isRightMode ? bodyHeight || undefined : size.h - 38}
-                maxHeight={isRightMode ? undefined : size.h - 38}
-              />
+              {tab.panelId === 'browser' ? (
+                <BrowserPane active={state.open && !isCollapsed && !menu && tab.panelId === activeTab.panelId} />
+              ) : (
+                <PanelContent
+                  panelId={tab.panelId}
+                  initialData={tab.initialData}
+                  surface={isRightMode ? 'hub' : 'dock'}
+                  height={isRightMode || fullscreen ? bodyHeight || undefined : size.h - 42}
+                  maxHeight={isRightMode || fullscreen ? undefined : size.h - 42}
+                />
+              )}
             </div>
           ))}
-          {!fullscreen && !isCollapsed && (
+          {!isRightMode && !fullscreen && !isCollapsed && (
             <div
               className="pp-webb-resize"
               onPointerDown={onResizeDown}
@@ -367,12 +373,20 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
             </div>
           )}
         </div>
-        {isRightMode && (
+        {isRightMode && !fullscreen && (
           <div
             className="pp-workspace-ratio"
             role="separator"
             aria-orientation="vertical"
             aria-label="调整右侧栏宽度"
+            tabIndex={0}
+            aria-valuemin={30} aria-valuemax={70} aria-valuenow={Math.round(state.ratio * 100)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                e.preventDefault();
+                app.setWorkspacePanelRatio(state.ratio + (e.key === 'ArrowLeft' ? 0.02 : -0.02));
+              }
+            }}
             onPointerDown={onRatioDown}
             onPointerMove={onRatioMove}
             onPointerUp={onRatioUp}
@@ -382,16 +396,4 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
       </section>
     </>
   );
-}
-
-export function ActiveWorkspaceHost(): React.JSX.Element | null {
-  const state = useStore(app.store, (s) => s.workspacePanel);
-  if (!state.open || state.tabs.length === 0) return null;
-  return <FloatingWorkspaceHost />;
-}
-
-export function LandscapeWorkspaceHost(): React.JSX.Element | null {
-  const state = useStore(app.store, (s) => s.workspacePanel);
-  if (!state.open || state.tabs.length === 0) return null;
-  return <FloatingWorkspaceHost />;
 }
