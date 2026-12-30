@@ -7,7 +7,7 @@ import { useLandscape } from './useLandscape.ts';
 import { StageDock, NovelStatusBar } from './StageDock.tsx';
 import { StudyStudio } from './StudyStudio.tsx';
 import { FloatingInteractiveHost } from './FloatingInteractiveHost.tsx';
-import { LandscapeWorkspaceHost } from './FloatingWorkspaceHost.tsx';
+import { ActiveWorkspaceHost, LandscapeWorkspaceHost } from './FloatingWorkspaceHost.tsx';
 import { WebBrowserDock } from './panels/BrowserPanel.tsx';
 import { SessionWindowCell, type SavedScrollPos } from './SessionWindowCell.tsx';
 import { resolveActiveModel } from '../core/settings.ts';
@@ -660,6 +660,7 @@ export function ChatScreen(): React.JSX.Element {
 
       <FloatingInteractiveHost />
       {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
+      {!workspaceRight && !studyActive && <ActiveWorkspaceHost />}
 
       <div
         className={`pp-workspace-split${workspaceRight ? ' is-open' : ''}`}

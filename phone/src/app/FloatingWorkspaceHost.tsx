@@ -388,6 +388,12 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
   );
 }
 
+export function ActiveWorkspaceHost(): React.JSX.Element | null {
+  const state = useStore(app.store, (s) => s.workspacePanel);
+  if (!state.open || state.tabs.length === 0) return null;
+  return <FloatingWorkspaceHost />;
+}
+
 export function LandscapeWorkspaceHost(): React.JSX.Element | null {
   const state = useStore(app.store, (s) => s.workspacePanel);
   if (!state.open || state.tabs.length === 0) return null;
