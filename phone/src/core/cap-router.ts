@@ -15,6 +15,7 @@ import type { CapStatus, Capability } from './capabilities.ts';
 import { isComputerToolSupported } from './capabilities.ts';
 import type { ComputerInfo } from './computer.ts';
 import { parseArgs, toToolSpec, type ToolDef } from './loop.ts';
+import { POLARIS_SDK_DOC } from './self-ops.ts';
 import type { ToolCall } from './types.ts';
 import type { CapExposure, Settings } from './settings.ts';
 
@@ -115,8 +116,8 @@ export const CAP_SKILLS: Record<string, string> = {
     '  · 日常 5 套：table（搜/排/导 Excel）、checklist（自动持久化）、dashboard（指标+柱图+可绑宿主工具刷新）、timeline（状态持久化+地图联动）、calc（多参数零 eval 计算器）；',
     '  · 可视化 6 套：curve / stepper / sandbox / match / tree / audio_lab；',
     '  · 自定义复用模板用 panel_template(register) 沉淀。',
-    '- 手写 HTML 享完整 window.polaris v2.1 宿主能力：polaris.files（pick/saf/temp/save）、polaris.net.http（免跨域代理）、polaris.media（parseSheet/buildSheet/takePhoto/draw）、polaris.ai（complete/translate/vision）、polaris.storage（kv/collection）、polaris.device、polaris.ui（confirm/prompt）、polaris.callTool(name, args)。',
-    '- 沙箱红线：禁直调 fetch/localStorage/alert/confirm/eval，必须单文件内联且适配 390px 手机屏。',
+    '- 手写 HTML（自由模式）享完整 window.polaris 宿主能力与沙箱规范，完整 SDK 如下：',
+    POLARIS_SDK_DOC,
   ].join('\n'),
   phone_control: [
     '【手机控制中枢与宏录制 Skill】',
