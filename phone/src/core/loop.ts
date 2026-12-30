@@ -637,6 +637,21 @@ export async function runAgentLoop(opts: {
           }
           return finish('error', '模型没有返回任何内容');
         }
+        // 正文非空但可能不完整：两静默出口向用户追加可见提示（根因=半截回复被标成正常完成，UI 一个字提示都没有）
+        // ① 续写额度耗尽仍撞长度上限：回复被截断；② 流中途断开（没收到 [DONE]/message_stop）：连接中断
+        if (text.trim() && !opts.signal.aborted) {
+          const notice = hitLength && autoContinueLeft <= 0
+            ? '（回复已达单次输出长度上限被截断。发送「继续」可让我接着写。）'
+            : res.streamIncomplete
+              ? '（连接中断，回复可能不完整。点重试或发送「继续」可续写。）'
+              : '';
+          if (notice) {
+            text += `\n\n${notice}`;
+            blocks.push({ type: 'text', text: `\n\n${notice}` });
+            hooks.onDelta?.(`\n\n${notice}`);
+            emitBlocks();
+          }
+        }
         return finish('done');
       }
       // 输出长度截断导致工具参数 JSON 半截断：显式收敛坏参数并提示模型拆分后再调用

@@ -345,5 +345,7 @@ export async function chat(
     toolCalls: acc.toolCalls.map((c) => ({ ...c, argsText: c.argsText || '{}' })),
     finishReason: finish.reason,
     usage: finish.usage,
+    // 没收到 message_stop 连接即断：流被中途掐断，正文可能不完整
+    streamIncomplete: !finish.done,
   };
 }

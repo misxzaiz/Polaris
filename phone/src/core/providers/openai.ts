@@ -61,6 +61,8 @@ export interface ChatResult {
   toolCalls: ToolCall[];
   finishReason: string | null;
   usage?: Usage;
+  /** 流未正常终止（没收到 [DONE]/message_stop 连接即断）：正文可能不完整，上层应向用户提示 */
+  streamIncomplete?: boolean;
 }
 
 export class ModelError extends Error {
@@ -347,6 +349,8 @@ async function readStream(body: ReadableStream<Uint8Array>, opts: ChatOptions): 
     toolCalls: calls.map((c) => ({ id: c.id || genId(), name: c.name, argsText: c.args || '{}' })),
     finishReason: finish,
     usage,
+    // 没收到 [DONE] 连接即断：流被中途掐断（代理/网关超时、网络切换），正文可能不完整
+    streamIncomplete: !gotDone,
   };
 }
 
