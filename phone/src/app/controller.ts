@@ -6409,7 +6409,12 @@ export class AppController {
   }
 
   showPanelHubHome(): void {
-    this.store.set({ panelHubView: 'home', panelHubDirect: false });
+    this.store.set({
+      panelHubOpen: true,
+      panelHubView: 'home',
+      panelHubDirect: false,
+      drawerOpen: false,
+    });
   }
 
   setActivePanel(panelId: string, props?: Record<string, unknown>): void {

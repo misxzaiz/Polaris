@@ -623,7 +623,8 @@ export function ChatScreen(): React.JSX.Element {
           className="pp-panel-btn"
           onClick={() => {
             if (isLandscape) {
-              app.openWorkspacePanel('map');
+              app.showPanelHubHome();
+              app.openPanelHub();
               return;
             }
             app.openPanelHub();

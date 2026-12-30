@@ -669,8 +669,8 @@ export function PanelContent({
       <Suspense fallback={<div className="pp-card pp-muted">正在加载面板…</div>}>
         {panelId === 'settings' && <SettingsPanelBody />}
         {panelId === 'pet' && <LazyPetStudioPanel />}
-        {panelId === 'browser' && <LazyWebBrowserDock />}
         {panelId === 'browser' && !webBrowserVisible && <LazyBrowserPanel />}
+        {panelId === 'browser' && webBrowserVisible && <LazyWebBrowserDock />}
         {panelId === 'recorder' && <LazyRecorderPanel />}
         {panelId === 'files' && <LazyTempFilesPanel />}
         {PHONE_FULL && panelId === 'terminal' && LazyTerminalPanel ? <LazyTerminalPanel initialData={initRecord} /> : null}

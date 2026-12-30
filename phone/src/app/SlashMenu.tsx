@@ -54,7 +54,7 @@ export function SlashMenu({
         badge: '视频',
         run: () => {
           onClear();
-          app.openPanelHub('browser');
+          app.openWorkspacePanel('browser');
         },
       },
       {
