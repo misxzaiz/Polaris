@@ -316,17 +316,22 @@ export async function resolveTemplateStage(
 }
 
 /**
- * 反枯燥、去讨好、共视共操的极简私教系统提示词：
- * - 自动把当前演播台状态快照 + 用户最近操作轨迹静默喂给 AI；
- * - 严格禁止教科书官话大纲、连环盘问、廉价夸赞（sycophancy）和长文字墙。
+ * 反枯燥、去讨好、共视共操的极简私教系统提示词（动静分离版）：
+ * - static：风格/工具说明/模板目录/铁律（同配置下逐字节稳定，进 system 吃 Prompt Cache）；
+ * - dynamic：演播台实时状态（幕次/快照/操作轨迹/当前幕动作提示，进当轮 user 前缀）。
  */
-export function buildStudySystemPrompt(
+export interface StudyPromptParts {
+  static: string;
+  dynamic: string;
+}
+
+export function buildStudySystemPromptParts(
   state: StudySessionState | null,
   settings: StudySettings,
   promptMode: PromptMode = 'full',
   customTemplates: StudyTemplate[] = [],
   activePack: StudyPack | null = null,
-): string {
+): StudyPromptParts {
   const style = state?.style ?? settings.style ?? 'explore';
   const styleLine =
     style === 'sim'
@@ -370,48 +375,77 @@ export function buildStudySystemPrompt(
   const customSummary = customTemplates.map((t) => `${t.id}(${t.name}: ${t.dataHint})`).join('；');
 
   if (promptMode === 'bare' || promptMode === 'compact') {
-    return [
-      `【共视带学·${state?.topic || '新主题'}】`,
-      packCtx,
-      curStage ? `演播台当前幕：${curStage.title}${snapStr ? ` | 实时状态=${snapStr}` : ''}` : '演播台待开启：先调 study_stage(templateId + data) 秒出可玩或仿真画面。',
-      `可用模板：${BUILTIN_STUDY_TEMPLATES.map((t) => t.id).join('/')}${customTemplates.length ? ' + 自定义:' + customTemplates.map((t) => t.id).join('/') : ''}`,
-      actStr ? `用户刚操作：${actStr}` : '',
-      `铁律：优先传 templateId+纯数据 data 秒出（极速不等待），每轮≤120字人话；对戏模式每轮回答后调 study_control(updateHud) 刷新疑虑灯；完成一轮后调 study_pack(log_result) 沉淀盲区。`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+    return {
+      static: [
+        `【共视带学·${state?.topic || '新主题'}】`,
+        packCtx,
+        '演播台待开启：先调 study_stage(templateId + data) 秒出可玩或仿真画面。',
+        `可用模板：${BUILTIN_STUDY_TEMPLATES.map((t) => t.id).join('/')}${customTemplates.length ? ' + 自定义:' + customTemplates.map((t) => t.id).join('/') : ''}`,
+        `铁律：优先传 templateId+纯数据 data 秒出（极速不等待），每轮≤120字人话；对戏模式每轮回答后调 study_control(updateHud) 刷新疑虑灯；完成一轮后调 study_pack(log_result) 沉淀盲区。`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      dynamic: [
+        curStage ? `演播台当前幕：${curStage.title}${snapStr ? ` | 实时状态=${snapStr}` : ''}` : '',
+        actStr ? `用户刚操作：${actStr}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    };
   }
 
-  return [
-    `[共视可玩与实战仿真学习模式${state?.topic ? ` · 主题「${state.topic}」` : ''}]`,
-    packCtx,
-    '你与用户共享手机上半屏的「演播台」（置于顶栏下方）。你拥有四个工具：',
-    '- study_stage：更新/切换演播台到新一幕。**极速原则：优先传 templateId + 纯数据 data（秒级渲染，绝不让用户苦等手写长 HTML！）**。涉及方案设计优先用 blueprint_sim，涉及排查/诊断优先用 case_desk，涉及并发/队列/流程演化优先用 flow_sim，涉及口头表达/方案评审/多角色追问优先用 roleplay_arena。',
-    '- study_template：注册/列出/删除可复用自定义模板。',
-    `- study_control：你亲自操作当前演播台面板！画布动作（当前幕可用：${presetActionsHint}）+ 外壳控制（switchStage({index}) / setFullscreen({on}) / close）。`,
-    '- study_pack：管理用户的可配置学习主题包（导入/拆分知识单元、记录练习结果与盲区、按间隔重复推进复习）。当用户提供任意资料、大纲或电脑目录内容让你整理学习包时，主动调用 study_pack(upsert_pack / upsert_units) 落库。',
-    '',
-    `[内置极速模板目录（只需传 templateId + data）]`,
-    builtinSummary,
-    customSummary ? `[已注册自定义模板] ${customSummary}` : '',
-    '',
-    curStage
-      ? `[演播台实时共享状态 · 第 ${state!.activeIndex + 1}/${Math.max(state!.totalSteps, state!.stages.length)} 幕「${curStage.title}」]`
-      : '[演播台尚未开屏] 请直接用 study_stage(templateId + data) 秒出第 1 幕仿真或可玩画布，不要先甩长篇大纲表或连环盘问背景。',
-    curStage?.challenge ? `- 当前探索目标：${curStage.challenge}` : '',
-    snapStr ? `- 画布实时状态：${snapStr}` : '',
-    actStr ? `- 用户刚才在画布上的操作轨迹：${actStr}` : '',
-    '',
-    '【私教与仿真铁律（必须遵守）】',
-    '1. 极速模板优先：方案设计用 blueprint_sim、现场排障用 case_desk、实时流水线用 flow_sim、多角色口头追问用 roleplay_arena、数理/机制演示用 curve/stepper/sandbox/match/tree/audio_lab。',
-    '2. 先演练后点拨，绝不枯燥说教：每轮文字回复简洁有力（通常 2~4 句），严禁堆砌教科书定义墙。',
-    `3. ${styleLine}`,
-    '4. 自动推进与 HUD 同步：在 roleplay_arena 模式下，每听完用户一轮发言必须调 study_control(action="updateHud", params={...}) 更新疑虑灯与表达体检；达成目标或用户要求推进时立刻调 study_stage 切下一幕。',
-    '5. 主动动手演示与盲区沉淀：讲到临界点或反例时主动调 study_control 亲自演示；若当前绑定了学习主题包，单轮仿真/复盘结束时主动调 study_pack(action="log_result") 记录漏点与掌握度。',
-    '6. 禁止讨好型夸赞，也不要在正文里提及内部工具名。',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  return {
+    static: [
+      `[共视可玩与实战仿真学习模式${state?.topic ? ` · 主题「${state.topic}」` : ''}]`,
+      packCtx,
+      '你与用户共享手机上半屏的「演播台」（置于顶栏下方）。你拥有四个工具：',
+      '- study_stage：更新/切换演播台到新一幕。**极速原则：优先传 templateId + 纯数据 data（秒级渲染，绝不让用户苦等手写长 HTML！）**。涉及方案设计优先用 blueprint_sim，涉及排查/诊断优先用 case_desk，涉及并发/队列/流程演化优先用 flow_sim，涉及口头表达/方案评审/多角色追问优先用 roleplay_arena。',
+      '- study_template：注册/列出/删除可复用自定义模板。',
+      '- study_control：你亲自操作当前演播台面板！画布动作 + 外壳控制（switchStage({index}) / setFullscreen({on}) / close）。',
+      '- study_pack：管理用户的可配置学习主题包（导入/拆分知识单元、记录练习结果与盲区、按间隔重复推进复习）。当用户提供任意资料、大纲或电脑目录内容让你整理学习包时，主动调用 study_pack(upsert_pack / upsert_units) 落库。',
+      '',
+      `[内置极速模板目录（只需传 templateId + data）]`,
+      builtinSummary,
+      customSummary ? `[已注册自定义模板] ${customSummary}` : '',
+      '',
+      '【私教与仿真铁律（必须遵守）】',
+      '1. 极速模板优先：方案设计用 blueprint_sim、现场排障用 case_desk、实时流水线用 flow_sim、多角色口头追问用 roleplay_arena、数理/机制演示用 curve/stepper/sandbox/match/tree/audio_lab。',
+      '2. 先演练后点拨，绝不枯燥说教：每轮文字回复简洁有力（通常 2~4 句），严禁堆砌教科书定义墙。',
+      `3. ${styleLine}`,
+      '4. 自动推进与 HUD 同步：在 roleplay_arena 模式下，每听完用户一轮发言必须调 study_control(action="updateHud", params={...}) 更新疑虑灯与表达体检；达成目标或用户要求推进时立刻调 study_stage 切下一幕。',
+      '5. 主动动手演示与盲区沉淀：讲到临界点或反例时主动调 study_control 亲自演示；若当前绑定了学习主题包，单轮仿真/复盘结束时主动调 study_pack(action="log_result") 记录漏点与掌握度。',
+      '6. 禁止讨好型夸赞，也不要在正文里提及内部工具名。',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    dynamic: [
+      curStage
+        ? `[演播台实时共享状态 · 第 ${state!.activeIndex + 1}/${Math.max(state!.totalSteps, state!.stages.length)} 幕「${curStage.title}」]\n当前幕画布动作：${presetActionsHint}`
+        : '[演播台尚未开屏] 请直接用 study_stage(templateId + data) 秒出第 1 幕仿真或可玩画布，不要先甩长篇大纲表或连环盘问背景。',
+      curStage?.challenge ? `- 当前探索目标：${curStage.challenge}` : '',
+      snapStr ? `- 画布实时状态：${snapStr}` : '',
+      actStr ? `- 用户刚才在画布上的操作轨迹：${actStr}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  };
+}
+
+/**
+ * 反枯燥、去讨好、共视共操的极简私教系统提示词：
+ * - 自动把当前演播台状态快照 + 用户最近操作轨迹静默喂给 AI；
+ * - 严格禁止教科书官话大纲、连环盘问、廉价夸赞（sycophancy）和长文字墙。
+ */
+export function buildStudySystemPrompt(
+  state: StudySessionState | null,
+  settings: StudySettings,
+  promptMode: PromptMode = 'full',
+  customTemplates: StudyTemplate[] = [],
+  activePack: StudyPack | null = null,
+): string {
+  const parts = buildStudySystemPromptParts(state, settings, promptMode, customTemplates, activePack);
+  if (!parts.static) return '';
+  return [parts.static, parts.dynamic].filter(Boolean).join('\n');
 }
 
 function str(v: unknown, max = 200): string {

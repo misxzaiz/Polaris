@@ -642,26 +642,45 @@ export function unequipPartOnCharacter(char: PetCharacterDoc, slotId: string, pa
   return { ...char, equipped: next, updatedAt: Date.now() };
 }
 
-/** 构造静默系统提示词摘要（仅当桌宠开启时注入，不污染聊天记录） */
-export function buildPetSystemPrompt(bundle: PetStoreBundle, recentActions: string[] = []): string {
-  if (!bundle.prefs.enabled) return '';
+/** 动静分离结果：static 进 system prompt（吃 Prompt Cache），dynamic 进当轮 user 前缀（每轮可变零击穿） */
+export interface PetPromptParts {
+  static: string;
+  dynamic: string;
+}
+
+/**
+ * 构造桌宠提示词的动静两层：
+ * - static：角色身份/人设/装扮/造宠工具指引（只在用户换装或改人设时变）；
+ * - dynamic：情绪内驱数值与最近互动（每轮随桌宠状态变化）。
+ */
+export function buildPetSystemPromptParts(bundle: PetStoreBundle, recentActions: string[] = []): PetPromptParts {
+  if (!bundle.prefs.enabled) return { static: '', dynamic: '' };
   const active = bundle.characters.find((c) => c.id === bundle.prefs.activeCharacterId) ?? bundle.characters[0];
-  if (!active) return '';
+  if (!active) return { static: '', dynamic: '' };
   const rig = getAllRigs(bundle).find((r) => r.id === active.rigId);
   const equippedSummary = Object.entries(active.equipped)
     .filter(([, list]) => list.length > 0)
     .map(([slot, list]) => `${slot}=${list.map((x) => x.partId).join('+')}`)
     .slice(0, 8)
     .join(', ');
-  const lines = [
+  const staticLines = [
     `[当前桌面宠物伴随状态] 角色「${active.name}」（id=${active.id}，白模=${rig?.name || active.rigId}）`,
     `人设：${active.persona}`,
-    `当前情绪内驱：心情 ${active.drives.mood}/100 · 精力 ${active.drives.energy}/100 · 亲密度 ${active.drives.affection}/100`,
     ...(equippedSummary ? [`当前装扮：${equippedSummary}`] : []),
-    ...(recentActions.length ? [`用户最近桌宠互动：${recentActions.slice(-3).join(' → ')}`] : []),
     `提示：如需给桌宠换装/造新装饰/注册动作或规则，使用 pet_character / pet_part / pet_motion / pet_behavior；如需一键生成全新漫级二次元角色，直接调用 pet_character(action="create_anime", name, appearancePrompt, gender?, persona?, generateExpressions?)（自动生图+手机离线去绿幕抠图+WebGL2网格绑定）；若要按当前形象图生成动作帧（无需现成帧图），调用 pet_character(action="generate_motion_frames", motionId, poseDesc, frameCount?, fps?, pingPong?)（img2img 按立绘生成+本地去绿+比例对齐）；需查完整造宠规范可调 pet_character(action="spec")。`,
   ];
-  return lines.join('\n');
+  const dynamicLines = [
+    `当前情绪内驱：心情 ${active.drives.mood}/100 · 精力 ${active.drives.energy}/100 · 亲密度 ${active.drives.affection}/100`,
+    ...(recentActions.length ? [`用户最近桌宠互动：${recentActions.slice(-3).join(' → ')}`] : []),
+  ];
+  return { static: staticLines.join('\n'), dynamic: dynamicLines.join('\n') };
+}
+
+/** 构造静默系统提示词摘要（仅当桌宠开启时注入，不污染聊天记录）；旧签名 = static + '\n' + dynamic，保持逐字节兼容 */
+export function buildPetSystemPrompt(bundle: PetStoreBundle, recentActions: string[] = []): string {
+  const parts = buildPetSystemPromptParts(bundle, recentActions);
+  if (!parts.static) return '';
+  return [parts.static, parts.dynamic].filter(Boolean).join('\n');
 }
 
 // ============================================================ 5 大高内聚 AI 工具

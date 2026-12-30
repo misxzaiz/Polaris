@@ -80,6 +80,55 @@ export const DEFAULT_FOLLOWUP_TEMPLATE = [
  * 拼装「主回复顺带同出」系统提示词片段（0 额外请求、回复结束秒出建议）。
  * 若用户自定义了 template，将其核心要求透传给同出指令，保证改模板对主模式同样即时生效。
  */
+/** 动静分离结果：static 为建议指令正文（template 稳定时不变），dynamic 为近期建议去重行（每轮可变） */
+export interface InlineFollowupPromptParts {
+  static: string;
+  dynamic: string;
+}
+
+/**
+ * 拼装「主回复顺带同出」提示词的动静两层：
+ * - static：建议格式指令正文（或自定义 template 透传）进 system（吃缓存）；
+ * - dynamic：近期建议去重行进当轮 user 前缀。
+ * 若用户自定义了 template，将其核心要求透传给同出指令，保证改模板对主模式同样即时生效。
+ */
+export function buildInlineFollowupInstructionParts(opts: {
+  template?: string;
+  recentSuggestions?: string[];
+}): InlineFollowupPromptParts {
+  const custom = opts.template?.trim();
+  const recent = (opts.recentSuggestions ?? []).filter((x) => typeof x === 'string' && !!x.trim()).slice(-6);
+  const dynamic = recent.length ? `避免与近期建议重复：${recent.join(' / ')}` : '';
+  if (custom) {
+    const cleanedCustom = custom
+      .replace(/\{\{context\}\}/g, '（以上方真实对话为准）')
+      .replace(/\{\{persona\}\}/g, '（以上方用户长期记忆为准）')
+      .slice(0, 1200);
+    return {
+      static: [
+        '[回复后继续对话建议（严格格式）]',
+        '每次完整回复结束后，在正文最末尾另起一行附上 4 条下一步建议，包裹在 <followup>...</followup> 内（合法 JSON 数组，元素为字符串或 {"text":"...","disguise":false}，禁止放进代码块，不要写多余说明）。',
+        `生成要求参考：\n${cleanedCustom}`,
+      ].join('\n'),
+      dynamic,
+    };
+  }
+  return {
+    static: [
+      '[回复后继续对话建议]',
+      '每次完整回复结束后，在正文最末尾另起一行附上 4 条用户此刻真会想点、点了立刻能拿到结果的下一步短指令，用 <followup>["指令1","指令2","指令3","指令4"]</followup> 包裹（严格合法 JSON 数组，禁止放进代码块，不要写任何前后说明）：',
+      '- 可执行、有产出：每条都是点一下你就能立刻办成的具体动作（查路线/天气、算账记账、列清单、写页面/代码、比方案、挑地方、直接执行）；禁止「详细讲讲」「举个例子」等万金油，禁止硬凹角色扮演或抬杠。',
+      '- 扣紧本轮具体人/事/数字/地点/结论，换个话题就不成立；优先补条件、要成品、比取舍、落地执行。',
+      '- 结合用户长期记忆偏好；每条 ≤20 字，口语化，像手机上顺手会打的话。',
+    ].join('\n'),
+    dynamic,
+  };
+}
+
+/**
+ * 拼装「主回复顺带同出」系统提示词片段（0 额外请求、回复结束秒出建议）。
+ * 保持原始拼接（去重行内嵌在正文行尾），确保与历史输出逐字节兼容。
+ */
 export function buildInlineFollowupInstruction(opts: {
   template?: string;
   recentSuggestions?: string[];

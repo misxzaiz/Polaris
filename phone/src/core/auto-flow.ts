@@ -173,27 +173,40 @@ export function cleanSummaryText(raw: string): string {
     .slice(0, 300);
 }
 
-/** 组装无限模式注入给模型的 extraSystem（场景指令 + 周期防失忆/防重题摘要） */
+/** 动静分离结果：static 为场景指令（preset 固定），dynamic 为历史要点列表（每轮随摘要更新） */
+export interface AutoFlowPromptParts {
+  static: string;
+  dynamic: string;
+}
+
+/** 组装无限模式提示词的动静两层：场景指令进 system（吃缓存），历史要点进当轮 user 前缀 */
+export function buildAutoFlowExtraSystemParts(
+  opts: { presetId?: string; systemPrompt?: string; sceneTag?: boolean },
+  summaries: string[] = [],
+): AutoFlowPromptParts {
+  const preset = getAutoFlowPreset(opts.presetId);
+  const sys = String(opts.systemPrompt ?? '').trim() || preset.systemPrompt;
+  const staticParts: string[] = [];
+  if (sys) {
+    if (preset.id === 'novel' && opts.sceneTag === false) {
+      staticParts.push('【连续故事模式】请保持文风和节奏自然连贯推进情节，不要总结收尾，也不要输出场景图标记。');
+    } else {
+      staticParts.push(sys);
+    }
+  }
+  const cleanSums = summaries.map((s) => s.trim()).filter(Boolean).slice(-8);
+  const dynamic = cleanSums.length > 0
+    ? '【无限模式历史要点（防失忆/防重复，请保持连贯并避免重复已覆盖内容）】\n' +
+      cleanSums.map((s, idx) => `${idx + 1}. ${s}`).join('\n')
+    : '';
+  return { static: staticParts.join('\n\n'), dynamic };
+}
+
+/** 组装无限模式注入给模型的 extraSystem（场景指令 + 周期防失忆/防重题摘要）；旧签名 = static + dynamic，保持逐字节兼容 */
 export function buildAutoFlowExtraSystem(
   opts: { presetId?: string; systemPrompt?: string; sceneTag?: boolean },
   summaries: string[] = [],
 ): string {
-  const preset = getAutoFlowPreset(opts.presetId);
-  const parts: string[] = [];
-  const sys = String(opts.systemPrompt ?? '').trim() || preset.systemPrompt;
-  if (sys) {
-    if (preset.id === 'novel' && opts.sceneTag === false) {
-      parts.push('【连续故事模式】请保持文风和节奏自然连贯推进情节，不要总结收尾，也不要输出场景图标记。');
-    } else {
-      parts.push(sys);
-    }
-  }
-  const cleanSums = summaries.map((s) => s.trim()).filter(Boolean).slice(-8);
-  if (cleanSums.length > 0) {
-    parts.push(
-      '【无限模式历史要点（防失忆/防重复，请保持连贯并避免重复已覆盖内容）】\n' +
-      cleanSums.map((s, idx) => `${idx + 1}. ${s}`).join('\n'),
-    );
-  }
-  return parts.join('\n\n');
+  const parts = buildAutoFlowExtraSystemParts(opts, summaries);
+  return [parts.static, parts.dynamic].filter(Boolean).join('\n\n');
 }

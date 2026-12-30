@@ -51,7 +51,7 @@ import { chat as chatOpenai, listModels, ModelError, type ChatOptions, type Chat
 import { chat as chatAnthropic } from '../core/providers/anthropic.ts';
 import { providerKeyPool, runWithKeyFailover } from '../core/provider-keys.ts';
 import {
-  buildAutoFlowExtraSystem,
+  buildAutoFlowExtraSystemParts,
   cleanSummaryText,
   getAutoFlowPreset,
   pickFlowCue,
@@ -122,7 +122,7 @@ import {
   FOLLOWUP_RECENT_MAX,
   FOLLOWUP_TIMEOUT_MS,
   buildFollowupPrompt,
-  buildInlineFollowupInstruction,
+  buildInlineFollowupInstructionParts,
   extractInlineFollowup,
   parseFollowupItems,
   resolveFollowupModel,
@@ -188,7 +188,7 @@ import {
 import {
   PET_NS,
   buildAnimeSpriteGenPrompt,
-  buildPetSystemPrompt,
+  buildPetSystemPromptParts,
   buildPetTools,
   loadPetBundle,
   removeCharacterFromBundle,
@@ -283,7 +283,7 @@ import {
   FLOATING_PANEL_ID,
   STUDY_NS,
   STUDY_PANEL_ID,
-  buildStudySystemPrompt,
+  buildStudySystemPromptParts,
   buildStudyTools,
   createStudyState,
   deriveBadgeFromTelemetry,
@@ -2530,6 +2530,15 @@ export class AppController {
       maxChars: settings.promptMode === 'compact' ? settings.runtime.compactMemoryChars : undefined,
       config: settings.memory,
     });
+    // extraSystem 估算：与发送链路同款动静分离（稳定段进 system、动态段进 turnPrefix），
+    // 避免低估真实 prompt 体积；不依赖会话进行时状态，取各场景开关的静态层 + 动态层量级
+    const insightPetParts = this.state.petBundle?.prefs.enabled && capEnabled(settings, 'pet')
+      ? buildPetSystemPromptParts(this.state.petBundle, this.petRecentActions)
+      : { static: '', dynamic: '' };
+    const insightFollowupParts = shouldUseInlineFollowup({ settings, studyActive, novelEnabled: settings.novel.enabled })
+      ? buildInlineFollowupInstructionParts({ template: settings.followup.template, recentSuggestions: this.recentFollowups })
+      : { static: '', dynamic: '' };
+    const insightExtraSystem = [insightPetParts.static, insightFollowupParts.static].filter(Boolean).join('\n\n') || undefined;
     const system = buildSystemPrompt(settings, {
       now: new Date(),
       device: this.state.device,
@@ -2537,9 +2546,15 @@ export class AppController {
       computer: this.state.capStatus.computer?.info ?? null,
       memory: this.state.memory,
       memoryStatic: insightAssembled.staticText,
+      extraSystem: insightExtraSystem,
       workMode,
       capDirectory,
     });
+    const insightTurnPrefixParts: string[] = [];
+    if (settings.promptMode === 'full') insightTurnPrefixParts.push(buildTurnTimeNote(new Date()));
+    if (insightAssembled.dynamicText) insightTurnPrefixParts.push(insightAssembled.dynamicText);
+    if (insightPetParts.dynamic) insightTurnPrefixParts.push(insightPetParts.dynamic);
+    if (insightFollowupParts.dynamic) insightTurnPrefixParts.push(insightFollowupParts.dynamic);
     const wire = buildContext(msgs, {
       system,
       maxChars: Math.max(80_000, Math.floor(windowTokens * 2.5)),
@@ -2548,6 +2563,7 @@ export class AppController {
       fileTextLimit: settings.runtime.fileTextLimit,
       compactSummary: doc?.compact?.summary,
       coveredUntilMsgId: doc?.compact?.coveredUntilMsgId,
+      turnPrefix: insightTurnPrefixParts.join('\n\n') || undefined,
     });
     const est = estimateWirePayload(wire, toolSpecs, doc?.tokPerChar ?? 0.45);
 
@@ -4200,17 +4216,24 @@ export class AppController {
     const activeFlowForSid = this.state.novelBySession[sid];
     const flowArmedOnSid = !!(activeFlowForSid?.running && !activeFlowForSid.interjectPaused)
       || (settings.novel.enabled && sid === this.state.sessionId);
-    const novelSceneHint = flowArmedOnSid && workMode !== 'computer'
-      ? buildAutoFlowExtraSystem(
-          {
-            presetId: activeFlowForSid?.presetId ?? settings.novel.presetId,
-            systemPrompt: settings.novel.systemPrompt,
-            sceneTag: settings.novel.sceneTag,
-          },
-          this.flowSummariesBySession.get(sid) ?? [],
-        )
-      : '';
-    let studyHint = '';
+    // 动静分离：场景指令/演播台配置/桌宠人设等稳定段进 system（吃 Prompt Cache），
+    // 历史要点/实时快照/情绪内驱/建议去重等每轮可变段进当轮 user 前缀（零击穿 system）
+    let novelStatic = '';
+    let novelDynamic = '';
+    if (flowArmedOnSid && workMode !== 'computer') {
+      const parts = buildAutoFlowExtraSystemParts(
+        {
+          presetId: activeFlowForSid?.presetId ?? settings.novel.presetId,
+          systemPrompt: settings.novel.systemPrompt,
+          sceneTag: settings.novel.sceneTag,
+        },
+        this.flowSummariesBySession.get(sid) ?? [],
+      );
+      novelStatic = parts.static;
+      novelDynamic = parts.dynamic;
+    }
+    let studyStatic = '';
+    let studyDynamic = '';
     let panelTemplatesHint = '';
     if (studyActive && capEnabled(settings, 'study')) {
       const studyKv = this.studyKv();
@@ -4224,27 +4247,36 @@ export class AppController {
       ]);
       const targetPackId = st?.packId || activePackId;
       const activePack = targetPackId ? packs.find((p) => p.id === targetPackId) ?? null : null;
-      studyHint = buildStudySystemPrompt(st, settings.study, settings.promptMode, customTemplates, activePack);
+      const parts = buildStudySystemPromptParts(st, settings.study, settings.promptMode, customTemplates, activePack);
+      studyStatic = parts.static;
+      studyDynamic = parts.dynamic;
     } else if (workMode !== 'computer' && settings.promptMode === 'full' && capEnabled(settings, 'html_preview')) {
       const customTemplates = await loadStudyTemplates(this.studyKv()).catch(() => [] as StudyTemplate[]);
       panelTemplatesHint = buildCustomTemplatesPromptHint(customTemplates);
     }
-    const petHint =
-      workMode !== 'computer' && this.state.petBundle?.prefs.enabled && capEnabled(settings, 'pet')
-        ? buildPetSystemPrompt(this.state.petBundle, this.petRecentActions)
-        : '';
+    let petStatic = '';
+    let petDynamic = '';
+    if (workMode !== 'computer' && this.state.petBundle?.prefs.enabled && capEnabled(settings, 'pet')) {
+      const parts = buildPetSystemPromptParts(this.state.petBundle, this.petRecentActions);
+      petStatic = parts.static;
+      petDynamic = parts.dynamic;
+    }
     const inlineFollowup = shouldUseInlineFollowup({
       settings,
       studyActive,
       novelEnabled: settings.novel.enabled,
     });
-    const followupHint = inlineFollowup
-      ? buildInlineFollowupInstruction({
-          template: settings.followup.template,
-          recentSuggestions: this.recentFollowups,
-        })
-      : '';
-    const extraSystem = [novelSceneHint, studyHint, panelTemplatesHint, petHint, followupHint].filter(Boolean).join('\n\n') || undefined;
+    let followupStatic = '';
+    let followupDynamic = '';
+    if (inlineFollowup) {
+      const parts = buildInlineFollowupInstructionParts({
+        template: settings.followup.template,
+        recentSuggestions: this.recentFollowups,
+      });
+      followupStatic = parts.static;
+      followupDynamic = parts.dynamic;
+    }
+    const extraSystem = [novelStatic, studyStatic, panelTemplatesHint, petStatic, followupStatic].filter(Boolean).join('\n\n') || undefined;
     const visibleCaps = this.state.caps
       .filter((c) => {
         if (!capEnabled(settings, c.id) || capStatus[c.id]?.available === false) return false;
@@ -4289,10 +4321,15 @@ export class AppController {
         ? Math.min(modelCharBudget, settings.runtime.compactContextChars)
         : modelCharBudget;
 
-    // 动静分离 + 消除连续 user 消息：把精确到分钟的时间注和本轮动态记忆合并进最后一条 user 前缀，零击穿 system Prompt Cache
+    // 动静分离 + 消除连续 user 消息：把精确到分钟的时间注、本轮动态记忆与各场景动态段
+    // （桌宠情绪内驱/演播台实时状态/无限模式要点/建议去重行）合并进最后一条 user 前缀，零击穿 system Prompt Cache
     const turnPrefixParts: string[] = [];
     if (settings.promptMode === 'full') turnPrefixParts.push(buildTurnTimeNote(new Date()));
     if (assembledMem.dynamicText) turnPrefixParts.push(assembledMem.dynamicText);
+    if (petDynamic) turnPrefixParts.push(petDynamic);
+    if (studyDynamic) turnPrefixParts.push(studyDynamic);
+    if (novelDynamic) turnPrefixParts.push(novelDynamic);
+    if (followupDynamic) turnPrefixParts.push(followupDynamic);
     const turnPrefix = turnPrefixParts.join('\n\n') || undefined;
 
     const messages = buildContext(doc.messages, {
