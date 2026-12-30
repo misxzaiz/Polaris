@@ -1,6 +1,8 @@
 package phone.polaris.app;
 
 import android.app.Activity;
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -215,6 +217,9 @@ final class BrowserEngine {
     private int floatW = 0;
     private int floatH = 0;
     private int topBodyH = 0;
+    // 悬浮窗几何持久化：进程重启后恢复用户上次拖出的窗口大小与位置（参照 MainActivity webview-cache 的用法）
+    private static final String PREF_GEOM = "browser-geometry";
+    private final SharedPreferences geomPrefs;
     private Runnable pageReadyCallback = null;
     private View customVideoView;
     private WebChromeClient.CustomViewCallback customVideoCallback;
@@ -224,6 +229,8 @@ final class BrowserEngine {
         this.overlayParent = overlayParent;
         this.fullscreenLayer = fullscreenLayer;
         this.events = events;
+        this.geomPrefs = activity.getSharedPreferences(PREF_GEOM, Context.MODE_PRIVATE);
+        restoreFloatGeometry();
 
         // 离屏 1280x800 渲染容器（折叠后台态下把活跃 WebView 移到这里，懒加载与截图完全正常）
         offscreenHost = new FrameLayout(activity);
@@ -803,6 +810,10 @@ final class BrowserEngine {
                         lp.topMargin = floatY;
                         shell.setLayoutParams(lp);
                         return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        saveFloatGeometry();
+                        return true;
                     default:
                         return true;
                 }
@@ -838,11 +849,39 @@ final class BrowserEngine {
                         lp.height = floatH;
                         shell.setLayoutParams(lp);
                         return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        saveFloatGeometry();
+                        return true;
                     default:
                         return true;
                 }
             }
         });
+    }
+
+    /** 悬浮窗几何持久化：读上次保存的大小/位置；字段非法或未存过时保持 -1/0（走居中偏上默认值） */
+    private void restoreFloatGeometry() {
+        try {
+            floatX = geomPrefs.getInt("floatX", -1);
+            floatY = geomPrefs.getInt("floatY", -1);
+            floatW = geomPrefs.getInt("floatW", 0);
+            floatH = geomPrefs.getInt("floatH", 0);
+        } catch (Exception e) {
+            floatX = -1; floatY = -1; floatW = 0; floatH = 0;
+        }
+    }
+
+    private void saveFloatGeometry() {
+        try {
+            geomPrefs.edit()
+                    .putInt("floatX", floatX)
+                    .putInt("floatY", floatY)
+                    .putInt("floatW", floatW)
+                    .putInt("floatH", floatH)
+                    .apply();
+        } catch (Exception ignored) {
+        }
     }
 
     private void setupTopSplitterDrag() {
@@ -1180,8 +1219,11 @@ final class BrowserEngine {
             dockItemBtn.setText("置顶");
             fullItemBtn.setText("全屏");
 
-            int defW = Math.min(dp(280), Math.round(screenW * 0.72f));
-            int defH = dp(36) + Math.round(defW * 9f / 16f);
+            // 默认尺寸按「当浏览器用」定：宽 85% 屏宽（下限 300dp），高约 62% 屏高；
+            // 16:9 画中画时代的 280dp 小窗不再作为默认（用户反馈看网页太小）
+            boolean narrowScreen = screenW < dp(430);
+            int defW = narrowScreen ? Math.round(screenW * 0.85f) : Math.max(dp(300), Math.round(screenW * 0.72f));
+            int defH = Math.max(dp(240), Math.round((screenH - topBase - bottomSafePx()) * 0.68f));
             int w = floatW > 0 ? Math.max(dp(180), Math.min(screenW - dp(16), floatW)) : defW;
             int h = (floatH > 0 ? Math.max(dp(136), Math.min(screenH - topBase - bottomSafePx(), floatH)) : defH) + moreH;
             int minX = dp(8);
@@ -1189,8 +1231,9 @@ final class BrowserEngine {
             int minY = topBase + dp(6);
             int maxY = Math.max(minY, screenH - h - bottomSafePx());
             if (floatX < 0 || floatY < 0) {
-                floatX = maxX;
-                floatY = minY;
+                // 首次打开默认居中偏上（网页内容用户预期视野中心，而非右上角落）
+                floatX = Math.max(minX, Math.round((screenW - w) / 2f));
+                floatY = minY + Math.max(dp(4), Math.round((maxY - minY) * 0.18f));
             }
             floatX = Math.max(minX, Math.min(maxX, floatX));
             floatY = Math.max(minY, Math.min(maxY, floatY));

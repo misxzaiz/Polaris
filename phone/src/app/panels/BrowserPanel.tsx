@@ -41,6 +41,36 @@ function saveWebbOrbPos(p: OrbPt): void {
   try { localStorage.setItem(WEBB_ORB_POS_KEY, JSON.stringify(p)); } catch { /* ignore */ }
 }
 
+/** 悬浮窗几何持久化：与悬浮球同款 localStorage 方案，记住用户上次拖出的窗口大小与位置 */
+const WEBB_FLOAT_GEO_KEY = 'polaris-phone.webb-float.geo.v1';
+
+function loadWebbFloatGeom(): { x: number; y: number; w: number; h: number } | null {
+  try {
+    const raw = localStorage.getItem(WEBB_FLOAT_GEO_KEY);
+    if (!raw) return null;
+    const g = JSON.parse(raw) as { x?: unknown; y?: unknown; w?: unknown; h?: unknown };
+    if ([g.x, g.y, g.w, g.h].every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      return { x: g.x as number, y: g.y as number, w: g.w as number, h: g.h as number };
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function saveWebbFloatGeom(g: { x: number; y: number; w: number; h: number }): void {
+  try { localStorage.setItem(WEBB_FLOAT_GEO_KEY, JSON.stringify(g)); } catch { /* ignore */ }
+}
+
+/** 悬浮窗默认几何：按「当浏览器用」定——窄屏 92% 宽、高约可用区 62%，首次居中偏上（对齐原生端口径） */
+function webbFloatDefaults(): { x: number; y: number; w: number; h: number } {
+  const b = getScreenBounds();
+  const availH = Math.max(200, b.height - 176);
+  const w = Math.round(b.width * (b.width < 430 ? 0.92 : 0.72));
+  const h = Math.max(240, Math.round(availH * 0.62));
+  const x = Math.round(b.left + Math.max(8, (b.width - w) / 2));
+  const y = Math.round(b.top + 56 + Math.max(4, (availH - h) * 0.18));
+  return { x, y, w, h };
+}
+
 const QUICK_SITES = [
   { label: 'B 站首页', url: 'https://www.bilibili.com', ua: 'desktop' as const },
   { label: 'AI 工程师示例片', bvid: 'BV1C81cz6ERU', title: 'AI 应用开发工程师' },
@@ -64,14 +94,12 @@ export function WebBrowserDock(): React.JSX.Element | null {
   const wb = useStore(app.store, (s) => s.webBrowser);
   const [moreOpen, setMoreOpen] = useState(false);
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
-    const b = getScreenBounds();
-    const defW = Math.min(258, Math.round(b.width * 0.68));
-    return { x: Math.round(b.right - defW - 8), y: Math.round(b.top + 58) };
+    const g = loadWebbFloatGeom() ?? webbFloatDefaults();
+    return { x: g.x, y: g.y };
   });
   const [size, setSize] = useState<{ w: number; h: number }>(() => {
-    const b = getScreenBounds();
-    const w = Math.min(258, Math.round(b.width * 0.68));
-    return { w, h: 36 + Math.round((w * 9) / 16) };
+    const g = loadWebbFloatGeom() ?? webbFloatDefaults();
+    return { w: g.w, h: g.h };
   });
   const [topH, setTopH] = useState<number>(0);
   const [dragging, setDragging] = useState(false);
@@ -193,6 +221,7 @@ export function WebBrowserDock(): React.JSX.Element | null {
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     e.currentTarget.parentElement?.classList.remove('is-dragging');
     setDragging(false);
+    saveWebbFloatGeom({ x: posRef.current.x, y: posRef.current.y, w: sizeRef.current.w, h: sizeRef.current.h });
   };
 
   const onResizeDown = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -234,6 +263,7 @@ export function WebBrowserDock(): React.JSX.Element | null {
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     e.currentTarget.closest('.pp-webb')?.classList.remove('is-dragging');
     setDragging(false);
+    saveWebbFloatGeom({ x: posRef.current.x, y: posRef.current.y, w: sizeRef.current.w, h: sizeRef.current.h });
   };
 
   const onSplitDown = (e: React.PointerEvent<HTMLDivElement>): void => {
