@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 拍照用的文件出口：把应用缓存目录里的一个子目录以 content:// 的形式借给相机应用写入
+ * 私有文件出口：把应用缓存目录里的一个子目录以 content:// 的形式借给相机/系统安装器
  * （系统相机只接受 content:// 地址，不接受别人的 file:// 路径）。
  * 只有本应用主动授权出去的那个文件能被打开；对外导出是关着的，拿不到授权谁也打不开。
  */
@@ -66,6 +66,7 @@ public class CameraFileProvider extends ContentProvider {
         if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
         if (n.endsWith(".mp4")) return "video/mp4";
         if (n.endsWith(".srt")) return "application/x-subrip";
+        if (n.endsWith(".apk")) return "application/vnd.android.package-archive";
         return "application/octet-stream";
     }
 

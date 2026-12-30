@@ -42,6 +42,7 @@ final class Events {
     static final String AUDIO_ERROR = "audio-error";
     static final String AUDIO_NOISY = "audio-noisy";
     static final String MEDIA_CONTROL = "media-control";
+    static final String APP_UPDATE = "app-update";
 
     private static final int KEEP = 100;
 

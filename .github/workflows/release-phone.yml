@@ -146,11 +146,43 @@ jobs:
             echo "NOTES_EOF"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Generate update manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./phone/package.json').version")"
+          APK="phone/release/polaris-phone-${VERSION}.apk"
+          SHA256="$(sha256sum "$APK" | cut -d' ' -f1)"
+          SIZE="$(stat -c '%s' "$APK")"
+          VERSION_CODE="$(sed -n "s/.*versionCode \([0-9][0-9]*\).*/\1/p" phone/android/app/build.gradle | head -1)"
+          test -n "$VERSION_CODE" || { echo "FAIL: 无法读取 versionCode"; exit 1; }
+          cat > phone/release/phone-update.json <<JSON
+          {
+            "schema": 1,
+            "version": "$VERSION",
+            "versionCode": $VERSION_CODE,
+            "variant": "light",
+            "apkUrl": "https://github.com/misxzaiz/Polaris/releases/download/phone-v${VERSION}/polaris-phone-${VERSION}.apk",
+            "sha256": "$SHA256",
+            "size": $SIZE,
+            "notes": "Polaris Phone $VERSION"
+          }
+          JSON
+          python3 - "$VERSION_CODE" phone/release/phone-update.json <<'PY'
+          import json, sys
+          with open(sys.argv[2], encoding='utf-8') as f: m=json.load(f)
+          assert m['versionCode']==int(sys.argv[1])
+          assert len(m['sha256'])==64
+          assert m['size']>0
+          PY
+
       - name: Upload Release asset
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/phone-v')
         uses: softprops/action-gh-release@v2
         with:
-          files: phone/release/polaris-phone-*.apk
+          files: |
+            phone/release/polaris-phone-*.apk
+            phone/release/phone-update.json
           tag_name: ${{ github.ref_name }}
           name: ${{ steps.notes.outputs.release_name }}
           body: ${{ steps.notes.outputs.release_body }}

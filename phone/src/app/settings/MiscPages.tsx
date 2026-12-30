@@ -255,6 +255,24 @@ export function DataPage(): React.JSX.Element {
 export function AboutPage(): React.JSX.Element {
   const device = useStore(app.store, (s) => s.device);
   const bridgeKind = useStore(app.store, (s) => s.bridgeKind);
+  const update = useStore(app.store, (s) => s.appUpdate);
+  const busy = update.status === 'checking' || update.status === 'downloading' || update.status === 'installing';
+
+  useEffect(() => {
+    void app.checkAppUpdate();
+  }, []);
+
+  const downloadButton = (
+    <Button
+      variant="primary"
+      disabled={busy || !update.canInstall}
+      onClick={() => void app.runAppUpdate()}
+    >
+      <Icon name="download" size={16} />
+      {update.status === 'downloading' ? `下载中 ${update.percent}%` : '下载并安装'}
+    </Button>
+  );
+
   return (
     <div className="pp-page" data-testid="settings-about-page">
       <div className="pp-about-logo">
@@ -274,6 +292,36 @@ export function AboutPage(): React.JSX.Element {
         <dt>数据</dt>
         <dd>会话、应用架、插件与配置均保存在本机</dd>
       </dl>
+      <div className="pp-card pp-stack">
+        <div className="pp-card-title">应用更新</div>
+        {update.status === 'checking' && <div className="pp-muted pp-small">正在检查更新…</div>}
+        {update.status === 'up-to-date' && <div className="pp-muted pp-small">当前已是最新版本。</div>}
+        {update.status === 'error' && <div className="pp-note pp-small">{update.message}</div>}
+        {update.available && (
+          <div className="pp-stack">
+            <div className="pp-row">
+              <div className="pp-grow">
+                <strong>v{update.available.version}</strong>
+                <div className="pp-muted pp-small">{formatBytes(update.available.size)}</div>
+              </div>
+            </div>
+            {update.available.notes && <div className="pp-muted pp-small">{update.available.notes}</div>}
+            {!update.canInstall ? (
+              <Button variant="soft" disabled={busy} onClick={() => void app.openAppUpdateSettings()}>
+                允许安装未知来源应用
+              </Button>
+            ) : (
+              downloadButton
+            )}
+          </div>
+        )}
+        {update.status === 'downloading' && (
+          <div className="pp-muted pp-small">{update.message || '正在下载…'}</div>
+        )}
+        {update.status === 'installing' && (
+          <div className="pp-note pp-small">已交给系统安装器，请按系统提示确认安装。</div>
+        )}
+      </div>
     </div>
   );
 }

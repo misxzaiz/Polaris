@@ -122,6 +122,7 @@ final class NativeActions {
                 "plugin.save", "plugin.remove", "plugin.list",
                 "backup.save", "backup.list", "backup.read", "backup.delete",
                 "backup.asset_put", "backup.asset_list", "backup.asset_get"));
+        list.addAll(java.util.Arrays.asList(AppUpdateActions.ACTIONS));
         list.addAll(PhoneControlActions.ACTIONS);
         list.addAll(BrowserEngine.ACTIONS);
         return list;
@@ -153,6 +154,7 @@ final class NativeActions {
     private final ExecutorService a11yExec = Executors.newSingleThreadExecutor();
     private final PhoneControlActions phoneCtrl;
     private final BrowserEngine browserEngine;
+    private final AppUpdateActions appUpdates;
     /** 内置终端；轻量版安装包里为 null，此时 term.* 动作一律按「不支持」回复 */
     private final TermEngine termEngine;
     private int notificationSeq = 1000;
@@ -183,6 +185,7 @@ final class NativeActions {
         this.events = events;
         this.phoneCtrl = new PhoneControlActions(activity, host, io, a11yExec);
         this.browserEngine = browserEngine;
+        this.appUpdates = new AppUpdateActions(context, events, io);
         // 完整版与轻量版是同一套代码：构建时按 phoneFull 注入布尔资源，只有完整版装配终端引擎
         this.termEngine = activity.getResources().getBoolean(R.bool.phone_full) ? new TermEngine(context) : null;
         if (termEngine != null) supported.addAll(TermEngine.ACTIONS);
@@ -250,6 +253,11 @@ final class NativeActions {
             case "backup.asset_put": io.execute(() -> backupAssetPut(args, cb)); break;
             case "backup.asset_list": io.execute(() -> backupAssetList(cb)); break;
             case "backup.asset_get": io.execute(() -> backupAssetGet(args, cb)); break;
+            case "app.update.status":
+            case "app.update.check":
+            case "app.update.run":
+            case "app.update.open_settings":
+                appUpdates.handle(action, args, cb); break;
             default:
                 if (!phoneCtrl.handle(action, args, cb) && (browserEngine == null || !browserEngine.handle(action, args, cb))
                         && (termEngine == null || !termEngine.handle(action, args, cb))) {

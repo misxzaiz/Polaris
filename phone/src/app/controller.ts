@@ -387,6 +387,21 @@ export interface TurnState {
   firstTokenAt: number;
 }
 
+export interface AppUpdateInfo {
+  version: string;
+  versionCode: number;
+  size: number;
+  notes?: string;
+}
+
+export interface AppUpdateState {
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'installing' | 'up-to-date' | 'error';
+  percent: number;
+  message: string;
+  available: AppUpdateInfo | null;
+  canInstall: boolean;
+}
+
 export interface NovelRunState {
   running: boolean;
   done: number;
@@ -743,6 +758,8 @@ export interface AppState {
   petBundle: PetStoreBundle | null;
   /** 聊天室与主动发消息状态 */
   chatroomBundle: ChatRoomBundle | null;
+  /** App 更新任务状态（仅「设置 → 关于」使用，不注册 AI 工具） */
+  appUpdate: AppUpdateState;
   activeChatRoomId: string;
   chatroomMessages: Record<string, RoomMessage[]>;
   chatroomHasMore: Record<string, boolean>;
@@ -892,6 +909,7 @@ export class AppController {
     recordings: [],
     petBundle: null,
     chatroomBundle: null,
+    appUpdate: { status: 'idle', percent: 0, message: '', available: null, canInstall: true },
     activeChatRoomId: 'room_banter',
     chatroomMessages: {},
     chatroomHasMore: {},
@@ -6933,6 +6951,16 @@ export class AppController {
       e.type === 'media-control'
     ) {
       this._voicePlayer?.handleNativeEvent(e.type, (e.data ?? {}) as Record<string, unknown>);
+    } else if (e.type === 'app-update') {
+      const d = (e.data ?? {}) as { stage?: string; percent?: number };
+      const percent = Math.max(0, Math.min(100, Math.round(Number(d.percent) || 0)));
+      if (d.stage === 'downloading') {
+        this.store.set((s) => ({
+          appUpdate: { ...s.appUpdate, status: 'downloading', percent, message: `正在下载更新 ${percent}%` },
+        }));
+      } else if (d.stage === 'installing') {
+        this.store.set((s) => ({ appUpdate: { ...s.appUpdate, status: 'installing', percent: 100, message: '已交给系统安装器，请确认安装' } }));
+      }
     }
   }
 
@@ -7878,6 +7906,58 @@ export class AppController {
   clearToast(): void {
     window.clearTimeout(this.toastTimer);
     if (this.state.toast) this.store.set({ toast: null });
+  }
+
+  async checkAppUpdate(): Promise<void> {
+    if (!this.bridge || !this.supports('app.update.check')) {
+      this.store.set({ appUpdate: { ...this.state.appUpdate, status: 'error', message: 'App 更新只在 Android 应用内支持' } });
+      return;
+    }
+    this.store.set({ appUpdate: { ...this.state.appUpdate, status: 'checking', message: '正在检查更新…', available: null } });
+    try {
+      const status = await this.bridge.native<{ canInstallPackages?: boolean }>('app.update.status');
+      const available = await this.bridge.native<AppUpdateInfo>('app.update.check');
+      this.store.set({
+        appUpdate: {
+          status: 'available',
+          percent: 0,
+          message: '',
+          available,
+          canInstall: status.canInstallPackages !== false,
+        },
+      });
+    } catch (e) {
+      const upToDate = e instanceof BridgeError && e.code === 'unavailable';
+      this.store.set({
+        appUpdate: {
+          ...this.state.appUpdate,
+          status: upToDate ? 'up-to-date' : 'error',
+          message: upToDate ? '当前已是最新版本' : this.errorText(e),
+        },
+      });
+    }
+  }
+
+  async runAppUpdate(): Promise<void> {
+    if (!this.bridge || !this.supports('app.update.run')) return;
+    this.store.set((s) => ({ appUpdate: { ...s.appUpdate, status: 'downloading', percent: 0, message: '准备下载…' } }));
+    try {
+      await this.bridge.native('app.update.run');
+      this.store.set((s) => ({ appUpdate: { ...s.appUpdate, status: 'installing', percent: 100, message: '已交给系统安装器，请确认安装' } }));
+    } catch (e) {
+      this.store.set((s) => ({ appUpdate: { ...s.appUpdate, status: 'error', message: this.errorText(e) } }));
+    }
+  }
+
+  async openAppUpdateSettings(): Promise<void> {
+    if (!this.bridge || !this.supports('app.update.open_settings')) return;
+    try {
+      await this.bridge.native('app.update.open_settings');
+      const status = await this.bridge.native<{ canInstallPackages?: boolean }>('app.update.status');
+      this.store.set((s) => ({ appUpdate: { ...s.appUpdate, canInstall: status.canInstallPackages !== false } }));
+    } catch (e) {
+      this.store.set((s) => ({ appUpdate: { ...s.appUpdate, status: 'error', message: this.errorText(e) } }));
+    }
   }
 
   errorText(e: unknown): string {
