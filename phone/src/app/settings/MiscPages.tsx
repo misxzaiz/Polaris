@@ -272,6 +272,20 @@ export function AboutPage(): React.JSX.Element {
       {update.status === 'downloading' ? `下载中 ${update.percent}%` : '下载并安装'}
     </Button>
   );
+  const openExternalUrl = (url: string): void => {
+    void app.openExternalUrl(url);
+  };
+  const issueBody = [
+    '## 问题描述',
+    '',
+    '<请描述你遇到的问题、复现步骤和期望结果>',
+    '',
+    '## 环境',
+    `- 版本：${device?.app || '未知'}`,
+    `- 运行环境：${bridgeKind}`,
+    `- 设备：${device ? [device.brand, device.model, device.os].filter(Boolean).join(' · ') : '未知'}`,
+  ].join('\n');
+  const issueUrl = `https://github.com/misxzaiz/Polaris/issues/new?title=${encodeURIComponent('[Phone] 问题反馈')}&body=${encodeURIComponent(issueBody)}`;
 
   return (
     <div className="pp-page" data-testid="settings-about-page">
@@ -292,6 +306,21 @@ export function AboutPage(): React.JSX.Element {
         <dt>数据</dt>
         <dd>会话、应用架、插件与配置均保存在本机</dd>
       </dl>
+      <div className="pp-card pp-stack">
+        <div className="pp-card-title">项目与反馈</div>
+        <div className="pp-row pp-wrap-row">
+          <Button small variant="soft" onClick={() => openExternalUrl('https://github.com/misxzaiz/Polaris')}>
+            GitHub 主页
+          </Button>
+          <Button small variant="soft" onClick={() => openExternalUrl('https://github.com/misxzaiz/Polaris/issues')}>
+            查看反馈
+          </Button>
+          <Button small variant="primary" onClick={() => openExternalUrl(issueUrl)}>
+            提交反馈
+          </Button>
+        </div>
+        <div className="pp-muted pp-small">提交反馈会自动附带版本与设备信息，方便定位问题。</div>
+      </div>
       <div className="pp-card pp-stack">
         <div className="pp-row">
           <div className="pp-card-title pp-grow">应用更新</div>
