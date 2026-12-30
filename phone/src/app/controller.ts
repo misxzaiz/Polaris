@@ -918,7 +918,7 @@ export class AppController {
     aiTraceDetails: {},
     aiTraceListOpen: false,
     floatingPanel: null,
-    workspacePanel: { open: false, collapsed: false, mode: 'floating', tabs: [], activeTabId: '', ratio: 0.44 },
+    workspacePanel: { open: false, collapsed: false, mode: 'floating', tabs: [], activeTabId: '', ratio: 0.38 },
     phonePrefs: { ...DEFAULT_PHONE_PREFS },
     recentNotifications: [],
     lastNfcTag: null,
@@ -6429,11 +6429,14 @@ export class AppController {
       const tabs = exists
         ? s.workspacePanel.tabs.map((t) => (t.panelId === id && props ? { ...t, initialData: props } : t))
         : [...s.workspacePanel.tabs, { panelId: id, ...(props ? { initialData: props } : {}) }];
+      // 横屏默认固定右侧栏（真左右分栏）；竖屏沿用用户设置的宿主（默认悬浮窗）
+      const landscape = typeof window !== 'undefined' && window.innerWidth > window.innerHeight;
+      const mode = landscape ? 'right' : this.state.settings.ui.workspaceMode;
       return {
         workspacePanel: {
           open: true,
           collapsed: false,
-          mode: this.state.settings.ui.workspaceMode,
+          mode,
           tabs,
           activeTabId: id,
           ratio: this.state.settings.ui.workspaceRatio,
@@ -6498,8 +6501,21 @@ export class AppController {
     }));
   }
 
+  /** 横竖屏旋转对账：竖→横时把悬浮工作区升级为固定右侧栏（真分栏）；横→竖时右栏退回悬浮（不遮挡对话）。
+   *  由 FloatingWorkspaceHost 的 useLandscape 变化触发，幂等：状态已是目标态时不写 store。 */
+  alignWorkspacePanelToOrientation(landscape: boolean): void {
+    if (typeof window === 'undefined') return;
+    const wp = this.state.workspacePanel;
+    if (!wp.open || wp.tabs.length === 0) return;
+    if (landscape && wp.mode !== 'right') {
+      this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, mode: 'right', collapsed: false } }));
+    } else if (!landscape && wp.mode === 'right') {
+      this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, mode: 'floating', collapsed: false } }));
+    }
+  }
+
   setWorkspacePanelRatio(ratio: number): void {
-    const clamped = Math.min(0.7, Math.max(0.3, Number.isFinite(ratio) ? ratio : 0.44));
+    const clamped = Math.min(0.7, Math.max(0.3, Number.isFinite(ratio) ? ratio : 0.38));
     this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, ratio: clamped } }));
     window.clearTimeout(this.workspaceRatioTimer);
     this.workspaceRatioTimer = window.setTimeout(() => {

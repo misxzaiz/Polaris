@@ -4121,6 +4121,22 @@ h6.md-h {
   flex-direction: row;
   align-items: stretch;
 }
+/* 真左右分栏：左=对话流+输入框（pp-workspace-main 内含 Composer），右=工具面板宿主 */
+.pp-workspace-split.is-open > .pp-workspace-main {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+}
+/* 输入框归属左栏：分栏时输入框贴左栏底部，宽度跟左栏，不再被右栏挤压 */
+.pp-workspace-split.is-open > .pp-workspace-main > .pp-composer-wrap {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 100%;
+  margin-right: 0;
+}
+.pp-workspace-split:not(.is-open) > .pp-workspace-main {
+  min-height: 0;
+}
 .pp-workspace-main {
   flex: 1 1 auto;
   min-width: 0;

@@ -84,7 +84,7 @@ test('workspace mode and ratio persist through settings and switching', async ()
   await controller.init(new MemoryRepo(), kv);
 
   assert.equal(controller.state.settings.ui.workspaceMode, 'floating');
-  assert.equal(controller.state.settings.ui.workspaceRatio, 0.44);
+  assert.equal(controller.state.settings.ui.workspaceRatio, 0.38);
 
   controller.openWorkspacePanel('map');
   controller.setWorkspacePanelMode('right');
@@ -150,4 +150,53 @@ test('AI workspace target is visible in app state, app actions, and system promp
   await controller.runAppAction('workspace.close', {});
   assert.equal(controller.state.workspacePanel.open, false);
   assert.equal(controller.state.workspacePanel.tabs.length, 1, 'AI 关闭宿主不销毁页签栈');
+});
+
+test('landscape opens workspace as right pane and orientation realigns mode', async () => {
+  installNodeGlobals();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: false }), { status: 404 });
+  const controller = new AppController();
+  try {
+    await controller.init(new MemoryRepo(), memKv());
+
+    // 竖屏打开：沿用用户宿主设置（默认 floating）
+    globalThis.window.innerWidth = 390;
+    globalThis.window.innerHeight = 844;
+    controller.openWorkspacePanel('map');
+    assert.equal(controller.state.workspacePanel.mode, 'floating', '竖屏默认悬浮窗');
+
+    // 竖→横旋转对账：悬浮升级为右栏
+    controller.alignWorkspacePanelToOrientation(true);
+    assert.equal(controller.state.workspacePanel.mode, 'right', '横屏旋转后升级为固定右侧栏');
+    assert.equal(controller.state.workspacePanel.tabs.length, 1, '旋转升级不销毁页签');
+
+    // 横屏再打开新面板：直接 right 模式
+    globalThis.window.innerWidth = 844;
+    globalThis.window.innerHeight = 390;
+    controller.openWorkspacePanel('terminal');
+    assert.equal(controller.state.workspacePanel.mode, 'right', '横屏打开面板默认固定右侧栏');
+    assert.equal(controller.state.workspacePanel.activeTabId, 'terminal');
+
+    // 横→竖旋转对账：右栏退回悬浮
+    globalThis.window.innerWidth = 390;
+    globalThis.window.innerHeight = 844;
+    controller.alignWorkspacePanelToOrientation(false);
+    assert.equal(controller.state.workspacePanel.mode, 'floating', '竖屏旋转后退回悬浮窗');
+    assert.equal(controller.state.workspacePanel.tabs.length, 2, '旋转退回不销毁页签栈');
+
+    // 幂等：重复对齐不产生多余写（状态不变）
+    const before = controller.state.workspacePanel;
+    controller.alignWorkspacePanelToOrientation(false);
+    assert.equal(controller.state.workspacePanel, before, '已对齐时对账不重写状态');
+
+    // 未打开工作区时对账为空操作
+    controller.closeWorkspacePanel();
+    controller.alignWorkspacePanelToOrientation(true);
+    assert.equal(controller.state.workspacePanel.open, false, '未打开时对账不改变 open');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window.innerWidth = 390;
+    globalThis.window.innerHeight = 844;
+  }
 });

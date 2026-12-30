@@ -16,6 +16,7 @@ import { BUILTIN_PANELS } from './panels/registry.ts';
 import { PanelContent } from './panels/PanelContent.tsx';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
+import { useLandscape } from './useLandscape.ts';
 import { Icon, IconButton } from './ui.tsx';
 
 const ORB_SIZE = 46;
@@ -59,7 +60,8 @@ function panelTitle(panelId: string, plugins: Array<{ id: string; name: string }
 export function FloatingWorkspaceHost(): React.JSX.Element | null {
   const state = useStore(app.store, (s) => s.workspacePanel);
   const plugins = useStore(app.store, (s) => s.plugins);
-  const isLandscape = window.innerWidth > window.innerHeight;
+  // 响应式横竖屏：随 useLandscape 订阅更新，避免渲染期直读 window 导致旋转后陈旧
+  const isLandscape = useLandscape();
   const isRightMode = state.mode === 'right' && isLandscape;
   const [fullscreen, setFullscreen] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -87,13 +89,6 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const syncOrientation = (): void => {
-      const landscape = window.innerWidth > window.innerHeight;
-      if (!landscape && app.state.workspacePanel.mode === 'right') {
-        app.setWorkspacePanelMode('floating');
-      }
-    };
-    syncOrientation();
     const sync = (): void => {
       const b = screenBounds();
       const nextSize = {
@@ -109,15 +104,16 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     };
     window.addEventListener('resize', sync);
     window.addEventListener('orientationchange', sync);
-    window.addEventListener('resize', syncOrientation);
-    window.addEventListener('orientationchange', syncOrientation);
     return () => {
       window.removeEventListener('resize', sync);
       window.removeEventListener('orientationchange', sync);
-      window.removeEventListener('resize', syncOrientation);
-      window.removeEventListener('orientationchange', syncOrientation);
     };
   }, []);
+
+  // 旋转对账：竖→横升级为右栏，横→竖退回悬浮（controller 内幂等，已对齐则不写）
+  useEffect(() => {
+    app.alignWorkspacePanelToOrientation(isLandscape);
+  }, [isLandscape]);
 
   useEffect(() => {
     window.clearTimeout(tuckTimerRef.current);

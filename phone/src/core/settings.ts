@@ -726,7 +726,7 @@ export const DEFAULT_UI: UiConfig = {
   chrome: { ...DEFAULT_UI_CHROME },
   visiblePanels: [...DEFAULT_VISIBLE_PANELS],
   workspaceMode: 'floating',
-  workspaceRatio: 0.44,
+  workspaceRatio: 0.38,
   customCss: '',
   customSlashCommands: [],
 };

@@ -623,6 +623,7 @@ export function ChatScreen(): React.JSX.Element {
           className="pp-panel-btn"
           onClick={() => {
             if (isLandscape) {
+              // 横屏直达右栏：先展示面板中心选择页，选定工具后进右侧工作区（openWorkspacePanel 横屏默认 right 模式）
               app.showPanelHubHome();
               app.openPanelHub();
               return;
@@ -659,7 +660,6 @@ export function ChatScreen(): React.JSX.Element {
         </div>
       )}
 
-      <FloatingInteractiveHost />
       {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
       {!workspaceRight && !studyActive && <ActiveWorkspaceHost />}
 
@@ -668,6 +668,7 @@ export function ChatScreen(): React.JSX.Element {
         style={workspaceRight ? ({ ['--workspace-ratio' as string]: `${Math.round(workspaceRightRatio * 100)}%` } as React.CSSProperties) : undefined}
       >
         <section className="pp-workspace-main" data-testid="workspace-left-pane">
+          {/* 顶栏横屏直达右栏（openWorkspacePanel 默认 right）；竖屏先打开面板中心 Sheet 供选择 */}
           {pagerMode ? (
             <div
               ref={pagerRef}
@@ -732,9 +733,15 @@ export function ChatScreen(): React.JSX.Element {
               scrollPositionsRef={scrollPositionsRef}
             />
           )}
+          {/* 根因修复：输入框归属左栏——Composer 是 pp-workspace-main 的直接子元素，
+              与消息流同列：分栏时输入框贴左栏底部（CSS .is-open > main > .pp-composer-wrap），
+              竖屏时结构与旧版一致，任何形态下都始终渲染 */}
+          <Composer />
         </section>
-        {workspaceRight ? <LandscapeWorkspaceHost /> : <WebBrowserDock />}
+        {workspaceRight && <LandscapeWorkspaceHost />}
       </div>
+      {!workspaceRight && <WebBrowserDock />}
+      <FloatingInteractiveHost />
 
       {winManagerOpen && pagerMode && (
         <Sheet
@@ -907,9 +914,6 @@ export function ChatScreen(): React.JSX.Element {
           </Button>
         </div>
       )}
-      <div className={workspaceRight ? 'pp-workspace-composer' : undefined}>
-        <Composer />
-      </div>
     </div>
   );
 }

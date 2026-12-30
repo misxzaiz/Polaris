@@ -28,7 +28,7 @@ const FP_ORB_TUCK_RATIO = 0.35;
 const FP_ORB_POS_KEY = 'polaris-phone.fpanel-orb.pos.v1';
 
 function getScreenBounds(): { left: number; right: number; top: number; bottom: number; width: number; height: number } {
-  const el = typeof document !== 'undefined' ? document.querySelector('.pp-screen') : null;
+  const el = typeof document !== 'undefined' ? document.querySelector('.pp-workspace-main') : null;
   const r = el?.getBoundingClientRect();
   if (r && r.width > 120) {
     return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
