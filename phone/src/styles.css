@@ -5862,6 +5862,14 @@ h6.md-h {
   overflow: hidden;
   z-index: 8;
 }
+.pp-workspace-page > .pp-webb {
+  flex: 1 1 auto;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  z-index: 1;
+}
 .pp-webb.is-floating {
   position: fixed;
   margin: 0;

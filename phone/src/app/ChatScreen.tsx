@@ -659,7 +659,6 @@ export function ChatScreen(): React.JSX.Element {
       )}
 
       <FloatingInteractiveHost />
-      <WebBrowserDock />
       {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
 
       <div
@@ -732,7 +731,7 @@ export function ChatScreen(): React.JSX.Element {
             />
           )}
         </section>
-        {workspaceRight && <LandscapeWorkspaceHost />}
+        {workspaceRight ? <LandscapeWorkspaceHost /> : <WebBrowserDock />}
       </div>
 
       {winManagerOpen && pagerMode && (
