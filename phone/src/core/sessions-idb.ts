@@ -7,7 +7,7 @@
  * - 监听 db.onversionchange / db.onclose，遇到底层回收连接自动单飞重连并重试一次当前操作；
  * - open() 对 onblocked 等待旧连接释放并对瞬态错误做指数退避重试。
  */
-import type { ArtifactDoc, GalleryItemDoc, GalleryPersonaDoc, SessionDoc, SessionMeta } from './types.ts';
+import type { AiCallTraceDoc, ArtifactDoc, GalleryItemDoc, GalleryPersonaDoc, SessionDoc, SessionMeta } from './types.ts';
 import type { MemoryItem, MemoryScopeMeta } from './memory/types.ts';
 import { toMeta, type SessionRepo } from './sessions.ts';
 
@@ -20,8 +20,9 @@ const GALLERY_ITEMS = 'gallery_items';
 const GALLERY_PERSONAS = 'gallery_personas';
 const MEMORIES = 'memories';
 const MEMORY_META = 'memory_meta';
+const AI_TRACES = 'ai_traces';
 
-export const IDB_VERSION = 4;
+export const IDB_VERSION = 5;
 
 export interface IdbOpenOptions {
   /** 测试或自定义环境注入的 IDBFactory，默认使用全局 indexedDB */
@@ -118,6 +119,11 @@ function openDatabaseOnce(name: string, idb: IDBFactory, blockedTimeoutMs: numbe
       }
       if (!db.objectStoreNames.contains(MEMORY_META)) {
         db.createObjectStore(MEMORY_META, { keyPath: 'scope' });
+      }
+      if (!db.objectStoreNames.contains(AI_TRACES)) {
+        const ts = db.createObjectStore(AI_TRACES, { keyPath: 'id' });
+        ts.createIndex('by_message', 'messageId', { unique: false });
+        ts.createIndex('by_session', 'sessionId', { unique: false });
       }
     };
 
@@ -448,6 +454,29 @@ export class IdbRepo implements SessionRepo {
 
   async putMemoryMeta(meta: MemoryScopeMeta): Promise<void> {
     await this.run(MEMORY_META, 'readwrite', (s) => s.put(meta));
+  }
+
+  // ---------- AI 调用原样追踪（v5） ----------
+
+  async listAiTraces(messageId?: string): Promise<AiCallTraceDoc[]> {
+    if (messageId) {
+      return this.run<AiCallTraceDoc[]>(AI_TRACES, 'readonly', (s) => s.index('by_message').getAll(messageId));
+    }
+    return this.run<AiCallTraceDoc[]>(AI_TRACES, 'readonly', (s) => s.getAll());
+  }
+
+  async putAiTrace(doc: AiCallTraceDoc): Promise<void> {
+    await this.run(AI_TRACES, 'readwrite', (s) => s.put(doc));
+  }
+
+  async removeAiTraces(messageId: string): Promise<void> {
+    const rows = await this.listAiTraces(messageId);
+    for (const row of rows) await this.run(AI_TRACES, 'readwrite', (s) => s.delete(row.id));
+  }
+
+  async removeAiTracesBySession(sessionId: string): Promise<void> {
+    const rows = await this.run<AiCallTraceDoc[]>(AI_TRACES, 'readonly', (s) => s.index('by_session').getAll(sessionId));
+    for (const row of rows) await this.run(AI_TRACES, 'readwrite', (s) => s.delete(row.id));
   }
 
   async kvGet<T>(key: string): Promise<T | undefined> {

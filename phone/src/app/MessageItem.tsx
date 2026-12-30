@@ -13,7 +13,7 @@ import { extractInlineFollowup } from '../core/followup.ts';
 import { TRANSLATE_LANGS, langLabelOf } from '../core/translate.ts';
 import type { ToolDef } from '../core/loop.ts';
 import { contentToText } from '../core/sessions.ts';
-import type { FilePart, ImagePart, Msg, MsgBlock } from '../core/types.ts';
+import type { AiRawSseEvent, FilePart, ImagePart, Msg, MsgBlock } from '../core/types.ts';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { HtmlPreviewCard } from './HtmlPreviewCard.tsx';
@@ -488,6 +488,7 @@ export const AssistantBlock = memo(function AssistantBlock({ sessionId: sessionI
   const stopped = msg?.stopped;
   const [copied, setCopied] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [traceOpen, setTraceOpen] = useState(false);
   const [isLong, setIsLong] = useState(false);
   const [inlineTr, setInlineTr] = useState<{ open: boolean; to: string; resolvedTo?: string; dst: string; loading: boolean; error: string } | null>(null);
   const msgRef = useRef<HTMLDivElement>(null);
@@ -776,6 +777,17 @@ export const AssistantBlock = memo(function AssistantBlock({ sessionId: sessionI
                   <Icon name="volume" size={16} /> 从此条连续朗读
                 </Button>
               )}
+              {msg.aiTrace && (
+                <Button
+                  variant="soft"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void app.openAiTraceDetails(msg.id).then(() => setTraceOpen(true));
+                  }}
+                >
+                  <Icon name="spark" size={16} /> AI 调用过程
+                </Button>
+              )}
               {text && sessionId && msg?.id && (
                 <Button
                   variant="soft"
@@ -842,6 +854,30 @@ export const AssistantBlock = memo(function AssistantBlock({ sessionId: sessionI
                   <Icon name="trash" size={16} /> 删除此条消息
                 </Button>
               )}
+            </div>
+          </Sheet>
+        )}
+        {traceOpen && msg?.aiTrace && (
+          <Sheet title={`AI 调用过程 · ${msg.aiTrace.callCount} 次`} onClose={() => setTraceOpen(false)}>
+            <div className="pp-stack">
+              {msg.aiTrace.calls.map((call) => (
+                <div key={call.callId} className="pp-note">
+                  <div>第 {call.step} 步 · {call.kind} · {call.finishReason || '未知'}{call.streamIncomplete ? ' · 流中断' : ''}</div>
+                  <div className="pp-muted pp-small">工具 {call.toolCallCount} 个 · {(call.durationMs / 1000).toFixed(1)}s · {call.modelId}</div>
+                  {call.tools.map((tool) => (
+                    <div key={tool.callId} className="pp-muted pp-small">🔧 {tool.name} · {tool.status}{tool.parsed ? '' : ' · 参数解析失败'}</div>
+                  ))}
+                </div>
+              ))}
+              {(app.store.get().aiTraceDetails[msg.id] ?? []).map((detail) => (
+                <details key={detail.callId} className="pp-note">
+                  <summary>原样内容：{detail.callId}</summary>
+                  <pre className="pp-pre">{detail.request.bodyRaw}</pre>
+                  {detail.response.rawEvents.map((ev: AiRawSseEvent, i: number) => (
+                    <pre key={i} className="pp-pre">{ev.event ? `${ev.event}\n` : ''}{ev.data}</pre>
+                  ))}
+                </details>
+              ))}
             </div>
           </Sheet>
         )}

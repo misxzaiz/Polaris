@@ -224,6 +224,106 @@ export interface Msg {
   modelId?: string;
   error?: string;
   stopped?: StopReason;
+  /** 本条回复的 AI 调用摘要；详情在 ai_traces store */
+  aiTrace?: AiTurnTrace;
+}
+
+export type AiCallKind = 'agent_step' | 'auto_continue' | 'no_tool_summary' | 'context_compact' | 'auxiliary';
+
+export interface AiToolTraceSummary {
+  callId: string;
+  name: string;
+  status: ToolStatus;
+  durationMs?: number;
+  argsRaw: string;
+  parsed: boolean;
+  resultPreview: string;
+  error?: string;
+}
+
+export interface AiCallTraceSummary {
+  callId: string;
+  kind: AiCallKind;
+  step: number;
+  providerId: string;
+  modelId: string;
+  protocol: 'openai' | 'anthropic';
+  startedAt: number;
+  durationMs: number;
+  finishReason: string | null;
+  streamIncomplete: boolean;
+  toolCallCount: number;
+  textPreview: string;
+  reasoningPreview: string;
+  tools: AiToolTraceSummary[];
+  error?: string;
+}
+
+export interface AiTurnTrace {
+  version: 1;
+  turnId: string;
+  messageId: string;
+  callCount: number;
+  toolCallCount: number;
+  stopped: StopReason;
+  hasError: boolean;
+  streamIncomplete: boolean;
+  lengthTruncated: boolean;
+  calls: AiCallTraceSummary[];
+}
+
+export interface AiRawSseEvent {
+  event?: string;
+  data: string;
+}
+
+export interface AiTraceModelResult {
+  text: string;
+  reasoning: string;
+  toolCalls: ToolCall[];
+  finishReason: string | null;
+  streamIncomplete?: boolean;
+}
+
+export interface AiCallTraceDoc {
+  id: string;
+  sessionId: string;
+  messageId: string;
+  callId: string;
+  kind: AiCallKind;
+  step: number;
+  providerId: string;
+  modelId: string;
+  protocol: 'openai' | 'anthropic';
+  startedAt: number;
+  durationMs: number;
+  request: {
+    url: string;
+    method: string;
+    bodyRaw: string;
+    toolNames: string[];
+    headerNames: string[];
+  };
+  response: {
+    httpStatus: number;
+    rawEvents: AiRawSseEvent[];
+    normalized: {
+      text: string;
+      reasoning: string;
+      toolCalls: ToolCall[];
+      finishReason: string | null;
+      usage?: Usage;
+      streamIncomplete?: boolean;
+    };
+  };
+  execution?: {
+    toolName: string;
+    status: ToolStatus;
+    argsRaw: string;
+    resultRaw: string;
+    durationMs?: number;
+    error?: string;
+  };
 }
 
 export interface SessionDoc {

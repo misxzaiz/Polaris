@@ -2,7 +2,7 @@
  * 会话：数据模型、仓储接口、内存实现，以及「会话 → 模型上下文」的转换与 token 估算。
  * 真正落盘的实现见 sessions-idb.ts（浏览器 IndexedDB）。
  */
-import type { ArtifactDoc, FilePart, GalleryItemDoc, GalleryPersonaDoc, ImagePart, Msg, SessionDoc, SessionMeta, TextPart, UserContent, WireContentPart, WireMessage } from './types.ts';
+import type { AiCallTraceDoc, ArtifactDoc, FilePart, GalleryItemDoc, GalleryPersonaDoc, ImagePart, Msg, SessionDoc, SessionMeta, TextPart, UserContent, WireContentPart, WireMessage } from './types.ts';
 import type { MemoryItem, MemoryScopeMeta } from './memory/types.ts';
 
 export interface SessionRepo {
@@ -34,6 +34,10 @@ export interface SessionRepo {
   getMemoryMeta?(scope: string): Promise<MemoryScopeMeta | null>;
   listMemoryMetas?(): Promise<MemoryScopeMeta[]>;
   putMemoryMeta?(meta: MemoryScopeMeta): Promise<void>;
+  listAiTraces?(messageId?: string): Promise<AiCallTraceDoc[]>;
+  putAiTrace?(doc: AiCallTraceDoc): Promise<void>;
+  removeAiTraces?(messageId: string): Promise<void>;
+  removeAiTracesBySession?(sessionId: string): Promise<void>;
 }
 
 export function newId(prefix = ''): string {

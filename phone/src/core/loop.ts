@@ -5,8 +5,10 @@
  * 达到轮数上限、用户停止或出错。与具体模型、具体传输、具体界面都无关。
  * v1.1：新增流式工具参数增量回调（支持 HTML 实时预览）与 usage 汇总。
  */
-import type { MsgBlock, StopReason, ToolCall, ToolCardData, ToolImage, ToolStatus, ToolTrace, Usage, UsageRecord, WireMessage } from './types.ts';
+import type { AiCallKind, AiCallTraceDoc, AiTraceModelResult, MsgBlock, StopReason, ToolCall, ToolCardData, ToolImage, ToolStatus, ToolTrace, Usage, UsageRecord, WireMessage } from './types.ts';
 import type { ChatOptions, ChatResult, ToolSpec } from './providers/openai.ts';
+import { ModelDetailRecorder } from './ai-trace.ts';
+import type { AiTurnTraceRecorder } from './ai-trace.ts';
 
 /** 工具的返回：文本给模型和界面，image 额外回灌给支持看图的模型，card 在消息流内嵌渲染 */
 export interface ToolOutput {
@@ -59,6 +61,10 @@ export interface LoopHooks {
   beforeTool?: (trace: ToolTrace, tool: ToolDef) => Promise<void> | void;
   /** 达到工具轮数上限、即将让模型做无工具收尾总结时触发 */
   onMaxStepsSummary?: (info: { maxSteps: number; toolCalls: number }) => void;
+  /** 每次真实模型调用开始（beforeStep 更早，适合创建调用记录） */
+  onModelCallStart?: (info: { callId: string; kind: AiCallKind; step: number }) => void;
+  /** 每次真实模型调用结束 */
+  onModelCallEnd?: (info: { result: AiTraceModelResult; error?: string }) => void;
 }
 
 export interface LoopConfig {
@@ -249,6 +255,14 @@ export async function runAgentLoop(opts: {
   config?: Partial<LoopConfig>;
   /** 可选工具调用解包器（如把 cap_call 解包为内部真实 ToolDef，完整保留审批门、串并行调度与卡片身份） */
   resolveToolCall?: (call: ToolCall) => ResolvedLoopToolCall | null;
+  /** 可选 AI 调用摘要记录器；详情由 controller 从 provider 采集 */
+  traceRecorder?: AiTurnTraceRecorder;
+  /** 可选每步 AI 原样详情采集器 */
+  detailRecorder?: (detail: AiCallTraceDoc) => void;
+  /** 本轮助手消息 ID，用于详情记录归属 */
+  detailMessageId?: string;
+  /** 本轮会话 ID，用于详情记录归属与级联清理 */
+  detailSessionId?: string;
 }): Promise<LoopResult> {
   const cfg: LoopConfig = { ...DEFAULT_LOOP_CONFIG, ...(opts.config ?? {}) };
   const hooks = opts.hooks ?? {};
@@ -430,33 +444,70 @@ export async function runAgentLoop(opts: {
     const stepStartBlockIdx = blocks.length;
     const stepT0 = Date.now();
     const wireMessages = pruneHistoryImages(history, cfg.maxHistoryImages ?? 2);
-    const res = await cancelOnAbort(
-      opts.model(wireMessages, {
-        tools: undefined,
-        signal: opts.signal,
-        onDelta: (t) => {
-          if (!t) return;
-          if (!sepAdded) {
-            sepAdded = true;
-            if (text.trim() && !text.endsWith('\n')) {
-              text += '\n\n';
-              hooks.onDelta?.('\n\n');
+    const nextCallId = opts.traceRecorder?.beginCall('no_tool_summary', steps) ?? '';
+    if (nextCallId && hooks.onModelCallStart) hooks.onModelCallStart({ callId: nextCallId, kind: 'no_tool_summary', step: steps });
+    let detailRecorder: ModelDetailRecorder | null = null;
+    if (opts.detailRecorder) detailRecorder = new ModelDetailRecorder();
+    let res: ChatResult;
+    try {
+      res = await cancelOnAbort(
+        opts.model(wireMessages, {
+          traceRecorder: detailRecorder ?? undefined,
+          onTraceSnapshot: detailRecorder
+            ? () => {
+                const call = opts.traceRecorder?.currentCall();
+                const doc = detailRecorder!.doc({
+                  sessionId: opts.detailSessionId ?? '',
+                  messageId: opts.detailMessageId ?? '',
+                  callId: nextCallId,
+                  kind: 'no_tool_summary',
+                  step: steps,
+                  providerId: call?.providerId ?? '',
+                  modelId: call?.modelId ?? '',
+                  protocol: call?.protocol ?? 'openai',
+                  startedAt: call?.startedAt ?? Date.now(),
+                  durationMs: call?.durationMs ?? 0,
+                });
+                if (doc) opts.detailRecorder?.(doc);
+              }
+            : undefined,
+          tools: undefined,
+          signal: opts.signal,
+          onDelta: (t) => {
+            if (!t) return;
+            if (!sepAdded) {
+              sepAdded = true;
+              if (text.trim() && !text.endsWith('\n')) {
+                text += '\n\n';
+                hooks.onDelta?.('\n\n');
+              }
             }
-          }
-          stepText += t;
-          text += t;
-          appendBlockText('text', t);
-          hooks.onDelta?.(t);
-        },
-        onReasoning: (t) => {
-          stepReasoning += t;
-          reasoning += t;
-          appendBlockText('thinking', t);
-          hooks.onReasoning?.(t);
-        },
-      }),
-      opts.signal,
-    );
+            stepText += t;
+            text += t;
+            appendBlockText('text', t);
+            hooks.onDelta?.(t);
+          },
+          onReasoning: (t) => {
+            stepReasoning += t;
+            reasoning += t;
+            appendBlockText('thinking', t);
+            hooks.onReasoning?.(t);
+          },
+        }),
+        opts.signal,
+      );
+    } catch (e) {
+      const errText = e instanceof Error ? e.message : String(e);
+      if (opts.traceRecorder) {
+        opts.traceRecorder.endCall({ text: '', reasoning: '', toolCalls: [], finishReason: null }, errText);
+        if (hooks.onModelCallEnd) hooks.onModelCallEnd({ result: { text: '', reasoning: '', toolCalls: [], finishReason: null }, error: errText });
+      }
+      throw e;
+    }
+    if (opts.traceRecorder) {
+      opts.traceRecorder.endCall(res);
+      if (hooks.onModelCallEnd) hooks.onModelCallEnd({ result: res });
+    }
     recordStepUsage(res, Math.max(1, Date.now() - stepT0));
     if (opts.signal.aborted) throw new LoopCancelled();
     if (res.reasoning !== stepReasoning) {
@@ -526,47 +577,84 @@ export async function runAgentLoop(opts: {
       const stepStartBlockIdx = blocks.length;
       const stepT0 = Date.now();
       const wireMessages = pruneHistoryImages(history, cfg.maxHistoryImages ?? 2);
-      const res = await cancelOnAbort(
-        opts.model(wireMessages, {
-          tools: specs,
-          signal: opts.signal,
-          onDelta: (t) => {
-            stepText += t;
-            text += t;
-            appendBlockText('text', t);
-            hooks.onDelta?.(t);
-          },
-          onReasoning: (t) => {
-            stepReasoning += t;
-            reasoning += t;
-            appendBlockText('thinking', t);
-            hooks.onReasoning?.(t);
-          },
-          onToolArgsDelta: (callId, name, partialArgs) => {
-            let st = streamingTraces.get(callId);
-            if (!st) {
-              st = {
-                id: callId,
-                name,
-                args: {},
-                argsText: partialArgs,
-                status: 'running',
-                startedAt: Date.now(),
-              };
-              streamingTraces.set(callId, st);
-              traces.push(st);
-              blocks.push({ type: 'tool', trace: st });
-              hooks.onToolStart?.(st);
-            } else {
-              st.name = name || st.name;
-              st.argsText = partialArgs;
-            }
-            emitBlocks();
-            hooks.onToolArgsDelta?.(st);
-          },
-        }),
-        opts.signal,
-      );
+      const callId = opts.traceRecorder?.beginCall('agent_step', steps) ?? '';
+      if (callId && hooks.onModelCallStart) hooks.onModelCallStart({ callId, kind: 'agent_step', step: steps });
+      let detailRecorder: ModelDetailRecorder | null = null;
+      if (opts.detailRecorder) detailRecorder = new ModelDetailRecorder();
+      let res: ChatResult;
+      try {
+        res = await cancelOnAbort(
+          opts.model(wireMessages, {
+            traceRecorder: detailRecorder ?? undefined,
+            onTraceSnapshot: detailRecorder
+              ? () => {
+                  const call = opts.traceRecorder?.currentCall();
+                  const doc = detailRecorder!.doc({
+                    sessionId: opts.detailSessionId ?? '',
+                    messageId: opts.detailMessageId ?? '',
+                    callId,
+                    kind: 'agent_step',
+                    step: steps,
+                    providerId: call?.providerId ?? '',
+                    modelId: call?.modelId ?? '',
+                    protocol: call?.protocol ?? 'openai',
+                    startedAt: call?.startedAt ?? Date.now(),
+                    durationMs: call?.durationMs ?? 0,
+                  });
+                  if (doc) opts.detailRecorder?.(doc);
+                }
+              : undefined,
+            tools: specs,
+            signal: opts.signal,
+            onDelta: (t) => {
+              stepText += t;
+              text += t;
+              appendBlockText('text', t);
+              hooks.onDelta?.(t);
+            },
+            onReasoning: (t) => {
+              stepReasoning += t;
+              reasoning += t;
+              appendBlockText('thinking', t);
+              hooks.onReasoning?.(t);
+            },
+            onToolArgsDelta: (tcCallId, name, partialArgs) => {
+              let st = streamingTraces.get(tcCallId);
+              if (!st) {
+                st = {
+                  id: tcCallId,
+                  name,
+                  args: {},
+                  argsText: partialArgs,
+                  status: 'running',
+                  startedAt: Date.now(),
+                };
+                streamingTraces.set(tcCallId, st);
+                traces.push(st);
+                blocks.push({ type: 'tool', trace: st });
+                hooks.onToolStart?.(st);
+              } else {
+                st.name = name || st.name;
+                st.argsText = partialArgs;
+              }
+              emitBlocks();
+              hooks.onToolArgsDelta?.(st);
+            },
+          }),
+          opts.signal,
+        );
+      } catch (e) {
+        const errText = e instanceof Error ? e.message : String(e);
+        if (opts.traceRecorder) {
+          opts.traceRecorder.endCall({ text: '', reasoning: '', toolCalls: [], finishReason: null }, errText);
+          if (hooks.onModelCallEnd) hooks.onModelCallEnd({ result: { text: '', reasoning: '', toolCalls: [], finishReason: null }, error: errText });
+        }
+        throw e;
+      }
+      if (opts.traceRecorder) {
+        opts.traceRecorder.endCall(res);
+        if (hooks.onModelCallEnd) hooks.onModelCallEnd({ result: res });
+      }
       recordStepUsage(res, Math.max(1, Date.now() - stepT0));
       if (res.usage?.promptTokens) lastPromptTokens = res.usage.promptTokens;
       if (opts.signal.aborted) return finish('cancelled');

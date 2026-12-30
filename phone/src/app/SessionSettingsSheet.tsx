@@ -67,6 +67,7 @@ export function SessionSettingsSheet({
   const setTab = (next: ActiveTab): void => app.openSessionSettings(next);
 
   const [lockMode, setLockMode] = useState<'session' | 'global'>(() => (sessionId ? 'session' : 'global'));
+  const [traceOpen, setTraceOpen] = useState(false);
   useEffect(() => {
     if (!sessionId) setLockMode('global');
   }, [sessionId]);
@@ -701,6 +702,21 @@ export function SessionSettingsSheet({
             </Button>
             <Button
               small
+              variant="soft"
+              disabled={!sessionId}
+              onClick={() => {
+                if (!sessionId) return;
+                void Promise.all(
+                  (app.store.get().messagesBySession[sessionId] ?? [])
+                    .filter((m) => m.role === 'assistant' && m.aiTrace)
+                    .map((m) => app.openAiTraceDetails(m.id)),
+                ).then(() => setTraceOpen(true));
+              }}
+            >
+              AI 调用记录
+            </Button>
+            <Button
+              small
               variant="ghost"
               onClick={() => {
                 onClose();
@@ -833,6 +849,31 @@ export function SessionSettingsSheet({
             </Button>
           </div>
         </div>
+      )}
+
+      {traceOpen && sessionId && (
+        <Sheet title="本会话 AI 调用" onClose={() => setTraceOpen(false)}>
+          <div className="pp-stack">
+            {(app.store.get().messagesBySession[sessionId] ?? [])
+              .filter((m) => m.role === 'assistant' && m.aiTrace)
+              .map((m) => (
+                <div key={m.id} className="pp-note">
+                  <div>{new Date(m.at).toLocaleTimeString('zh-CN')} · {m.aiTrace!.callCount} 次调用 · {m.aiTrace!.toolCallCount} 个工具</div>
+                  <div className="pp-muted pp-small">
+                    {m.aiTrace!.streamIncomplete ? '流中断；' : ''}
+                    {m.aiTrace!.lengthTruncated ? '长度截断；' : ''}
+                    {m.aiTrace!.hasError ? '有异常' : '正常'}
+                  </div>
+                  {(app.store.get().aiTraceDetails[m.id] ?? []).map((detail) => (
+                    <details key={detail.callId}>
+                      <summary>{detail.callId} · {detail.kind}</summary>
+                      <pre className="pp-pre">{detail.request.bodyRaw}</pre>
+                    </details>
+                  ))}
+                </div>
+              ))}
+          </div>
+        </Sheet>
       )}
     </Sheet>
   );

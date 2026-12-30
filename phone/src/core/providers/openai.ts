@@ -5,7 +5,7 @@
  * 浏览器里是直接 fetch，测试里可以是假实现。解析逻辑与传输方式无关。
  */
 import { createSseParser, type SseEvent } from '../sse.ts';
-import type { ToolCall, Usage, WireContentPart, WireMessage } from '../types.ts';
+import type { AiRawSseEvent, ToolCall, Usage, WireContentPart, WireMessage } from '../types.ts';
 
 export interface TransportRequest {
   url: string;
@@ -53,6 +53,34 @@ export interface ChatOptions {
   onReasoning?: (text: string) => void;
   /** 流式工具调用参数增量（供 HTML 实时预览等在生成参数期间边收边渲染） */
   onToolArgsDelta?: (callId: string, name: string, partialArgs: string) => void;
+  /** 可选：采集本次调用的请求原文与 SSE 原样事件；实现必须同步且无副作用 */
+  traceRecorder?: ModelTraceRecorder;
+  /** 可选：由 loop 层注入详情采集器，避免 provider 依赖 controller */
+  onTraceSnapshot?: (snapshot: ModelTraceSnapshot) => void;
+}
+
+export interface ModelTraceSnapshot {
+  request: {
+    url: string;
+    method: string;
+    bodyRaw: string;
+    toolNames: string[];
+    headerNames: string[];
+  };
+  response: {
+    httpStatus: number;
+    rawEvents: AiRawSseEvent[];
+    normalized: ChatResult;
+  };
+}
+
+export interface ModelTraceRecorder {
+  start(request: Omit<ModelTraceSnapshot['request'], 'toolNames' | 'headerNames'> & { headerNames: string[]; tools?: ToolSpec[] }): void;
+  response(status: number): void;
+  event(ev: SseEvent): void;
+  finish(result: ChatResult): void;
+  fail(error: unknown): void;
+  snapshot?(): AiRawSseEvent[];
 }
 
 export interface ChatResult {
@@ -289,6 +317,7 @@ async function readStream(body: ReadableStream<Uint8Array>, opts: ChatOptions): 
   const calls: PartCall[] = [];
 
   const eat = (ev: SseEvent): void => {
+    opts.traceRecorder?.event(ev);
     if (ev.data.trim() === '[DONE]') {
       // 根因修复：收到 [DONE] 即标记流已完结，不再死等代理关闭 TCP EOF（防假死 + 立即归还 WebView 连接池槽位）
       gotDone = true;
@@ -451,6 +480,7 @@ export async function chat(
     ...(cfg.maxTokens ? { max_tokens: cfg.maxTokens } : {}),
   };
   const payload: Record<string, unknown> = { ...baseBody, ...(cfg.extraBody ?? {}) };
+  let finalPayload = payload;
   const cacheKey = `${url}|${cfg.model}`;
   const learned = learnedEffortCache.get(cacheKey);
   if (typeof payload.reasoning_effort === 'string' && learned) {
@@ -464,16 +494,28 @@ export async function chat(
   }
 
   const sendOnce = (p: Record<string, unknown>) =>
-    transport({
+    (() => {
+      finalPayload = p;
+      const body = JSON.stringify(p);
+      opts.traceRecorder?.start({
+        url,
+        method: 'POST',
+        bodyRaw: body,
+        headerNames: Object.keys(headers),
+        tools: opts.tools,
+      });
+      return transport({
       url,
       method: 'POST',
       headers,
-      body: JSON.stringify(p),
+      body,
       signal: opts.signal,
       timeoutMs: opts.timeoutMs ?? 0,
-    });
+      });
+    })();
 
   let res = await sendOnce(payload);
+  opts.traceRecorder?.response(res.status);
   if (!res.ok) {
     const text = await safeText(res);
     const hasReasoningField = 'reasoning_effort' in payload || 'thinking' in payload;
@@ -529,17 +571,46 @@ export async function chat(
   const ctype = (res.headers.get('content-type') || '').toLowerCase();
   if (!res.body || ctype.includes('json')) {
     const raw = await res.text();
-    let json: Raw = {};
-    try {
-      json = JSON.parse(raw) as Raw;
-    } catch {
-      throw new ModelError(`模型服务返回了无法解析的内容：${brief(raw)}`, res.status, raw);
+    const normalized = (() => {
+      let json: Raw = {};
+      try {
+        json = JSON.parse(raw) as Raw;
+      } catch {
+        return null;
+      }
+      if (json.error) throw new ModelError(`模型服务报错：${errMessage(json.error)}`, res.status);
+      const choices = json.choices as Raw[] | undefined;
+      return resultFromChoice(Array.isArray(choices) ? choices[0] : undefined, json.usage);
+    })();
+    if (normalized) {
+      opts.traceRecorder?.finish(normalized);
+      return normalized;
     }
-    if (json.error) throw new ModelError(`模型服务报错：${errMessage(json.error)}`, res.status);
-    const choices = json.choices as Raw[] | undefined;
-    return resultFromChoice(Array.isArray(choices) ? choices[0] : undefined, json.usage);
+    opts.traceRecorder?.event({ event: '', data: raw });
+    throw new ModelError(`模型服务返回了无法解析的内容：${brief(raw)}`, res.status, raw);
   }
-  return readStream(res.body, opts);
+  try {
+    const r = await readStream(res.body, opts);
+    opts.traceRecorder?.finish(r);
+    opts.onTraceSnapshot?.({
+      request: {
+        url,
+        method: 'POST',
+        bodyRaw: JSON.stringify(finalPayload),
+        toolNames: (opts.tools ?? []).map((t) => t.function.name),
+        headerNames: Object.keys(headers),
+      },
+      response: {
+        httpStatus: res.status,
+        rawEvents: opts.traceRecorder?.snapshot?.() ?? [],
+        normalized: r,
+      },
+    });
+    return r;
+  } catch (e) {
+    opts.traceRecorder?.fail(e);
+    throw e;
+  }
 }
 
 /** 拉取模型列表（服务不支持时抛 ModelError，调用方允许用户手填）。 */

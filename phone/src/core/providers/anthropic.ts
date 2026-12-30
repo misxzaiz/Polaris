@@ -15,6 +15,7 @@ import {
   type ToolSpec,
   type Transport,
 } from './openai.ts';
+import type { ModelTraceSnapshot } from './openai.ts';
 
 type Raw = Record<string, unknown>;
 
@@ -177,6 +178,7 @@ function applyAnthropicUsage(u: Raw, finish: AnthropicFinishState): void {
 
 /** 解析 SSE 事件（message_start / content_block_delta / message_delta / message_stop / error…） */
 function eatEvent(ev: SseEvent, acc: BlockAcc, opts: ChatOptions, finish: AnthropicFinishState): void {
+  opts.traceRecorder?.event(ev);
   if (ev.data.trim() === '[DONE]') {
     finish.done = true;
     return;
@@ -286,7 +288,10 @@ export async function chat(
       delete body.temperature;
     }
   }
-  let res = await transport({ url, method: 'POST', headers, body: JSON.stringify(body), signal: opts.signal, timeoutMs: opts.timeoutMs ?? 0 });
+  const bodyRaw = JSON.stringify(body);
+  opts.traceRecorder?.start({ url, method: 'POST', bodyRaw, headerNames: Object.keys(headers), tools: opts.tools });
+  let res = await transport({ url, method: 'POST', headers, body: bodyRaw, signal: opts.signal, timeoutMs: opts.timeoutMs ?? 0 });
+  opts.traceRecorder?.response(res.status);
   if (!res.ok) {
     let text = '';
     try {
@@ -321,31 +326,52 @@ export async function chat(
   const idleMs = opts.idleTimeoutMs !== undefined ? opts.idleTimeoutMs : DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const acc: BlockAcc = { text: '', reasoning: '', toolCalls: [] };
   const finish: AnthropicFinishState = { reason: null };
-  for (;;) {
-    const { done, value } = await readChunkWithIdleTimeout(reader, idleMs);
-    if (done) break;
-    for (const ev of parser.push(decoder.decode(value, { stream: true }))) {
-      eatEvent(ev, acc, opts, finish);
-      if (finish.done) break;
+  try {
+    for (;;) {
+      const { done, value } = await readChunkWithIdleTimeout(reader, idleMs);
+      if (done) break;
+      for (const ev of parser.push(decoder.decode(value, { stream: true }))) {
+        eatEvent(ev, acc, opts, finish);
+        if (finish.done) break;
+      }
+      if (finish.done) {
+        // 收到 message_stop 立即退出并释放连接，不再死等代理关闭 TCP EOF
+        void reader.cancel().catch(() => {});
+        break;
+      }
     }
-    if (finish.done) {
-      // 收到 message_stop 立即退出并释放连接，不再死等代理关闭 TCP EOF
-      void reader.cancel().catch(() => {});
-      break;
+    if (!finish.done) {
+      for (const ev of parser.push(decoder.decode())) eatEvent(ev, acc, opts, finish);
+      const last = parser.flush();
+      if (last) eatEvent(last, acc, opts, finish);
     }
+    const r = {
+      text: acc.text,
+      reasoning: acc.reasoning,
+      toolCalls: acc.toolCalls.map((c) => ({ ...c, argsText: c.argsText || '{}' })),
+      finishReason: finish.reason,
+      usage: finish.usage,
+      // 没收到 message_stop 连接即断：流被中途掐断，正文可能不完整
+      streamIncomplete: !finish.done,
+    };
+    opts.traceRecorder?.finish(r);
+    opts.onTraceSnapshot?.({
+      request: {
+        url,
+        method: 'POST',
+        bodyRaw,
+        toolNames: (opts.tools ?? []).map((t) => t.function.name),
+        headerNames: Object.keys(headers),
+      },
+      response: {
+        httpStatus: res.status,
+        rawEvents: opts.traceRecorder?.snapshot?.() ?? [],
+        normalized: r,
+      },
+    } satisfies ModelTraceSnapshot);
+    return r;
+  } catch (e) {
+    opts.traceRecorder?.fail(e);
+    throw e;
   }
-  if (!finish.done) {
-    for (const ev of parser.push(decoder.decode())) eatEvent(ev, acc, opts, finish);
-    const last = parser.flush();
-    if (last) eatEvent(last, acc, opts, finish);
-  }
-  return {
-    text: acc.text,
-    reasoning: acc.reasoning,
-    toolCalls: acc.toolCalls.map((c) => ({ ...c, argsText: c.argsText || '{}' })),
-    finishReason: finish.reason,
-    usage: finish.usage,
-    // 没收到 message_stop 连接即断：流被中途掐断，正文可能不完整
-    streamIncomplete: !finish.done,
-  };
 }

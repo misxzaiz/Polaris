@@ -360,7 +360,7 @@ import type {
   WireContentPart,
   WireMessage,
 } from '../core/types.ts';
-import { AiTurnTraceRecorder, aiToolSummary } from '../core/ai-trace.ts';
+import { AiTurnTraceRecorder, ModelDetailRecorder, aiToolSummary } from '../core/ai-trace.ts';
 import { attachmentsToContent, filesToAttach, type Attach } from './attachments.ts';
 
 function chatFor(p: Provider, model?: ModelConfig): typeof chatOpenai {
@@ -4498,6 +4498,8 @@ export class AppController {
           ? Math.max(lastPromptTok, estimateWirePayload(hist, toolSpecs, doc.tokPerChar ?? 0.45).tokens)
           : estimateWirePayload(hist, toolSpecs, doc.tokPerChar ?? 0.45).tokens;
         if (estTok < Math.floor(windowTokens * policy.threshold)) return false;
+        const compactCallId = aiTraceRecorder.beginCall('context_compact', 0);
+        const compactDetailRecorder = new ModelDetailRecorder();
         const out = await compactWireMessages(
           hist,
           windowTokens,
@@ -4512,7 +4514,30 @@ export class AppController {
                 { role: 'system', content: cSys },
                 { role: 'user', content: cUser },
               ],
-              { signal: ac.signal, timeoutMs: reqTimeoutMs },
+              {
+                signal: ac.signal,
+                timeoutMs: reqTimeoutMs,
+                traceRecorder: compactDetailRecorder,
+                onTraceSnapshot: () => {
+                  const call = aiTraceRecorder.currentCall();
+                  const doc = compactDetailRecorder.doc({
+                    sessionId: sid,
+                    messageId: initTurn.assistantId,
+                    callId: compactCallId,
+                    kind: 'context_compact',
+                    step: 0,
+                    providerId: call?.providerId ?? provider.id,
+                    modelId: call?.modelId ?? model.id,
+                    protocol: call?.protocol ?? effectiveProtocol(provider, model),
+                    startedAt: call?.startedAt ?? Date.now(),
+                    durationMs: call?.durationMs ?? 0,
+                  });
+                  if (doc) {
+                    aiDetailDocs.push(doc);
+                    void this.repo?.putAiTrace?.(doc).catch(() => undefined);
+                  }
+                },
+              },
               {
                 maxTokens: Math.max(cMax, model.capabilities.thinking ? 4096 : 2048),
                 notifySwitch: true,
@@ -4563,6 +4588,19 @@ export class AppController {
         }
         if (!out.ok || (out.tokensAfter ?? estTok) >= Math.floor(windowTokens * policy.threshold)) {
           inLoopCompactExhausted = true;
+        }
+        if (out.ok) {
+          aiTraceRecorder.endCall({
+            text: out.summary ?? '',
+            reasoning: '',
+            toolCalls: [],
+            finishReason: 'stop',
+          });
+        } else {
+          aiTraceRecorder.endCall(
+            { text: '', reasoning: '', toolCalls: [], finishReason: null },
+            out.error ?? '上下文压缩失败',
+          );
         }
         return out.ok;
       };
