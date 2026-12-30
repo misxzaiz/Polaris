@@ -49,6 +49,7 @@ function saveOrbPos(pos: OrbPt): void {
 }
 
 function panelTitle(panelId: string, plugins: Array<{ id: string; name: string }>): string {
+  if (panelId.startsWith('settings:')) return '设置';
   if (panelId.startsWith('plugin:')) {
     return plugins.find((p) => `plugin:${p.id}` === panelId)?.name ?? '插件面板';
   }
@@ -58,7 +59,8 @@ function panelTitle(panelId: string, plugins: Array<{ id: string; name: string }
 export function FloatingWorkspaceHost(): React.JSX.Element | null {
   const state = useStore(app.store, (s) => s.workspacePanel);
   const plugins = useStore(app.store, (s) => s.plugins);
-  const isRightMode = state.mode === 'right';
+  const isLandscape = window.innerWidth > window.innerHeight;
+  const isRightMode = state.mode === 'right' && isLandscape;
   const [fullscreen, setFullscreen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [pos, setPos] = useState(() => {
@@ -81,9 +83,17 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
   const resizeRef = useRef<{ sx: number; sy: number; sw: number; sh: number; left: number; top: number } | null>(null);
   const orbDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(null);
   const tuckTimerRef = useRef<number | undefined>(undefined);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const syncOrientation = (): void => {
+      const landscape = window.innerWidth > window.innerHeight;
+      if (!landscape && app.state.workspacePanel.mode === 'right') {
+        app.setWorkspacePanelMode('floating');
+      }
+    };
+    syncOrientation();
     const sync = (): void => {
       const b = screenBounds();
       const nextSize = {
@@ -99,9 +109,13 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     };
     window.addEventListener('resize', sync);
     window.addEventListener('orientationchange', sync);
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
     return () => {
       window.removeEventListener('resize', sync);
       window.removeEventListener('orientationchange', sync);
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
     };
   }, []);
 
@@ -238,6 +252,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
   const isCollapsed = state.collapsed && !fullscreen;
   const orbOnRight = orbPos.x > window.innerWidth / 2;
   const tuckShift = orbTucked ? (orbOnRight ? ORB_SIZE * ORB_TUCK_RATIO : -ORB_SIZE * ORB_TUCK_RATIO) : 0;
+  const bodyHeight = bodyRef.current?.clientHeight ?? 0;
 
   return (
     <>
@@ -305,7 +320,11 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
             ))}
           </div>
           <div className="pp-fpanel-acts">
-            <button type="button" className="pp-mini-btn" onClick={() => app.toggleWorkspacePanelCollapsed(true)}>折叠</button>
+            {!isRightMode && (
+              <button type="button" className="pp-mini-btn" onClick={() => app.toggleWorkspacePanelCollapsed(true)}>
+                折叠
+              </button>
+            )}
             <button
               type="button"
               className="pp-mini-btn"
@@ -323,7 +342,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
           </div>
         </div>
 
-        <div className="pp-workspace-body">
+        <div className="pp-workspace-body" ref={bodyRef}>
           {state.tabs.map((tab) => (
             <div
               key={tab.panelId}
@@ -331,7 +350,13 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
               role="tabpanel"
               aria-hidden={tab.panelId !== activeTab.panelId}
             >
-              <PanelContent panelId={tab.panelId} initialData={tab.initialData} surface="dock" height={size.h - 38} maxHeight={fullscreen ? undefined : size.h - 38} />
+              <PanelContent
+                panelId={tab.panelId}
+                initialData={tab.initialData}
+                surface={isRightMode ? 'hub' : 'dock'}
+                height={isRightMode ? bodyHeight || undefined : size.h - 38}
+                maxHeight={isRightMode ? undefined : size.h - 38}
+              />
             </div>
           ))}
           {!fullscreen && !isCollapsed && (
@@ -361,4 +386,10 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
       </section>
     </>
   );
+}
+
+export function LandscapeWorkspaceHost(): React.JSX.Element | null {
+  const state = useStore(app.store, (s) => s.workspacePanel);
+  if (!state.open || state.tabs.length === 0) return null;
+  return <FloatingWorkspaceHost />;
 }

@@ -1950,6 +1950,41 @@ h6.md-h {
   }
 }
 
+@media (orientation: landscape) {
+  .pp-topbar {
+    height: 44px;
+  }
+
+  .pp-workspace-composer .pp-composer-wrap {
+    padding: 5px 10px calc(7px + env(safe-area-inset-right, 0px));
+  }
+
+  .pp-workspace-composer .pp-input {
+    max-height: 120px;
+    font-size: 14px;
+  }
+
+  .pp-workspace-composer .pp-menu.pp-menu-float {
+    left: auto;
+    right: 4px;
+    max-width: min(560px, 100%);
+  }
+
+  body {
+    display: flex;
+    justify-content: center;
+    background: var(--surface-2);
+  }
+
+  #root {
+    width: min(100%, 1280px);
+    height: 100dvh;
+    border: 0;
+    background: var(--bg);
+    position: relative;
+  }
+}
+
 /* ===== Phase 4: 加高输入框 / 工具栏 / 可布局画廊停靠 / 小说条 / 动态卡片 ===== */
 .pp-composer-wrap { position: relative; }
 .pp-menu.pp-menu-float { left: 12px; bottom: calc(100% + 4px); z-index: 30; }
@@ -4076,6 +4111,34 @@ h6.md-h {
 .pp-pager::-webkit-scrollbar {
   display: none;
 }
+.pp-workspace-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pp-workspace-split.is-open {
+  flex-direction: row;
+  align-items: stretch;
+}
+.pp-workspace-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pp-workspace-composer {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pp-workspace-composer > .pp-composer-wrap {
+  width: 100%;
+  max-width: 100%;
+}
 .pp-pager-cell {
   flex: 0 0 calc(100% - 28px);
   box-sizing: border-box;
@@ -6114,15 +6177,16 @@ h6.md-h {
   padding: 12px;
 }
 .pp-workspace-panel.is-right {
-  top: 52px !important;
-  right: 0;
-  bottom: 0;
-  left: auto;
-  height: auto !important;
+  position: relative !important;
+  inset: auto !important;
+  flex: 0 0 var(--workspace-ratio, 44%);
+  width: var(--workspace-ratio, 44%) !important;
+  height: 100% !important;
   border: none;
   border-left: 1px solid var(--border);
   border-radius: 0;
-  z-index: 38;
+  z-index: auto;
+  box-shadow: none;
 }
 .pp-workspace-panel.is-right .pp-fpanel-bar {
   cursor: default;
@@ -6151,13 +6215,7 @@ h6.md-h {
 .pp-workspace-ratio:active::after {
   background: var(--accent);
 }
-.pp-screen.has-workspace-right .pp-pager,
-.pp-screen.has-workspace-right > .pp-topbar {
-  margin-right: var(--workspace-ratio, 44%);
-}
-.pp-screen.has-workspace-right .pp-composer-wrap {
-  margin-right: var(--workspace-ratio, 44%);
-}
+.pp-workspace-panel.is-right .pp-webb-resize { display: none; }
 .pp-html-compact {
   display: flex;
   align-items: center;

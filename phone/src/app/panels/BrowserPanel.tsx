@@ -531,10 +531,11 @@ export function BrowserPanel(): React.JSX.Element {
   const [openMode, setOpenMode] = useState<BrowserViewMode>(wb.preferredMode || 'floating');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<BiliSearchItem[]>([]);
+  const wbVisible = wb.visible && !!wb.url;
 
   const go = async (opts: { url?: string; bvid?: string; title?: string; ua?: 'mobile' | 'desktop'; mode?: BrowserViewMode }): Promise<void> => {
     try {
-      await app.openBrowser({ ...opts, mode: opts.mode ?? openMode, forceMode: !wb.visible });
+      await app.openBrowser({ ...opts, mode: opts.mode ?? openMode, forceMode: !wbVisible });
       app.closePanelHub();
     } catch (e) {
       app.toast(e instanceof Error ? e.message : String(e), 'error');

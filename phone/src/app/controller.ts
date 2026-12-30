@@ -7638,6 +7638,11 @@ export class AppController {
     });
   }
 
+  openWorkspaceSettings(section: Section = 'home'): void {
+    this.store.set({ section, settingsDirect: section !== 'home' });
+    this.openWorkspacePanel('settings');
+  }
+
   closeSettings(): void {
     this.store.set({ page: 'chat', settingsDirect: false });
   }

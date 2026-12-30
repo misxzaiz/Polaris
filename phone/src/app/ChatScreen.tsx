@@ -3,10 +3,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { Composer } from './Composer.tsx';
+import { useLandscape } from './useLandscape.ts';
 import { StageDock, NovelStatusBar } from './StageDock.tsx';
 import { StudyStudio } from './StudyStudio.tsx';
 import { FloatingInteractiveHost } from './FloatingInteractiveHost.tsx';
-import { FloatingWorkspaceHost } from './FloatingWorkspaceHost.tsx';
+import { LandscapeWorkspaceHost } from './FloatingWorkspaceHost.tsx';
 import { WebBrowserDock } from './panels/BrowserPanel.tsx';
 import { SessionWindowCell, type SavedScrollPos } from './SessionWindowCell.tsx';
 import { resolveActiveModel } from '../core/settings.ts';
@@ -284,9 +285,10 @@ export function ChatScreen(): React.JSX.Element {
   const studyActive = useStore(app.store, (s) => s.studyActive);
   const hasStudyStages = useStore(app.store, (s) => !!(s.studyState && s.studyState.stages.length > 0));
   const browserReserveTop = useStore(app.store, (s) => s.webBrowser.nativeReserveTopDp ?? 0);
+  const isLandscape = useLandscape();
   const workspaceRight = useStore(
     app.store,
-    (s) => s.workspacePanel.open && !s.workspacePanel.collapsed && s.workspacePanel.mode === 'right',
+    (s) => isLandscape && s.workspacePanel.open && !s.workspacePanel.collapsed && s.workspacePanel.mode === 'right',
   );
   const workspaceRightRatio = useStore(app.store, (s) => s.workspacePanel.ratio);
 
@@ -565,8 +567,7 @@ export function ChatScreen(): React.JSX.Element {
 
   return (
     <div
-      className={`pp-screen${glassClass}${studyActive ? ' is-study-focus' : ''}${workspaceRight ? ' has-workspace-right' : ''}`}
-      style={workspaceRight ? ({ ['--workspace-ratio' as string]: `${Math.round(workspaceRightRatio * 100)}%` } as React.CSSProperties) : undefined}
+      className={`pp-screen${glassClass}${studyActive ? ' is-study-focus' : ''}`}
     >
       {!studyActive && <StageDock zone="background" />}
       <header className="pp-topbar">
@@ -617,13 +618,32 @@ export function ChatScreen(): React.JSX.Element {
             <span className="pp-panel-badge pp-cr-badge">{chatroomUnread > 9 ? '9+' : chatroomUnread}</span>
           )}
         </IconButton>
-        <IconButton label="工作台面板" className="pp-panel-btn" onClick={() => app.openPanelHub()}>
+        <IconButton
+          label="工作台面板"
+          className="pp-panel-btn"
+          onClick={() => {
+            if (isLandscape) {
+              app.openWorkspacePanel('map');
+              return;
+            }
+            app.openPanelHub();
+          }}
+        >
           <Icon name="apps" size={19} />
           {settings.ui.chrome.showTopbarBadge && artifactsCount > 0 && (
             <span className="pp-panel-badge">{artifactsCount > 9 ? '9+' : artifactsCount}</span>
           )}
         </IconButton>
-        <IconButton label="设置" onClick={() => app.openSettings('home')}>
+        <IconButton
+          label="设置"
+          onClick={() => {
+            if (isLandscape) {
+              app.openWorkspaceSettings();
+              return;
+            }
+            app.openSettings('home');
+          }}
+        >
           <Icon name="settings" size={19} />
         </IconButton>
       </header>
@@ -638,75 +658,82 @@ export function ChatScreen(): React.JSX.Element {
         </div>
       )}
 
-      <WebBrowserDock />
       <FloatingInteractiveHost />
-      <FloatingWorkspaceHost />
+      <WebBrowserDock />
       {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
 
-      {pagerMode ? (
-        <div
-          ref={pagerRef}
-          className="pp-pager"
-          style={browserReserveTop > 0 ? { paddingTop: browserReserveTop } : undefined}
-          onScroll={onPagerScroll}
-          onTouchStart={onPagerTouchStart}
-          onTouchEnd={onPagerTouchEnd}
-          onTouchCancel={onPagerTouchEnd}
-          onWheel={onPagerWheel}
-        >
-          {displayKeys.map((key, idx) => {
-            // 距当前激活格超过 1 格的远端窗口启用 content-visibility:auto，降内存提流畅且不改当前窗高度
-            const isFar = activeIdx >= 0 && Math.abs(idx - activeIdx) > 1;
-            return key === DRAFT_KEY ? (
-              <div key={DRAFT_KEY} className={`pp-pager-cell${isFar ? ' is-far' : ''}`}>
-                <div className="pp-win-shell is-active" data-win-sid={DRAFT_KEY}>
-                  <div className="pp-win-head">
-                    <span className="pp-win-dot is-active" />
-                    <span className="pp-win-head-title pp-ellipsis">新对话</span>
-                    <button
-                      type="button"
-                      className="pp-win-close"
-                      aria-label="取消新对话"
-                      title="返回已有窗口"
-                      onClick={handleCancelDraft}
-                    >
-                      ×
-                    </button>
+      <div
+        className={`pp-workspace-split${workspaceRight ? ' is-open' : ''}`}
+        style={workspaceRight ? ({ ['--workspace-ratio' as string]: `${Math.round(workspaceRightRatio * 100)}%` } as React.CSSProperties) : undefined}
+      >
+        <section className="pp-workspace-main" data-testid="workspace-left-pane">
+          {pagerMode ? (
+            <div
+              ref={pagerRef}
+              className="pp-pager"
+              style={browserReserveTop > 0 ? { paddingTop: browserReserveTop } : undefined}
+              onScroll={onPagerScroll}
+              onTouchStart={onPagerTouchStart}
+              onTouchEnd={onPagerTouchEnd}
+              onTouchCancel={onPagerTouchEnd}
+              onWheel={onPagerWheel}
+            >
+              {displayKeys.map((key, idx) => {
+                // 距当前激活格超过 1 格的远端窗口启用 content-visibility:auto，降内存提流畅且不改当前窗高度
+                const isFar = activeIdx >= 0 && Math.abs(idx - activeIdx) > 1;
+                return key === DRAFT_KEY ? (
+                  <div key={DRAFT_KEY} className={`pp-pager-cell${isFar ? ' is-far' : ''}`}>
+                    <div className="pp-win-shell is-active" data-win-sid={DRAFT_KEY}>
+                      <div className="pp-win-head">
+                        <span className="pp-win-dot is-active" />
+                        <span className="pp-win-head-title pp-ellipsis">新对话</span>
+                        <button
+                          type="button"
+                          className="pp-win-close"
+                          aria-label="取消新对话"
+                          title="返回已有窗口"
+                          onClick={handleCancelDraft}
+                        >
+                          ×
+                        </button>
+                      </div>
+                      <div className="pp-list-wrap">
+                        <div className="pp-list">{emptyNode}</div>
+                      </div>
+                    </div>
                   </div>
-                  <div className="pp-list-wrap">
-                    <div className="pp-list">{emptyNode}</div>
+                ) : (
+                  <div key={key} className={`pp-pager-cell${isFar ? ' is-far' : ''}`}>
+                    <SessionWindowCell
+                      sid={key}
+                      isActive={key === sessionId}
+                      standalone={false}
+                      browserReserveTop={0}
+                      toolMap={toolMap}
+                      emptyNode={emptyNode}
+                      scrollPositionsRef={scrollPositionsRef}
+                      onActivate={handleActivateWindow}
+                      onOpenManager={handleOpenWinManager}
+                      onClose={handleCloseWindow}
+                    />
                   </div>
-                </div>
-              </div>
-            ) : (
-              <div key={key} className={`pp-pager-cell${isFar ? ' is-far' : ''}`}>
-                <SessionWindowCell
-                  sid={key}
-                  isActive={key === sessionId}
-                  standalone={false}
-                  browserReserveTop={0}
-                  toolMap={toolMap}
-                  emptyNode={emptyNode}
-                  scrollPositionsRef={scrollPositionsRef}
-                  onActivate={handleActivateWindow}
-                  onOpenManager={handleOpenWinManager}
-                  onClose={handleCloseWindow}
-                />
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <SessionWindowCell
-          sid={sessionId}
-          isActive={true}
-          standalone={true}
-          browserReserveTop={browserReserveTop}
-          toolMap={toolMap}
-          emptyNode={emptyNode}
-          scrollPositionsRef={scrollPositionsRef}
-        />
-      )}
+                );
+              })}
+            </div>
+          ) : (
+            <SessionWindowCell
+              sid={sessionId}
+              isActive={true}
+              standalone={true}
+              browserReserveTop={browserReserveTop}
+              toolMap={toolMap}
+              emptyNode={emptyNode}
+              scrollPositionsRef={scrollPositionsRef}
+            />
+          )}
+        </section>
+        {workspaceRight && <LandscapeWorkspaceHost />}
+      </div>
 
       {winManagerOpen && pagerMode && (
         <Sheet
@@ -879,7 +906,9 @@ export function ChatScreen(): React.JSX.Element {
           </Button>
         </div>
       )}
-      <Composer />
+      <div className={workspaceRight ? 'pp-workspace-composer' : undefined}>
+        <Composer />
+      </div>
     </div>
   );
 }

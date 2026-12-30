@@ -7,6 +7,7 @@
 import { Component, Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { PHONE_FULL } from '../../core/build-flags.ts';
 import { app } from '../controller.ts';
+import { SettingsPanelBody } from '../settings/Settings.tsx';
 import { useStore } from '../store.ts';
 import { HtmlPreviewCard } from '../HtmlPreviewCard.tsx';
 import { SandboxedAppFrame } from '../SandboxedAppFrame.tsx';
@@ -664,6 +665,7 @@ export function PanelContent({
   return (
     <PanelBoundary key={`${panelId}-${reloadKey}`}>
       <Suspense fallback={<div className="pp-card pp-muted">正在加载面板…</div>}>
+        {panelId === 'settings' && <SettingsPanelBody />}
         {panelId === 'pet' && <LazyPetStudioPanel />}
         {panelId === 'browser' && <LazyBrowserPanel />}
         {panelId === 'recorder' && <LazyRecorderPanel />}
@@ -698,6 +700,12 @@ export function PanelContent({
         {panelId.startsWith('plugin:') && !plugin && (
           <div className="pp-card pp-muted">该插件面板不存在或已卸载。</div>
         )}
+      {panelId !== 'settings' && !panelId.startsWith('plugin:') && ![
+        'pet', 'browser', 'recorder', 'files', 'terminal', 'phone', 'ledger', 'map', 'gallery',
+        'translate', 'token-ledger', 'suggestions', 'personal-hub', 'memory', 'apps',
+      ].includes(panelId) && (
+        <div className="pp-card pp-muted">未支持的面板：{panelId}</div>
+      )}
       </Suspense>
     </PanelBoundary>
   );

@@ -233,6 +233,10 @@ export function FloatingOrbs(): React.JSX.Element | null {
         fixed: true,
         run: () => {
           setOpenKind(null);
+          if (window.innerWidth > window.innerHeight) {
+            app.openWorkspacePanel('map');
+            return;
+          }
           app.openPanelHub();
         },
       },
@@ -242,6 +246,11 @@ export function FloatingOrbs(): React.JSX.Element | null {
         fixed: true,
         run: () => {
           setOpenKind(null);
+          if (window.innerWidth > window.innerHeight) {
+            app.openWorkspaceSettings();
+            setOpenKind(null);
+            return;
+          }
           app.openSettings('home');
         },
       },
@@ -250,6 +259,11 @@ export function FloatingOrbs(): React.JSX.Element | null {
       id: `panel:${p.id}`,
       label: p.shortTitle,
       run: () => {
+        if (window.innerWidth > window.innerHeight) {
+          app.openWorkspacePanel(p.id);
+          setOpenKind(null);
+          return;
+        }
         app.openPanelHub(p.id);
         setOpenKind(null);
       },
@@ -260,6 +274,11 @@ export function FloatingOrbs(): React.JSX.Element | null {
         id: `plugin:${p.id}`,
         label: `${p.emoji ? `${p.emoji} ` : ''}${p.name.slice(0, 6)}`,
         run: () => {
+          if (window.innerWidth > window.innerHeight) {
+            app.openWorkspacePanel(`plugin:${p.id}`);
+            setOpenKind(null);
+            return;
+          }
           app.openPanelHub(`plugin:${p.id}`);
           setOpenKind(null);
         },

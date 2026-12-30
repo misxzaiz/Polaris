@@ -279,19 +279,32 @@ export function SettingsPage(): React.JSX.Element {
         )}
       </header>
       <div className="pp-settings-body" role="tabpanel">
-        {section === 'home' && <SettingsHome />}
-        {section === 'models' && <ProvidersPage />}
-        {section === 'prompts' && <PromptsPage />}
-        {section === 'behavior' && <BehaviorPage />}
-        {section === 'capabilities' && <CapabilitiesPage />}
-        {section === 'services' && <ServicesPage />}
-        {section === 'computer' && <ComputerPage />}
-        {section === 'plugins' && <PluginsPage />}
-        {(section === 'appearance' || section === 'general') && <AppearancePage />}
-        {section === 'data' && <DataPage />}
-        {section === 'advanced' && <AdvancedPage />}
-        {section === 'about' && <AboutPage />}
+        <SettingsBody section={section} />
       </div>
     </div>
   );
+}
+
+export function SettingsBody({ section }: { section: Section }): React.JSX.Element {
+  return (
+    <>
+      {section === 'home' && <SettingsHome />}
+      {section === 'models' && <ProvidersPage />}
+      {section === 'prompts' && <PromptsPage />}
+      {section === 'behavior' && <BehaviorPage />}
+      {section === 'capabilities' && <CapabilitiesPage />}
+      {section === 'services' && <ServicesPage />}
+      {section === 'computer' && <ComputerPage />}
+      {section === 'plugins' && <PluginsPage />}
+      {(section === 'appearance' || section === 'general') && <AppearancePage />}
+      {section === 'data' && <DataPage />}
+      {section === 'advanced' && <AdvancedPage />}
+      {section === 'about' && <AboutPage />}
+    </>
+  );
+}
+
+export function SettingsPanelBody(): React.JSX.Element {
+  const section = useStore(app.store, (s) => s.section);
+  return <SettingsBody section={section} />;
 }
