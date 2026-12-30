@@ -6042,6 +6042,72 @@ h6.md-h {
   border: none;
   display: block;
 }
+
+/* ===== 通用工具悬浮工作区（FloatingWorkspaceHost） ===== */
+.pp-workspace-panel .pp-fpanel-bar {
+  gap: 6px;
+}
+.pp-workspace-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.pp-workspace-tabs::-webkit-scrollbar { display: none; }
+.pp-workspace-tab {
+  flex: 0 0 auto;
+  max-width: 96px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.pp-workspace-tab.is-active {
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 650;
+}
+.pp-workspace-tab > span:first-child { min-width: 0; }
+.pp-workspace-tab .pp-iconbtn {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  background: transparent;
+  color: var(--muted);
+  place-self: center;
+}
+.pp-workspace-tab .pp-iconbtn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+.pp-workspace-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.pp-workspace-page {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  padding: 8px;
+  background: var(--surface-2);
+}
+.pp-workspace-page[aria-hidden='true'] {
+  display: none;
+}
+.pp-workspace-panel.is-full .pp-workspace-page {
+  padding: 12px;
+}
 .pp-html-compact {
   display: flex;
   align-items: center;

@@ -6,6 +6,7 @@ import { Composer } from './Composer.tsx';
 import { StageDock, NovelStatusBar } from './StageDock.tsx';
 import { StudyStudio } from './StudyStudio.tsx';
 import { FloatingInteractiveHost } from './FloatingInteractiveHost.tsx';
+import { FloatingWorkspaceHost } from './FloatingWorkspaceHost.tsx';
 import { WebBrowserDock } from './panels/BrowserPanel.tsx';
 import { SessionWindowCell, type SavedScrollPos } from './SessionWindowCell.tsx';
 import { resolveActiveModel } from '../core/settings.ts';
@@ -631,6 +632,7 @@ export function ChatScreen(): React.JSX.Element {
 
       <WebBrowserDock />
       <FloatingInteractiveHost />
+      <FloatingWorkspaceHost />
       {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
 
       {pagerMode ? (

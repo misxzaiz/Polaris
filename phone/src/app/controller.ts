@@ -340,6 +340,7 @@ import {
 import type { ModelCapabilities, ModelConfig } from '../core/model-catalog.ts';
 import { buildContext, createSession, hasImages, msgsToWire, newId, sessionToMarkdown, titleFrom, type SessionRepo } from '../core/sessions.ts';
 import type {
+  AiCallTraceDoc,
   ArtifactDoc,
   CompactRecord,
   CtxPolicy,
@@ -359,6 +360,7 @@ import type {
   WireContentPart,
   WireMessage,
 } from '../core/types.ts';
+import { AiTurnTraceRecorder, aiToolSummary } from '../core/ai-trace.ts';
 import { attachmentsToContent, filesToAttach, type Attach } from './attachments.ts';
 
 function chatFor(p: Provider, model?: ModelConfig): typeof chatOpenai {
@@ -660,6 +662,19 @@ export interface FloatingPanelState {
   badgeTone?: 'accent' | 'ok' | 'warn' | 'bad';
 }
 
+export interface WorkspacePanelTab {
+  panelId: string;
+  title?: string;
+  initialData?: Record<string, unknown>;
+}
+
+export interface WorkspacePanelState {
+  open: boolean;
+  collapsed: boolean;
+  tabs: WorkspacePanelTab[];
+  activeTabId: string;
+}
+
 export interface AppState {
   ready: boolean;
   initError: string | null;
@@ -736,8 +751,13 @@ export interface AppState {
   /** 共视可玩带学模式：是否处于专注分屏 + 当前会话演播台状态 */
   studyActive: boolean;
   studyState: StudySessionState | null;
+  /** AI 调用追踪详情查看（messageId -> 当前消息详情） */
+  aiTraceDetails: Record<string, AiCallTraceDoc[]>;
+  aiTraceListOpen: boolean;
   /** 默认悬浮交互面板（可折叠为 46px 悬浮球，与演播室双向无损互切） */
   floatingPanel: FloatingPanelState | null;
+  /** 通用工具工作区（可移动、可缩放、可折叠保活；承载内置面板与插件面板） */
+  workspacePanel: WorkspacePanelState;
   /** 手机控制中枢：后台保活/自动记账偏好 + 最近通知与 NFC 标签事件 + 跨应用实时操控状态 + 语音实时听写 */
   phonePrefs: PhoneControlPrefs;
   recentNotifications: RawNotificationItem[];
@@ -893,7 +913,10 @@ export class AppController {
     queuedTexts: [],
     studyActive: false,
     studyState: null,
+    aiTraceDetails: {},
+    aiTraceListOpen: false,
     floatingPanel: null,
+    workspacePanel: { open: false, collapsed: false, tabs: [], activeTabId: '' },
     phonePrefs: { ...DEFAULT_PHONE_PREFS },
     recentNotifications: [],
     lastNfcTag: null,
@@ -2939,6 +2962,7 @@ export class AppController {
       if (!doc) return;
       const nextMsgs = doc.messages.filter((m) => m.id !== msgId);
       if (nextMsgs.length === doc.messages.length) return;
+      await this.repo!.removeAiTraces?.(msgId).catch(() => undefined);
       doc.messages = nextMsgs;
       doc.updatedAt = Date.now();
       await this.repo!.put(doc);
@@ -3539,6 +3563,7 @@ export class AppController {
     this.stopNovel(id);
     this.clearFollowup(id);
     const neighborId = this.removeWindowedSession(id);
+    await this.repo.removeAiTracesBySession?.(id).catch(() => undefined);
     await this.repo.remove(id);
     this.store.set((s) => {
       const nextQ = { ...s.queuedBySession };
@@ -4119,6 +4144,12 @@ export class AppController {
       };
       this.setSessionTurn(sid, () => initTurn);
       this.keepAwake(true);
+      const aiTraceRecorder = new AiTurnTraceRecorder(
+        initTurn.startedAt.toString(36) + '_' + initTurn.assistantId,
+        initTurn.assistantId,
+        { providerId: provider.id, modelId: model.id, protocol: effectiveProtocol(provider, model) },
+      );
+      const aiDetailDocs: AiCallTraceDoc[] = [];
 
       const flushMs = this.state.settings.runtime.streamFlushMs;
       const draftPersistMs = this.state.settings.runtime.streamDraftPersistMs;
@@ -4525,6 +4556,13 @@ export class AppController {
         tools: toolsList,
         signal: ac.signal,
         resolveToolCall: (call) => resolveCapToolCall(call, routerCtx),
+        traceRecorder: aiTraceRecorder,
+        detailRecorder: (detail) => {
+          aiDetailDocs.push(detail);
+          void this.repo?.putAiTrace?.(detail).catch(() => undefined);
+        },
+        detailMessageId: initTurn.assistantId,
+        detailSessionId: sid,
         config: {
           maxSteps: effectiveMaxSteps,
           maxResultChars: settings.runtime.maxResultChars,
@@ -4614,6 +4652,12 @@ export class AppController {
           },
           onToolEnd: (trace) => {
             if (!live()) return;
+            const curCall = aiTraceRecorder.currentCall();
+            if (curCall) {
+              aiTraceRecorder.recordTool(
+                aiToolSummary(trace.id, trace.name, trace.status, trace.argsText ?? JSON.stringify(trace.args), trace.result ?? '', trace.durationMs),
+              );
+            }
             flush();
             this.setSessionTurn(sid, (x) => (x ? { ...x, tools: x.tools.map((t) => (t.id === trace.id ? { ...trace } : t)) } : null));
             const elapsedSec = toolStartedAt.has(trace.id)
@@ -4831,6 +4875,7 @@ export class AppController {
       modelId: model.id,
       stopped: result.stopped,
       error: result.stopped === 'error' || result.stopped === 'max_steps' ? result.error : undefined,
+      aiTrace: aiTraceRecorder.build(result.stopped),
     };
     this.emitPetEvent({
       kind: result.stopped === 'done' || result.stopped === 'max_steps' ? 'ai.done' : 'ai.error',
@@ -6315,6 +6360,70 @@ export class AppController {
 
   setActivePanel(panelId: string, props?: Record<string, unknown>): void {
     this.store.set({ activePanelId: panelId, panelProps: props ?? null, panelHubView: 'panel', panelHubDirect: false });
+  }
+
+  openWorkspacePanel(panelId: string, props?: Record<string, unknown>): void {
+    const id = panelId.trim();
+    if (!id) return;
+    this.store.set((s) => {
+      const exists = s.workspacePanel.tabs.some((t) => t.panelId === id);
+      const tabs = exists
+        ? s.workspacePanel.tabs.map((t) => (t.panelId === id && props ? { ...t, initialData: props } : t))
+        : [...s.workspacePanel.tabs, { panelId: id, ...(props ? { initialData: props } : {}) }];
+      return {
+        workspacePanel: {
+          open: true,
+          collapsed: false,
+          tabs,
+          activeTabId: id,
+        },
+      };
+    });
+  }
+
+  closeWorkspacePanel(): void {
+    this.store.set((s) => ({
+      workspacePanel: { ...s.workspacePanel, open: false, collapsed: false },
+    }));
+  }
+
+  toggleWorkspacePanelCollapsed(collapsed?: boolean): void {
+    this.store.set((s) => {
+      if (!s.workspacePanel.open) return {};
+      const next = typeof collapsed === 'boolean' ? collapsed : !s.workspacePanel.collapsed;
+      if (next === s.workspacePanel.collapsed) return {};
+      return { workspacePanel: { ...s.workspacePanel, collapsed: next } };
+    });
+  }
+
+  setActiveWorkspacePanel(panelId: string): void {
+    const id = panelId.trim();
+    if (!id || !this.state.workspacePanel.tabs.some((t) => t.panelId === id)) return;
+    this.store.set((s) => ({
+      workspacePanel: { ...s.workspacePanel, activeTabId: id, collapsed: false, open: true },
+    }));
+  }
+
+  closeWorkspacePanelTab(panelId: string): void {
+    const id = panelId.trim();
+    if (!id) return;
+    this.store.set((s) => {
+      const idx = s.workspacePanel.tabs.findIndex((t) => t.panelId === id);
+      if (idx < 0) return {};
+      const tabs = s.workspacePanel.tabs.filter((t) => t.panelId !== id);
+      const activeTabId =
+        s.workspacePanel.activeTabId === id
+          ? (tabs[Math.min(idx, tabs.length - 1)]?.panelId ?? '')
+          : s.workspacePanel.activeTabId;
+      return {
+        workspacePanel: {
+          ...s.workspacePanel,
+          tabs,
+          activeTabId,
+          open: tabs.length > 0 && s.workspacePanel.open,
+        },
+      };
+    });
   }
 
   // ------------------------------------------------------------ 结构化长期记忆引擎
@@ -12167,6 +12276,8 @@ export class AppController {
           tools,
           signal: call.signal ?? new AbortController().signal,
           resolveToolCall: (tc) => resolveCapToolCall(tc, chatroomRouterCtx),
+          detailMessageId: `chatroom:${call.purpose}`,
+          detailSessionId: 'chatroom',
           config: {
             maxSteps: call.deep ? 12 : Math.max(6, Math.min(12, this.state.settings.maxSteps || 8)),
             needsApproval: (tool, args) => needsApproval(tool, args),
@@ -12778,6 +12889,16 @@ export class AppController {
     } catch (e) {
       this.toast(e instanceof Error ? e.message : '无法打开电池设置', 'error');
     }
+  }
+
+  async openAiTraceDetails(messageId: string): Promise<void> {
+    if (!this.repo?.listAiTraces) return;
+    const details = await this.repo.listAiTraces(messageId);
+    this.store.set((s) => ({ aiTraceDetails: { ...s.aiTraceDetails, [messageId]: details } }));
+  }
+
+  openAiTraceList(open: boolean): void {
+    this.store.set({ aiTraceListOpen: open });
   }
 }
 

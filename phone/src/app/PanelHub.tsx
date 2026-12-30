@@ -469,6 +469,19 @@ export function PanelHub(): React.JSX.Element | null {
                       停靠
                     </button>
                   )}
+                  {!fs.fullscreen && (
+                    <button
+                      type="button"
+                      className="pp-mini-btn"
+                      data-testid="panel-hub-workspace-btn"
+                      onClick={() => {
+                        app.closePanelHub();
+                        app.openWorkspacePanel(activePanelId, panelProps ?? undefined);
+                      }}
+                    >
+                      悬浮
+                    </button>
+                  )}
                   {!fs.fullscreen && activePlugin && (
                     <button
                       type="button"
