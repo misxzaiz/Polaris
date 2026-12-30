@@ -264,6 +264,8 @@ export async function runAgentLoop(opts: {
   let totalUsage: Usage | undefined;
   let lastPromptTokens = 0;
   let autoContinueLeft = Math.max(0, cfg.autoContinueOnLength ?? 2);
+  // 纯文本轮空回（无正文无工具）重试额度：网关偶发 200 空流时救一把；每次循环重问模型前消耗一个额度，用完走 reasoning 降级/报错
+  let emptyRetryLeft = 1;
   const recentCallStats = new Map<string, { at: number; count: number; hadImage: boolean }>();
   const consecutiveFails = new Map<string, number>();
   const loopStartedAt = Date.now();
@@ -585,10 +587,13 @@ export async function runAgentLoop(opts: {
       stepText = res.text;
       const hitLength = res.finishReason === 'length' || res.finishReason === 'max_tokens';
       if (!res.toolCalls.length) {
-        // 输出被 max_tokens/length 截断时自动续写（上限 autoContinueLeft）
-        if (hitLength && autoContinueLeft > 0 && stepText.trim() && !opts.signal.aborted) {
+        // 输出被 max_tokens/length 截断时自动续写（上限 autoContinueLeft）。
+        // 思考模型常把全部输出预算烧在 reasoning 上、正文一字未出（text 为空但 reasoning 非空），
+        // 旧条件 `stepText.trim()` 会把这种续聊常见空回误判成终态报错，因此只要本轮有实质产出（正文或思考）即续写。
+        // 思考量以 res.reasoning 为准：非流式或回调未触发时 stepReasoning 可能为空，res 里才是权威值
+        if (hitLength && autoContinueLeft > 0 && (stepText.trim() || res.reasoning.trim()) && !opts.signal.aborted) {
           autoContinueLeft -= 1;
-          history.push({ role: 'assistant', content: stepText });
+          history.push({ role: 'assistant', content: stepText || null });
           history.push({
             role: 'user',
             content: '（系统：上一条输出因达到单次长度上限被截断，请紧接上文继续输出剩余内容，不要重复已写部分。）',
@@ -596,6 +601,7 @@ export async function runAgentLoop(opts: {
           continue;
         }
         if (!text.trim()) {
+          // 自愈一：本轮已执行过工具 → 追一次无工具收尾轮，逼模型给正文
           if (traces.length > 0 && !opts.signal.aborted) {
             try {
               await runNoToolTurn(
@@ -612,6 +618,21 @@ export async function runAgentLoop(opts: {
               hooks.onDelta?.(fallback);
               emitBlocks();
             }
+            return finish('done');
+          }
+          // 自愈二：纯文本轮空回。重试可能救回（部分网关偶发 200 空流）；
+          // 重试仍空时，若有思考则把思考过程以开头声明的方式降级为正文（思考模型只出了思考、正文为空的合法/截断形态），
+          // 最后才报「模型没有返回任何内容」。
+          if (!opts.signal.aborted && emptyRetryLeft > 0) {
+            emptyRetryLeft -= 1;
+            continue;
+          }
+          if (reasoning.trim()) {
+            const degraded = `（模型本轮只输出了思考过程，未给出正文，以下为思考内容供参考。）\n\n${reasoning.trim()}`;
+            text = degraded;
+            blocks.push({ type: 'text', text: degraded });
+            hooks.onDelta?.(degraded);
+            emitBlocks();
             return finish('done');
           }
           return finish('error', '模型没有返回任何内容');
