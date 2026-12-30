@@ -293,7 +293,13 @@ export function AboutPage(): React.JSX.Element {
         <dd>会话、应用架、插件与配置均保存在本机</dd>
       </dl>
       <div className="pp-card pp-stack">
-        <div className="pp-card-title">应用更新</div>
+        <div className="pp-row">
+          <div className="pp-card-title pp-grow">应用更新</div>
+          <Button small variant="soft" disabled={busy} onClick={() => void app.checkAppUpdate()}>
+            <Icon name="refresh" size={14} />
+            刷新
+          </Button>
+        </div>
         {update.status === 'checking' && <div className="pp-muted pp-small">正在检查更新…</div>}
         {update.status === 'up-to-date' && <div className="pp-muted pp-small">当前已是最新版本。</div>}
         {update.status === 'error' && <div className="pp-note pp-small">{update.message}</div>}
