@@ -13,7 +13,7 @@
 import { createServer } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { open, mkdir, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, open, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +25,7 @@ import { createJobManager } from './lib/jobs.mjs';
 import { createGuiController } from './lib/gui.mjs';
 import { discoverProjectDocs } from './lib/context.mjs';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 const WIN = process.platform === 'win32';
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_READ = 4 * 1024 * 1024;
@@ -56,6 +56,7 @@ export function parseArgs(argv) {
     maxOutputBytes: 64 * 1024,
     maxTimeoutMs: 10 * 60 * 1000,
     configFile: path.join(os.homedir(), '.polaris-phone', 'companion.json'),
+    operationsFile: path.join(os.homedir(), '.polaris-phone', 'companion-operations.jsonl'),
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -87,6 +88,55 @@ export function parseArgs(argv) {
   if (o.token && !/^[A-Za-z0-9_-]{8,128}$/.test(o.token)) throw new Error('--token 只能是 8 位以上的字母、数字、- 和 _');
   if (o.shell && !['bash', 'powershell', 'pwsh', 'cmd', 'sh'].includes(o.shell)) throw new Error('--shell 只能是 bash、powershell、pwsh、cmd 或 sh');
   return o;
+}
+
+export function createOperationLog({ file }) {
+  const records = [];
+  const clients = new Set();
+  let nextEventId = 1;
+  return {
+    async load() {
+      if (!file) return;
+      await mkdir(path.dirname(file), { recursive: true });
+      const raw = await readFile(file, 'utf8').catch(() => '');
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        try {
+          records.push(JSON.parse(line));
+        } catch {
+          // append-only 日志中单行损坏时跳过，不影响后续记录。
+        }
+      }
+      nextEventId = records.length + 1;
+    },
+    async record(entry) {
+      const operation = { at: new Date().toISOString(), ...entry };
+      const line = JSON.stringify(operation);
+      if (file) await appendFile(file, line + '\n', 'utf8');
+      records.push(operation);
+      const event = { id: nextEventId++, at: operation.at, type: 'operation', operation };
+      for (const client of clients) client(event);
+    },
+    subscribe(client) {
+      clients.add(client);
+      return () => clients.delete(client);
+    },
+    list(limit = 100) {
+      return records.slice(-Math.max(1, Math.min(500, limit))).reverse();
+    },
+    since(lastEventId = 0) {
+      const start = Math.max(0, Math.min(records.length, lastEventId));
+      return records.slice(start).map((operation, index) => ({
+        id: start + index + 1,
+        at: operation.at,
+        type: 'operation',
+        operation,
+      }));
+    },
+    get eventCount() {
+      return nextEventId - 1;
+    },
+  };
 }
 
 export function validateToken(t) {
@@ -430,6 +480,8 @@ export async function createCompanion(options) {
   /** running: Map<id, { startedAt, child, abort }> */
   const running = new Map();
   const authFails = new Map();
+  const operations = createOperationLog({ file: o.operationsFile });
+  await operations.load();
   const jobMgr = createJobManager({ shellCommand, killTree, decodeBuf, win: WIN });
   const guiCtrl = createGuiController({ killTree });
 
@@ -518,6 +570,10 @@ export async function createCompanion(options) {
   async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');
     if (req.method === 'OPTIONS') return sendJson(res, 204, {});
+    if (req.method === 'GET' && url.pathname === '/') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Polaris Companion</title><style>body{font:14px/1.5 system-ui,sans-serif;max-width:720px;margin:48px auto;padding:0 16px}input,button{font:inherit}#log{white-space:pre-wrap;background:#f4f4f5;padding:16px;border-radius:8px;overflow:auto}</style><h1>Polaris Companion</h1><label>访问令牌 <input id="token" type="password"></label><button id="load">查看最近操作</button><div id="log"></div><script>const t=document.querySelector(\'#token\'),l=document.querySelector(\'#log\');t.value=localStorage.getItem(\'polaris.companion.token\')||\'\';const h=()=>({Authorization:\'Bearer \'+t.value.trim()});document.querySelector(\'#load\').onclick=async()=>{if(!t.value.trim())return l.textContent=\'请输入访问令牌\';const r=await fetch(\'/api/operations?limit=20\',{headers:h()});l.textContent=r.ok?JSON.stringify(await r.json(),null,2):await r.text()};t.oninput=()=>localStorage.setItem(\'polaris.companion.token\',t.value.trim());</script>');
+    }
     if (!url.pathname.startsWith('/api/')) throw new Denied('not-found', '接口不存在');
     const p = url.pathname;
 
@@ -539,6 +595,60 @@ export async function createCompanion(options) {
     authorize(req);
 
     if (req.method === 'GET' && p === '/api/ping') return sendJson(res, 200, info());
+
+    if (req.method === 'GET' && p === '/api/codex/threads') {
+      const started = Date.now();
+      const codexHome = process.env.POLARIS_TEST_CODEX_HOME || process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+      const file = path.join(codexHome, 'session_index.jsonl');
+      const raw = await readFile(file, 'utf8').catch(() => '');
+      const threads = [];
+      for (const line of raw.split(/\r?\n/).reverse()) {
+        if (!line.trim()) continue;
+        try {
+          const item = JSON.parse(line);
+          threads.push({ id: item.id, title: item.thread_name, updatedAt: item.updated_at });
+        } catch {
+          // 兼容旧索引：损坏行跳过，不影响其他线程。
+        }
+        if (threads.length >= 100) break;
+      }
+      await operations.record({
+        actor: 'computer-client',
+        source: 'http',
+        provider: 'codex',
+        action: 'threads.list',
+        risk: 'low',
+        request: { limit: 100 },
+        result: { count: threads.length },
+        durationMs: Date.now() - started,
+        correlationId: `codex-threads-${Date.now()}`,
+      });
+      return sendJson(res, 200, { threads, source: file });
+    }
+
+    if (req.method === 'GET' && p === '/api/operations') {
+      const limit = Number(url.searchParams.get('limit') || 100);
+      return sendJson(res, 200, { operations: operations.list(limit) });
+    }
+
+    if (req.method === 'GET' && p === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Connection: 'keep-alive',
+      });
+      const lastEventId = Math.max(0, Number.parseInt(String(req.headers['last-event-id'] ?? ''), 10) || 0);
+      for (const event of operations.since(lastEventId)) {
+        res.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event.operation)}\n\n`);
+      }
+      const unsubscribe = operations.subscribe((event) => res.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event.operation)}\n\n`));
+      const heartbeat = setInterval(() => res.write(': ping\n\n'), 15000);
+      req.on('close', () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+      });
+      return;
+    }
 
     if (req.method === 'GET' && p === '/api/context') {
       const cwdParam = url.searchParams.get('cwd');
@@ -965,7 +1075,7 @@ export function banner(c, addr, token) {
   const hosts = addr.host === '0.0.0.0' || addr.host === '::' ? lanAddresses() : [addr.host];
   const pairLine = typeof c.currentPairCode === 'function' ? c.currentPairCode() : null;
   return [
-    `Polaris 电脑伴生服务 v${VERSION}`,
+        `Polaris 电脑伴生服务 v${VERSION}（控制台：http://127.0.0.1:${addr.port}/）`,
     `  电脑：${i.name}（${i.os}，默认 shell：${shellLabel(i.shell)}）`,
     `  监听：http://${addr.host}:${addr.port}`,
     '  手机可用的地址：',

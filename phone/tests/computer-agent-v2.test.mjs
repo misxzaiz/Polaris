@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCompanion } from '../computer/companion.mjs';
 import { mapCoord } from '../computer/lib/gui.mjs';
@@ -49,7 +49,7 @@ before(async () => {
   );
   await writeFile(path.join(dir, 'src', 'helper.ts'), 'export function greet(name: string) {\n  return `hi ${name}`;\n}\n', 'utf8');
   try {
-    execFileSync('git', ['init'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: dir, stdio: 'ignore' });
     execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' });
     execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'ignore' });
     execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' });
@@ -65,6 +65,7 @@ before(async () => {
     port: 0,
     host: '127.0.0.1',
     maxOutputBytes: 4096,
+    operationsFile: path.join(homedir(), '.polaris-phone-test-do-not-use', `companion-agent-operations-${process.pid}-${Date.now()}.jsonl`),
   });
   const addr = await comp.start();
   base = `http://127.0.0.1:${addr.port}`;

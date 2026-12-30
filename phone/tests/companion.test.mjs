@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createCompanion, parseArgs, resolveInside, validateToken, isInside } from '../computer/companion.mjs';
 import { createComputerClient, ComputerError, validateComputerAddress } from '../src/core/computer.ts';
@@ -23,7 +23,14 @@ before(async () => {
   await writeFile(path.join(dir, 'hello.txt'), '你好，世界\n', 'utf8');
   await writeFile(path.join(dir, 'bin.dat'), Buffer.from([0, 1, 2, 3, 0, 255]));
   await writeFile(path.join(dir, 'big.txt'), 'x'.repeat(1000));
-  c = await createCompanion({ token: TOKEN, allow: [dir], name: '测试机', port: 0, host: '127.0.0.1' });
+  c = await createCompanion({
+    token: TOKEN,
+    allow: [dir],
+    name: '测试机',
+    port: 0,
+    host: '127.0.0.1',
+    operationsFile: path.join(homedir(), '.polaris-phone-test-do-not-use', `companion-operations-${process.pid}-${Date.now()}.jsonl`),
+  });
   const a = await c.start();
   base = `http://127.0.0.1:${a.port}`;
   client = createComputerClient(() => ({ baseUrl: base, token: TOKEN }), relay);
@@ -39,7 +46,7 @@ const raw = (p, init = {}) => fetch(base + p, init);
 test('鉴权：没有令牌或令牌错都进不来，但会标明自己是伴生服务', async () => {
   const r = await raw('/api/ping');
   assert.equal(r.status, 401);
-  assert.equal(r.headers.get('x-polaris-companion'), '0.2.0');
+  assert.equal(r.headers.get('x-polaris-companion'), '0.3.0');
   assert.equal((await r.json()).error, 'unauthorized');
   const bad = createComputerClient(() => ({ baseUrl: base, token: 'wrong_token_000000' }), relay);
   await assert.rejects(() => bad.ping(), (e) => e instanceof ComputerError && e.code === 'auth' && /令牌不正确/.test(e.message));
@@ -49,7 +56,7 @@ test('握手：ping 返回电脑名、系统、能力与可访问目录', async 
   const info = await client.ping();
   assert.equal(info.name, '测试机');
   assert.ok(info.os);
-  assert.equal(info.version, '0.2.0');
+  assert.equal(info.version, '0.3.0');
   assert.equal(info.caps.exec, true);
   assert.equal(info.caps.write, true);
   assert.equal(info.caps.edit, true);
@@ -60,6 +67,68 @@ test('握手：ping 返回电脑名、系统、能力与可访问目录', async 
   assert.equal(info.caps.gui, false);
   assert.deepEqual(info.roots, [path.resolve(dir)]);
   assert.ok(['bash', 'powershell', 'cmd', 'sh'].includes(info.shell));
+});
+
+test('v0.3：Codex 线程、操作记录与控制台', async () => {
+  const noAuth = await raw('/api/codex/threads');
+  assert.equal(noAuth.status, 401);
+
+  const consoleRes = await raw('/');
+  assert.equal(consoleRes.status, 200);
+  assert.match(consoleRes.headers.get('content-type') || '', /text\/html/);
+  assert.match(await consoleRes.text(), /Polaris Companion/);
+
+  const threads = await fetch(`${base}/api/codex/threads`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  assert.equal(threads.status, 200);
+  const threadsJson = await threads.json();
+  assert.ok(Array.isArray(threadsJson.threads));
+
+  const operations = await fetch(`${base}/api/operations?limit=1`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  const operationsJson = await operations.json();
+  assert.equal(operationsJson.operations.length, 1);
+  assert.equal(operationsJson.operations[0].action, 'threads.list');
+
+  const events = await fetch(`${base}/api/events`, {
+    headers: { Authorization: `Bearer ${TOKEN}`, 'Last-Event-ID': '0' },
+  });
+  assert.equal(events.status, 200);
+  assert.match(events.headers.get('content-type') || '', /text\/event-stream/);
+  const reader = events.body?.getReader();
+  let eventChunk = '';
+  while (eventChunk.length < 64) {
+    const chunk = new TextDecoder().decode((await reader?.read())?.value);
+    if (!chunk) break;
+    eventChunk += chunk;
+    if (/event: operation/.test(eventChunk)) break;
+  }
+  await reader?.cancel();
+  assert.match(eventChunk, /event: operation/);
+});
+
+test('v0.3：Codex 线程读取指定索引并容忍损坏行', async () => {
+  const codexHome = path.join(dir, '.codex-test');
+  await mkdir(codexHome, { recursive: true });
+  await writeFile(
+    path.join(codexHome, 'session_index.jsonl'),
+    [
+      JSON.stringify({ id: 'old', thread_name: '旧线程', updated_at: 1 }),
+      '{bad json',
+      JSON.stringify({ id: 'new', thread_name: '新线程', updated_at: 2 }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+  process.env.POLARIS_TEST_CODEX_HOME = codexHome;
+  try {
+    const r = await fetch(`${base}/api/codex/threads`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+    const j = await r.json();
+    assert.deepEqual(j.threads, [
+      { id: 'new', title: '新线程', updatedAt: 2 },
+      { id: 'old', title: '旧线程', updatedAt: 1 },
+    ]);
+    assert.equal(j.source, path.join(codexHome, 'session_index.jsonl'));
+  } finally {
+    delete process.env.POLARIS_TEST_CODEX_HOME;
+  }
 });
 
 test('执行命令：输出、退出码、stderr、中文', async () => {
