@@ -19,8 +19,8 @@ android {
         applicationId 'phone.polaris.app'
         minSdk 26
         targetSdk phoneFull ? 28 : 35
-        versionCode 120803
-        versionName '12.8.3'
+        versionCode 120900
+        versionName '12.9.0'
         // 页面与原生壳都靠它判断是不是完整版（R.bool.phone_full）
         resValue 'bool', 'phone_full', phoneFull.toString()
     }
