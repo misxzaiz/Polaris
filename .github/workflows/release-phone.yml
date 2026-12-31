@@ -95,13 +95,15 @@ jobs:
       # variant 差异真实存在（targetSdk：light=35 / full=28；ABI：full 含 arm64-v8a 工具箱）。
       # 两个变体的校验参数只允许 variant / 期望 targetSdk / 产物名三处不同，防止双包漂移。
       - name: Verify light APK (signature, version, targetSdk, ABI)
+        working-directory: phone
         shell: bash
-        run: bash scripts/verify-release-apk.sh light phone/release phone/package.json
+        run: bash scripts/verify-release-apk.sh light release package.json
 
       - name: Verify full APK (signature, version, targetSdk, ABI)
         if: vars.PHONE_BUILD_FULL == 'true'
+        working-directory: phone
         shell: bash
-        run: bash scripts/verify-release-apk.sh full phone/release phone/package.json
+        run: bash scripts/verify-release-apk.sh full release package.json
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

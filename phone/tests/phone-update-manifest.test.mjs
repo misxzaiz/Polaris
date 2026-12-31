@@ -251,8 +251,8 @@ test('工作流：同一发布流构建 light，full 按 PHONE_BUILD_FULL 条件
 test('工作流：light 与 full 各自独立校验签名/版本/ABI', () => {
   const count = (workflow.match(/verify-release-apk\.sh/g) ?? []).length;
   assert.ok(count >= 2, `light 与 full 应各跑一次 verify-release-apk.sh，实际 ${count} 次`);
-  assert.match(workflow, /verify-release-apk\.sh light phone\/release phone\/package\.json/);
-  assert.match(workflow, /verify-release-apk\.sh full phone\/release phone\/package\.json/);
+  assert.match(workflow, /verify-release-apk\.sh light release package\.json/);
+  assert.match(workflow, /verify-release-apk\.sh full release package\.json/);
 });
 
 test('工作流：发布双清单且上传前过校验器', () => {
