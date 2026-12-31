@@ -287,7 +287,7 @@ export function buildFollowupPrompt(opts: {
 }): string {
   const tpl = opts.template?.trim() ? opts.template.trim() : DEFAULT_FOLLOWUP_TEMPLATE;
   const ctx = buildFollowupContext(opts.messages, opts.maxTurns ?? 6);
-  const persona = opts.personaSummary?.trim() || buildPersonaSummary(opts.memory);
+  const persona = opts.personaSummary?.trim() ?? buildPersonaSummary(opts.memory);
   const recent = (opts.recentSuggestions ?? []).filter((x) => typeof x === 'string' && !!x.trim()).slice(-8);
   const dedupe = recent.length
     ? `\n\n近期已给过的建议（不要再重复类似方向）：\n${recent.join('\n')}`

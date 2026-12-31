@@ -1,3 +1,4 @@
+import { diag } from './diagnostics.ts';
 import type { AiCallKind, AiCallTraceDoc, AiCallTraceSummary, AiToolTraceSummary, AiTraceModelResult, AiTurnTrace, StopReason, ToolStatus } from './types.ts';
 import type { ChatResult, ModelTraceRecorder } from './providers/openai.ts';
 
@@ -52,13 +53,19 @@ export class ModelDetailRecorder implements ModelTraceRecorder {
 
   doc(meta: Omit<AiCallTraceDoc, 'id' | 'request' | 'response' | 'execution'>): AiCallTraceDoc | null {
     if (!this.request || !this.normalized) return null;
+    // 默认脱敏：请求体只留首部（含地址与方法），完整原文仅诊断开启时保留
+    const keep = diag.enabled;
+    const request: AiCallTraceDoc['request'] = keep
+      ? this.request
+      : { ...this.request, bodyRaw: '', bodyRawLength: this.request.bodyRaw?.length ?? 0 };
+    const rawEvents = keep ? this.rawEvents : this.rawEvents.slice(0, 50).map((e) => ({ ...e, data: e.data.slice(0, 500) }));
     return {
       ...meta,
       id: `${meta.messageId}\n${meta.callId}`,
-      request: this.request,
+      request,
       response: {
         httpStatus: this.httpStatus,
-        rawEvents: this.rawEvents,
+        rawEvents,
         normalized: this.normalized,
       },
       ...(this.error ? { execution: { toolName: '__model__', status: 'error', argsRaw: '', resultRaw: this.error } } : {}),

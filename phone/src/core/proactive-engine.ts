@@ -1009,7 +1009,7 @@ export async function runProactivePulse(deps: ProactiveEngineDeps, opts: PulseRu
 
   const city = deps.getCity?.().trim() || '';
   const assembledMem = deps.getMemorySummary?.(opts.topicHint || targetRoom.name)?.trim() || '';
-  const memories = assembledMem ? [assembledMem] : deps.getMemory().slice(-12).reverse();
+  const memories = deps.getMemorySummary ? (assembledMem ? [assembledMem] : []) : deps.getMemory().slice(-12).reverse();
   const recentSnippet = recentMsgs
     .slice(-8)
     .map((m) => `${m.senderName}: ${clipText(m.text, 80)}`)
@@ -1776,7 +1776,7 @@ export async function runChatroomReply(
     .join('\n');
 
   const assembledMem = deps.getMemorySummary?.(`${room.name} ${userText}`)?.trim() || '';
-  const memories = assembledMem ? [assembledMem] : deps.getMemory().slice(-10).reverse();
+  const memories = deps.getMemorySummary ? (assembledMem ? [assembledMem] : []) : deps.getMemory().slice(-10).reverse();
   const speakerDesc = speakers
     .map((p) => `- 昵称="${p.name}"${p.catchphrase ? `, 口头禅="${p.catchphrase}"` : ''}, 人设：${p.persona}`)
     .join('\n');

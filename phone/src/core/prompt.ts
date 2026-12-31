@@ -96,9 +96,9 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
     if (tags.length) parts.push(tags.join('\n\n'));
     if (ctx.capDirectory?.trim()) parts.push(ctx.capDirectory.trim());
     if (ctx.extraSystem?.trim()) parts.push(ctx.extraSystem.trim());
-    if (ctx.memoryStatic?.trim()) {
+    if (settings.memory?.enabled !== false && ctx.memoryStatic?.trim()) {
       parts.push(ctx.memoryStatic.trim());
-    } else if (ctx.memory.length) {
+    } else if (settings.memory?.enabled !== false && ctx.memoryStatic === undefined && ctx.memory.length) {
       const memLines: string[] = [];
       let used = 0;
       for (let i = ctx.memory.length - 1; i >= 0; i--) {
@@ -234,9 +234,9 @@ export function buildSystemPrompt(settings: Settings, ctx: PromptContext): strin
       lines.push(`### ${d.name} (${d.path})`, d.content.trim());
     }
   }
-  if (ctx.memoryStatic?.trim()) {
+  if (settings.memory?.enabled !== false && ctx.memoryStatic?.trim()) {
     lines.push('', ctx.memoryStatic.trim());
-  } else if (ctx.memory.length) {
+  } else if (settings.memory?.enabled !== false && ctx.memoryStatic === undefined && ctx.memory.length) {
     lines.push('', '[用户告诉过你的事]', ...ctx.memory.slice(-30).reverse().map((m) => `- ${m}`));
   }
   if (ctx.extraSystem?.trim()) {

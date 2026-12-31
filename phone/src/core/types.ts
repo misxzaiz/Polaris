@@ -301,6 +301,8 @@ export interface AiCallTraceDoc {
     url: string;
     method: string;
     bodyRaw: string;
+    /** 脱敏模式下 bodyRaw 被清空，此字段保留原文长度用于诊断 */
+    bodyRawLength?: number;
     toolNames: string[];
     headerNames: string[];
   };

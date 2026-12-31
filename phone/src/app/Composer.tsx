@@ -8,10 +8,11 @@
  *   5. 语音输入
  *   6. 发送 / 停止 / 排队
  */
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useSyncExternalStore, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
-import { attachmentsToContent, filesToAttach, releaseAttach, type Attach } from './attachments.ts';
+import { composerDrafts } from './composerDrafts.ts';
+import { filesToAttach } from './attachments.ts';
 import { resolveActiveModel } from '../core/settings.ts';
 import type { UserContent } from '../core/types.ts';
 import { ContextMeter } from './ContextMeter.tsx';
@@ -38,15 +39,13 @@ export interface ComposerAdapter {
   testId?: string;
 }
 
-function draftKey(sid: string | null): string {
-  return `polaris-phone.draft.${sid ?? '__new__'}`;
-}
-
 export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const sessionId = useStore(app.store, (s) => s.sessionId);
   // 根因修复：Composer 只需知道当前会话是否在流式，改订阅布尔值免疫逐 token 重渲染
   const activeTurn = useStore(app.store, (s) => (s.sessionId ? Object.prototype.hasOwnProperty.call(s.turnActivity, s.sessionId) : false));
-  const incoming = useStore(app.store, (s) => s.incoming);
+  const draftKey = useStore(app.store, s => s.sessionId ?? s.newDraftId);
+  const draftModel = useStore(app.store, s => s.draftModelRef);
+  const preparing = useStore(app.store, s => s.preparingBySession[draftKey]);
   const settings = useStore(app.store, (s) => s.settings);
   const sessions = useStore(app.store, (s) => s.sessions);
   const speechPartial = useStore(app.store, (s) => s.speechPartial);
@@ -55,11 +54,13 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const voicePreviewStatus = useStore(app.store, (s) => s.voicePreviewStatus);
   const voicePreviewNote = useStore(app.store, (s) => s.voicePreviewNote);
 
-  const effectiveDraftId = adapter ? adapter.draftId : sessionId;
-  const effectiveBusy = adapter ? adapter.busy : Boolean(activeTurn);
-
-  const [text, setText] = useState('');
-  const [attaches, setAttaches] = useState<Attach[]>([]);
+  const effectiveDraftId = adapter?.draftId ?? draftKey;
+  const draft = composerDrafts.get(effectiveDraftId);
+  const { text, attaches, pendingFiles } = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
+  const busyFiles = pendingFiles > 0;
+  const picker = useRef(draft);
+  const voiceOwner = useRef(draft);
+  const effectiveBusy = adapter ? adapter.busy : Boolean(activeTurn || preparing);
   const [listening, setListening] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordSecs, setRecordSecs] = useState(0);
@@ -67,7 +68,6 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const [holdFinishing, setHoldFinishing] = useState(false);
   const [holdZone, setHoldZone] = useState<VoiceHoldZone>('fill');
   const [voiceHelp, setVoiceHelp] = useState<string | null>(null);
-  const [busyFiles, setBusyFiles] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [phrasesOpen, setPhrasesOpen] = useState(false);
   const settingsOpen = useStore(app.store, (s) => s.sessionSettingsOpen);
@@ -76,12 +76,6 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const textRef = useRef(text);
-  textRef.current = text;
-  const attachesRef = useRef(attaches);
-  attachesRef.current = attaches;
-
-  // 长按语音手势状态引用（区分 <180ms 轻点 与 >=180ms 长按说话 + 上拉取消/右滑直发）
   const holdRef = useRef<{
     pointerId: number;
     startX: number;
@@ -95,49 +89,14 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
     systemResult: Promise<string> | null;
   } | null>(null);
 
-  // per-session / per-room 草稿恢复
-  useEffect(() => {
-    try {
-      setText(sessionStorage.getItem(draftKey(effectiveDraftId)) ?? '');
-    } catch {
-      setText('');
-    }
-  }, [effectiveDraftId]);
-
-  const updateText = (val: string): void => {
-    setText(val);
-    try {
-      if (val) sessionStorage.setItem(draftKey(effectiveDraftId), val);
-      else sessionStorage.removeItem(draftKey(effectiveDraftId));
-    } catch {
-      /* 静默 */
-    }
-  };
-
-  // 分享进来的内容：仅主对话模式领取
-  useEffect(() => {
-    if (adapter || !incoming) return;
-    const merged = text.trim() ? `${text}\n${incoming.text}` : incoming.text;
-    updateText(merged);
-    setAttaches((a) => [...a, ...incoming.attaches]);
-    app.ackIncoming();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [incoming, adapter]);
+  const updateText = (val: string): void => draft.setText(val);
 
   // 内嵌卡片 / 插件 iframe 桥 / 群友头像 @点名 的追问事件：回填输入框
   useEffect(() => {
     const onAsk = (e: Event): void => {
       const detail = (e as CustomEvent<string>).detail;
       if (typeof detail === 'string' && detail) {
-        setText((t) => {
-          const next = t.trim() ? `${t}\n${detail}` : detail;
-          try {
-            sessionStorage.setItem(draftKey(effectiveDraftId), next);
-          } catch {
-            /* 静默 */
-          }
-          return next;
-        });
+        draft.add([], detail);
       }
     };
     window.addEventListener('polaris:ask', onAsk);
@@ -149,12 +108,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
     const onFill = (e: Event): void => {
       const detail = (e as CustomEvent<string>).detail;
       if (typeof detail !== 'string' || !detail) return;
-      setText(detail);
-      try {
-        sessionStorage.setItem(draftKey(effectiveDraftId), detail);
-      } catch {
-        /* 静默 */
-      }
+      draft.setText(detail);
       window.requestAnimationFrame(() => {
         const el = areaRef.current;
         if (!el) return;
@@ -170,15 +124,8 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
     const onAppend = (e: Event): void => {
       const detail = (e as CustomEvent<string>).detail;
       if (typeof detail !== 'string' || !detail) return;
-      setText((prev) => {
-        const next = `${prev}${prev && !/\s$/.test(prev) ? ' ' : ''}${detail}`;
-        try {
-          sessionStorage.setItem(draftKey(effectiveDraftId), next);
-        } catch {
-          /* 静默 */
-        }
-        return next;
-      });
+      const prev = draft.getSnapshot().text;
+      draft.setText(`${prev}${prev && !/\s$/.test(prev) ? ' ' : ''}${detail}`);
       window.requestAnimationFrame(() => areaRef.current?.focus());
     };
     const onOpenExpand = (): void => setExpandOpen(true);
@@ -202,65 +149,33 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
     el.style.height = `${Math.max(minH, Math.min(el.scrollHeight, maxH))}px`;
   }, [text, settings.ui.composerMinPx, settings.ui.composerMaxPx]);
 
-  const addFiles = async (list: FileList | File[]): Promise<void> => {
-    setBusyFiles(true);
-    setMenuOpen(false);
-    try {
-      const { attaches: got, errors } = await filesToAttach([...list], settings.attachments);
-      setAttaches((a) => [...a, ...got]);
-      if (errors.length) app.toast(errors.join('；'), 'error');
-    } finally {
-      setBusyFiles(false);
-    }
-  };
-
   const onPick = (e: ChangeEvent<HTMLInputElement>): void => {
-    if (e.target.files?.length) void addFiles(e.target.files);
+    const files = Array.from(e.target.files ?? []);
     e.target.value = '';
+    if (!files.length) return;
+    setMenuOpen(false);
+    void picker.current.collect(async () => {
+      const { attaches: got, errors } = await filesToAttach(files, settings.attachments);
+      if (errors.length) app.toast(errors.join('；'), 'error');
+      return got;
+    }).catch(e => app.toast(app.errorText(e), 'error'));
   };
 
   const takePhoto = async (): Promise<void> => {
     setMenuOpen(false);
-    setBusyFiles(true);
-    try {
-      const shot = await app.takePhoto();
-      setAttaches((a) => [...a, shot]);
-    } catch (e) {
-      const msg = app.errorText(e);
-      app.toast(/取消|没有拍照/.test(msg) ? msg : `拍照失败：${msg}`, 'error');
-    } finally {
-      setBusyFiles(false);
-    }
+    try { await draft.collect(async () => [await app.takePhoto()]); }
+    catch (e) { app.toast(app.errorText(e), 'error'); }
   };
 
   const submit = (): void => {
-    const t = text.trim();
-    if (!t && !attaches.length) return;
-    if (adapter) {
-      if (adapter.busy) return;
-      adapter.onSend(attachmentsToContent(t, attaches));
-      updateText('');
-      setAttaches([]);
+    if (busyFiles || adapter?.busy || (!adapter && preparing)) return;
+    if (!adapter && activeTurn) {
+      if (attaches.length) return app.toast('附件不能排队，请等待回复完成或先停止', 'info');
+      if (text.trim()) { app.enqueueText(text.trim(), sessionId); updateText(''); }
       return;
     }
-    if (activeTurn) {
-      if (t) {
-        app.enqueueText(t, sessionId);
-        updateText('');
-      }
-      return;
-    }
-    const snapshotText = text;
-    const snapshotAttaches = attaches;
-    const payload = attachmentsToContent(t, attaches);
-    updateText('');
-    setAttaches([]);
-    void app.send(payload).then((ok) => {
-      if (!ok && !textRef.current && attachesRef.current.length === 0) {
-        updateText(snapshotText);
-        setAttaches(snapshotAttaches);
-      }
-    });
+    void draft.submit(content => adapter ? adapter.onSend(content) : app.send(content))
+      .catch(e => app.toast(app.errorText(e), 'error'));
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -286,37 +201,9 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const applyVoiceText = (heard: string, autoSend = false): void => {
     const clean = heard.trim();
     if (!clean) return;
-    const prev = textRef.current;
-    const merged = prev && !/\s$/.test(prev) ? `${prev} ${clean}` : `${prev}${clean}`;
-    if (autoSend) {
-      if (adapter) {
-        if (adapter.busy) {
-          updateText(merged);
-          return;
-        }
-        adapter.onSend(attachmentsToContent(merged, attachesRef.current));
-        updateText('');
-        setAttaches([]);
-        return;
-      }
-      if (activeTurn) {
-        app.enqueueText(merged, sessionId);
-        updateText('');
-        return;
-      }
-      const snapshotAttaches = attachesRef.current;
-      const payload = attachmentsToContent(merged, snapshotAttaches);
-      updateText('');
-      setAttaches([]);
-      void app.send(payload).then((ok) => {
-        if (!ok && !textRef.current && attachesRef.current.length === 0) {
-          updateText(merged);
-          setAttaches(snapshotAttaches);
-        }
-      });
-      return;
-    }
-    updateText(merged);
+    const owner = voiceOwner.current;
+    owner.add([], clean);
+    if (autoSend && owner === draft && !effectiveBusy && (adapter || (app.state.sessionId ?? app.state.newDraftId) === draftKey)) submit();
   };
 
   const stopAndTranscribe = async (autoSend = false, keepOverlay = false): Promise<void> => {
@@ -345,6 +232,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
 
   const listen = async (): Promise<void> => {
     setVoiceHelp(null);
+    if (!recording) voiceOwner.current = draft;
     if (recording) {
       await stopAndTranscribe();
       return;
@@ -513,6 +401,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
   const onMicPointerDown = (e: React.PointerEvent<HTMLButtonElement>): void => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (effectiveBusy || listening || recording) return;
+    voiceOwner.current = draft;
     e.stopPropagation();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -603,15 +492,10 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
     finishHoldGesture();
   };
 
-  const removeAttach = (i: number): void => {
-    setAttaches((a) => {
-      releaseAttach(a[i]);
-      return a.filter((_, idx) => idx !== i);
-    });
-  };
+  const removeAttach = (i: number): void => draft.remove(attaches[i]);
 
   const curMeta = sessions.find((s) => s.id === sessionId);
-  const resolved = resolveActiveModel(settings, curMeta?.modelRef, curMeta?.providerId);
+  const resolved = resolveActiveModel(settings, sessionId ? curMeta?.modelRef : draftModel, curMeta?.providerId);
   const settingsBadge = adapter
     ? adapter.settingsBadge
     : (resolved ? (resolved.model.label || resolved.model.id).slice(0, 10) : '未选模型');
@@ -624,6 +508,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
 
   return (
     <div className="pp-composer-wrap" {...activeSwipeHandlers}>
+      {!adapter && preparing && <div role="status" className="pp-muted pp-small">{preparing}…</div>}
       {holdActive && (
         <VoiceHoldOverlay
           zone={holdZone}
@@ -747,11 +632,11 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
               拍照
             </button>
           )}
-          <button type="button" role="menuitem" onClick={() => imageInput.current?.click()}>
+          <button type="button" role="menuitem" onClick={() => { picker.current = draft; imageInput.current?.click(); }}>
             <Icon name="image" size={18} />
             相册图片
           </button>
-          <button type="button" role="menuitem" onClick={() => fileInput.current?.click()}>
+          <button type="button" role="menuitem" onClick={() => { picker.current = draft; fileInput.current?.click(); }}>
             <Icon name="file" size={18} />
             文件
           </button>
@@ -860,7 +745,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
               {listening && !holdActive ? <Spinner size={18} /> : recording || holdActive ? <Icon name="stop" size={18} /> : <Icon name="mic" size={19} />}
             </IconButton>
 
-            {effectiveBusy && (!canSend || Boolean(adapter)) ? (
+            {effectiveBusy && (
               <IconButton
                 label="停止"
                 className="pp-send"
@@ -868,13 +753,14 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
               >
                 <Icon name="stop" size={18} />
               </IconButton>
-            ) : (
+            )}
+            {(!effectiveBusy || (!adapter && activeTurn && canSend)) && (
               <IconButton
                 label={!adapter && activeTurn ? '排队发送' : '发送'}
                 className={`pp-send${canSend ? ' is-on' : ''}`}
                 data-testid={adapter ? 'chatroom-send-btn' : undefined}
                 onClick={submit}
-                disabled={!canSend}
+                disabled={!canSend || busyFiles}
               >
                 <Icon name="send" size={19} />
               </IconButton>
@@ -940,7 +826,7 @@ export function Composer({ adapter }: { adapter?: ComposerAdapter } = {}) {
               <button
                 type="button"
                 className="pp-btn pp-btn-primary"
-                disabled={!canSend}
+                disabled={!canSend || busyFiles}
                 onClick={() => {
                   setExpandOpen(false);
                   submit();

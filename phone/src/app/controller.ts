@@ -1,3 +1,4 @@
+import { composerDrafts } from './composerDrafts.ts';
 /**
  * 应用控制器（v1.2 深度重构版）：
  * - 多会话并发流式（turns / aborts / queuedBySession / novelBySession 按 sessionId 严格隔离）；
@@ -176,7 +177,6 @@ import {
   markSessionsExplicitlyCleared,
   normalizePetAssetRel,
   rewritePetAssetUrls,
-  serializeBackupWithSizeGuard,
   shouldAllowAutoBackup,
   toPetAssetPath,
   updateDataSentinel,
@@ -185,6 +185,7 @@ import {
   type StorageAnomalyInfo,
   type StorageHealthInfo,
 } from '../core/backup.ts';
+import { serializeBackupWithSizeGuardAsync } from '../core/backup-serialize.ts';
 import {
   PET_NS,
   buildAnimeSpriteGenPrompt,
@@ -361,6 +362,7 @@ import type {
   WireMessage,
 } from '../core/types.ts';
 import { AiTurnTraceRecorder, ModelDetailRecorder, aiToolSummary } from '../core/ai-trace.ts';
+import { diag } from '../core/diagnostics.ts';
 import { attachmentsToContent, filesToAttach, type Attach } from './attachments.ts';
 
 function chatFor(p: Provider, model?: ModelConfig): typeof chatOpenai {
@@ -455,6 +457,7 @@ export interface QuickTranslateState {
 }
 
 export interface Incoming {
+  draftId?: string;
   id: number;
   text: string;
   attaches: Attach[];
@@ -678,6 +681,9 @@ export interface WorkspacePanelState {
 }
 
 export interface AppState {
+  newDraftId: string;
+  draftModelRef: ModelRef | null;
+  preparingBySession: Record<string, string>;
   ready: boolean;
   initError: string | null;
   initErrorDetail: InitErrorDetail | null;
@@ -865,6 +871,9 @@ export class AppController {
     // 读不到存储时（如测试环境没有 localStorage）loadSettings 自会回落到默认值。
     settings: loadSettings(LOCAL_KV),
     sessions: [],
+    newDraftId: newId('draft'),
+    draftModelRef: null,
+    preparingBySession: {},
     sessionId: null,
     messages: [],
     turns: {},
@@ -976,6 +985,12 @@ export class AppController {
   private computer: ComputerClient | null = null;
   /** 内置终端服务：仅完整版安装包实例化（轻量版里为 null，能力与面板都不出现） */
   private terminal: TerminalService | null = null;
+  // 首次异步读库前登记，切换前台不改变运行归属。
+  private readonly preparing = new Map<string, AbortController>();
+  private readonly removedSessions = new Set<string>();
+  private clearing = false;
+  private generation = 0;
+  private connectionGeneration = 0;
   private aborts = new Map<string, AbortController>();
   private approvalQueues = new Map<
     string,
@@ -1064,7 +1079,6 @@ export class AppController {
   private toastTimer: number | undefined;
   private reconnectTimer: number | undefined;
   private reconnectAttempts = 0;
-  private incomingSeq = 0;
   private capsBusy = 0;
   private capsRefreshedAt = 0;
   private capsSeq = 0;
@@ -1789,12 +1803,12 @@ export class AppController {
     });
   }
 
-  private assembleCapabilities(plugins: PluginManifest[]): Capability[] {
+  private assembleCapabilities(plugins: PluginManifest[], owner?: string, workspace?: string): Capability[] {
     if (!this.bridge) return [];
     const computer = this.computer ?? createComputerClient(() => null, () => Promise.reject(new Error('未就绪')));
     const base = buildCapabilities({
       bridge: this.bridge,
-      settings: () => this.state.settings,
+      settings: () => workspace ? { ...this.state.settings, computer: { ...this.state.settings.computer, defaultWorkspace: workspace } } : this.state.settings,
       computer,
       tempKv: this.tempKv(),
     });
@@ -1842,9 +1856,9 @@ export class AppController {
         }
         // AI 侧不再通过 openPanel 弹出上拉工作台 Sheet，对话内嵌由工具返回 card 承载
       },
-      getCurrentSessionId: () => this.state.sessionId,
+      getCurrentSessionId: () => owner ?? this.state.sessionId,
       manageSession: async (op) => {
-        const sid = this.state.sessionId;
+        const sid = owner ?? this.state.sessionId;
         if (!sid) throw new Error('当前没有活动会话');
         if (op.action === 'rename' && op.title) {
           await this.renameSession(sid, op.title);
@@ -1861,10 +1875,10 @@ export class AppController {
         }
         return '操作已完成。';
       },
-      askInteractive: (payload, signal) => this.askInteractive(payload, signal),
+      askInteractive: (payload, signal) => this.askInteractive(payload, signal, owner),
       drawImage: (opts) => this.drawImage(opts),
       getAppState: () => this.getAppStateSnapshot(),
-      runAppAction: (action, params) => this.runAppAction(action, params),
+      runAppAction: (action, params) => this.runAppAction(action, owner && action.startsWith('session.') ? { ...params, sessionId: owner } : params),
       listKnownPanels: () => [
         ...BUILTIN_PANELS.map((p) => ({ id: p.id, title: p.title, kind: 'builtin' as const })),
         ...this.state.plugins.filter((p) => !!p.uiPath).map((p) => ({ id: `plugin:${p.id}`, title: p.name, kind: 'plugin' as const })),
@@ -1873,7 +1887,7 @@ export class AppController {
         store: this.memoryStore,
         getConfig: () => this.state.settings.memory,
         getActiveScope: () => this.activeMemoryScope(),
-        getActiveSessionId: () => this.state.sessionId,
+        getActiveSessionId: () => owner ?? this.state.sessionId,
         listAllSessionDocs: async () => {
           if (!this.repo) return [];
           const metas = await this.repo.list();
@@ -1926,7 +1940,7 @@ export class AppController {
             ...makeNsKv(STUDY_NS),
             del: (k: string) => this.pluginKvDel(STUDY_NS, k),
           },
-          getCurrentSessionId: () => this.state.sessionId,
+          getCurrentSessionId: () => owner ?? this.state.sessionId,
           getStudySettings: () => this.state.settings.study,
           ensureStudySession: (topic) => this.ensureStudySession(topic),
           onStateUpdated: (next) => {
@@ -2034,7 +2048,7 @@ export class AppController {
               mime,
               data,
               source: 'screenshot',
-              sessionId: this.state.sessionId ?? undefined,
+              sessionId: owner ?? this.state.sessionId ?? undefined,
             });
             if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
             return meta.path;
@@ -2069,7 +2083,7 @@ export class AppController {
         tools: [
           buildTempFilesTool({
             kv: this.tempKv(),
-            getCurrentSessionId: () => this.state.sessionId,
+            getCurrentSessionId: () => owner ?? this.state.sessionId,
             onChanged: () => {
               if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:temp-files-changed'));
             },
@@ -2085,7 +2099,7 @@ export class AppController {
           tempKv: this.tempKv(),
           relay: (req) => this.relay(req),
           getGalleryItems: () => this.state.galleryItems,
-          getCurrentSessionId: () => this.state.sessionId,
+          getCurrentSessionId: () => owner ?? this.state.sessionId,
           readSafFile: this.supports('saf.read')
             ? async (relPath) => {
                 const r = await this.bridge!.native<{ name?: string; mime?: string; text?: string; base64?: string }>('saf.read', {
@@ -2205,7 +2219,7 @@ export class AppController {
         buildTerminalCapability({
           terminal,
           settings: () => this.state.settings,
-          getCurrentChatId: () => this.state.sessionId,
+          getCurrentChatId: () => owner ?? this.state.sessionId,
           updateSettings: (next, reason) => this.updateSettings(next, reason),
         }),
       );
@@ -2249,11 +2263,11 @@ export class AppController {
     return first ?? null;
   }
 
-  askInteractive(payload: InteractiveCardPayload, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  askInteractive(payload: InteractiveCardPayload, signal?: AbortSignal, owner?: string): Promise<Record<string, unknown>> {
     return new Promise((resolve) => {
       const callId = payload.callId;
       // 查找该 callId 所属的正在运行的会话（供后台待办提醒与悬浮窗同步使用）
-      const ownerSid =
+      const ownerSid = owner ??
         Object.values(this.state.turns).find((t) => t.tools.some((x) => x.id === callId))?.sessionId ??
         this.state.sessionId;
       const sidKey = ownerSid ?? '';
@@ -2936,6 +2950,10 @@ export class AppController {
     }
   }
 
+  setDraftModel(ref: ModelRef | null): void {
+    this.store.set({ draftModelRef: ref });
+  }
+
   newSession(): void {
     void this.selectSession(null);
   }
@@ -2973,6 +2991,7 @@ export class AppController {
       const nextMsgs = doc.messages.filter((m) => m.id !== msgId);
       if (nextMsgs.length === doc.messages.length) return;
       await this.repo!.removeAiTraces?.(msgId).catch(() => undefined);
+      delete doc.compact;
       doc.messages = nextMsgs;
       doc.updatedAt = Date.now();
       await this.repo!.put(doc);
@@ -3000,6 +3019,8 @@ export class AppController {
         typeof orig.content === 'string'
           ? clean
           : [{ type: 'text', text: clean }, ...orig.content.filter((p) => p.type !== 'text')];
+      for (const removed of doc.messages.slice(idx + 1)) await this.repo!.removeAiTraces?.(removed.id);
+      delete doc.compact;
       doc.messages = [...doc.messages.slice(0, idx), { ...orig, content: updatedContent, at: Date.now() }];
       if (idx === 0) doc.title = titleFrom(updatedContent);
       doc.updatedAt = Date.now();
@@ -3569,12 +3590,16 @@ export class AppController {
 
   async deleteSession(id: string): Promise<void> {
     if (!this.repo) return;
-    if (this.state.turns[id]) this.stop(id);
+    composerDrafts.discard(id);
+    this.removedSessions.add(id);
+    this.stop(id);
     this.stopNovel(id);
     this.clearFollowup(id);
     const neighborId = this.removeWindowedSession(id);
-    await this.repo.removeAiTracesBySession?.(id).catch(() => undefined);
-    await this.repo.remove(id);
+    await this.withSessionLock(id, async () => {
+      await this.repo!.removeAiTracesBySession?.(id);
+      await this.repo!.remove(id);
+    });
     this.store.set((s) => {
       const nextQ = { ...s.queuedBySession };
       delete nextQ[id];
@@ -3643,9 +3668,32 @@ export class AppController {
       this.toast('本地数据处于异常恢复态，请先完成快照恢复或确认继续后再发送', 'error');
       return false;
     }
-    const targetSessionId = opts.sessionId !== undefined ? opts.sessionId : this.state.sessionId;
-    if (targetSessionId && this.state.turns[targetSessionId]) return false;
+    const targetSessionId = opts.sessionId ?? this.state.sessionId;
+    const key = targetSessionId ?? this.state.newDraftId;
+    if (this.clearing || this.preparing.has(key) || this.aborts.has(key) || this.state.turns[key] || this.removedSessions.has(key)) return false;
+    const ac = new AbortController();
+    const generation = this.generation;
+    const selection = this.selectSeq;
+    const draftModel = targetSessionId ? null : this.state.draftModelRef;
+    this.preparing.set(key, ac);
+    this.store.set(s => ({ preparingBySession: { ...s.preparingBySession, [key]: '正在准备' } }));
+    const active = () => generation === this.generation && !this.removedSessions.has(key) && !ac.signal.aborted;
+    const release = () => {
+      if (this.preparing.get(key) !== ac) return;
+      this.preparing.delete(key);
+      const next = { ...this.state.preparingBySession };
+      delete next[key];
+      this.store.set({ preparingBySession: next });
+    };
+    try {
+      return await this.prepareSend(content, opts, targetSessionId, key, draftModel, selection, active, release);
+    } finally { release(); }
+  }
 
+  private async prepareSend(content: UserContent, opts: { resend?: boolean; sessionId?: string; maxStepsOverride?: number },
+    targetSessionId: string | null, key: string, draftModel: ModelRef | null, selection: number,
+    active: () => boolean, release: () => void): Promise<boolean> {
+    if (!this.repo) return false;
     let doc: SessionDoc | null = null;
     try {
       doc = targetSessionId ? await this.repo.get(targetSessionId) : null;
@@ -3655,7 +3703,8 @@ export class AppController {
       return false;
     }
 
-    const resolved = resolveActiveModel(this.state.settings, doc?.modelRef, doc?.providerId);
+    if (!active() || (targetSessionId && !doc)) return false;
+    const resolved = resolveActiveModel(this.state.settings, doc?.modelRef ?? draftModel, doc?.providerId);
     const problem = resolved ? validateProvider(resolved.provider) : '还没有配置模型服务，先去「模型服务」添加一个';
     if (!resolved || problem) {
       this.toast(problem ?? '模型服务配置不完整', 'error');
@@ -3664,19 +3713,20 @@ export class AppController {
     }
 
     const now = Date.now();
-    const isCurrentView = opts.sessionId === undefined || opts.sessionId === this.state.sessionId;
+    const isCurrentView = () => this.selectSeq === selection && targetSessionId === this.state.sessionId && (targetSessionId !== null || key === this.state.newDraftId);
     if (!doc) {
       doc = createSession(titleFrom(content));
-      if (isCurrentView && this.state.studyActive) {
+      if (draftModel) doc.modelRef = draftModel;
+      if (isCurrentView() && this.state.studyActive) {
         doc.studyMode = true;
       }
-      if (isCurrentView && this.state.activeWorkMode === 'computer') {
+      if (isCurrentView() && this.state.activeWorkMode === 'computer') {
         doc.workMode = 'computer';
       }
-      if (isCurrentView && this.state.activeComputerWorkspace) {
+      if (isCurrentView() && this.state.activeComputerWorkspace) {
         doc.computerWorkspace = this.state.activeComputerWorkspace;
       }
-    } else if (isCurrentView && this.state.studyActive && !doc.studyMode) {
+    } else if (isCurrentView() && this.state.studyActive && !doc.studyMode) {
       doc.studyMode = true;
     }
     if (opts.resend) {
@@ -3692,7 +3742,21 @@ export class AppController {
     const preparedDoc = doc;
     try {
       await this.withSessionLock(preparedDoc.id, async () => {
-        await this.repo!.put(preparedDoc);
+        if (!active()) return;
+        if (targetSessionId) {
+          const latest = await this.repo!.get(targetSessionId);
+          if (!latest || !active()) return;
+          if (!opts.resend) {
+            const added = preparedDoc.messages[preparedDoc.messages.length - 1];
+            if (!latest.messages.some(m => m.id === added.id)) latest.messages.push(added);
+            if (latest.messages.length === 1) latest.title = preparedDoc.title;
+            Object.assign(preparedDoc, latest, { updatedAt: now });
+          } else {
+            for (const prior of latest.messages.slice(preparedDoc.messages.length)) await this.repo!.removeAiTraces?.(prior.id);
+            delete preparedDoc.compact;
+          }
+        }
+        if (active()) await this.repo!.put(preparedDoc);
       });
     } catch (e) {
       console.error('[polaris-phone] 保存用户消息失败', e);
@@ -3700,13 +3764,17 @@ export class AppController {
       return false;
     }
 
-    if (isCurrentView && preparedDoc.studyMode && (!this.state.studyState || this.state.studyState.sessionId !== preparedDoc.id)) {
+    if (!active()) return false;
+    if (!targetSessionId) composerDrafts.promote(key, preparedDoc.id);
+    if (isCurrentView() && preparedDoc.studyMode && (!this.state.studyState || this.state.studyState.sessionId !== preparedDoc.id)) {
       const existingStudy = await loadStudyState(this.studyKv(), preparedDoc.id).catch(() => null);
       const st = existingStudy ?? createStudyState(preparedDoc.id, preparedDoc.title, this.state.settings.study.style);
       if (!existingStudy) await saveStudyState(this.studyKv(), st).catch(() => undefined);
       this.store.set({ studyState: st, studyActive: true });
     }
-    if (isCurrentView) {
+    const reveal = isCurrentView();
+    if (!targetSessionId && key === this.state.newDraftId) this.store.set({ newDraftId: newId('draft'), draftModelRef: null });
+    if (reveal) {
       this.kv.set(LAST_KEY, preparedDoc.id);
       let persistedWindowed: string[] | null = null;
       const freshMsgs = [...preparedDoc.messages];
@@ -3741,7 +3809,9 @@ export class AppController {
     } catch (e) {
       console.warn('[polaris-phone] 刷新会话列表失败', e);
     }
+    if (!active() || this.removedSessions.has(preparedDoc.id)) return true;
     this.scheduleAutoBackup('chat-user');
+    release();
     await this.runTurn(preparedDoc, resolved.provider, resolved.model, resolved.effort, opts.maxStepsOverride);
     return true;
   }
@@ -4089,6 +4159,8 @@ export class AppController {
   ): Promise<void> {
     if (!this.bridge || !this.repo) return;
     const sid = doc.id;
+    const generation = this.generation;
+    const valid = () => generation === this.generation && !this.removedSessions.has(sid);
     // 新一轮对话开始时取消上一轮挂起的防抖反思，避免连续追问时反复打扰
     const pendingReflect = this.reflectTimers.get(sid);
     if (pendingReflect !== undefined) {
@@ -4097,12 +4169,19 @@ export class AppController {
     }
     const ac = new AbortController();
     this.aborts.set(sid, ac);
+    this.store.set(s => ({ preparingBySession: { ...s.preparingBySession, [sid]: '正在整理上下文' } }));
+    const prepared = () => {
+      const next = { ...this.state.preparingBySession };
+      delete next[sid];
+      this.store.set({ preparingBySession: next });
+    };
     this.pendingBuffers.set(sid, { text: '', reasoning: '' });
     let turnActive = true;
     let draftPersistInFlight = false;
     let lastPersistedDigest = '';
 
     const releasePreTurnResources = (reason?: unknown): void => {
+      prepared();
       turnActive = false;
       const timer = this.flushTimers.get(sid);
       if (timer !== undefined) {
@@ -4152,7 +4231,9 @@ export class AppController {
         startedAt: Date.now(),
         firstTokenAt: 0,
       };
+      if (!valid() || ac.signal.aborted) { releasePreTurnResources(); return; }
       this.setSessionTurn(sid, () => initTurn);
+      prepared();
       this.keepAwake(true);
       const aiTraceRecorder = new AiTurnTraceRecorder(
         initTurn.startedAt.toString(36) + '_' + initTurn.assistantId,
@@ -4227,7 +4308,8 @@ export class AppController {
             if (!turnActive || !this.repo) return;
             const snapTurn = this.state.turns[sid];
             if (!snapTurn || snapTurn.assistantId !== initTurn.assistantId) return;
-            const latest = (await this.repo.get(sid)) ?? doc;
+            const latest = await this.repo.get(sid);
+            if (!latest || !valid()) return;
             const draftMsg: Msg = {
               id: snapTurn.assistantId,
               role: 'assistant',
@@ -4267,6 +4349,11 @@ export class AppController {
     );
     const studyActive = workMode !== 'computer' && (!!doc.studyMode || (sid === this.state.sessionId && this.state.studyActive) || floatingStudy);
     const routerCtx = this.buildCapRouterContext(vision, toolsAllowed, workMode, studyActive);
+    // 每轮绑定宿主闭包；共享能力目录仅描述配置，不决定执行目标。
+    const installedPlugins = this.state.plugins;
+    const bound = this.assembleCapabilities(installedPlugins, sid, activeWorkspace);
+    routerCtx.caps = routerCtx.caps.map(c => bound.find(b => b.id === c.id) ?? c);
+    const connection = this.connectionGeneration;
     const toolsList = buildActiveModelTools(routerCtx);
     const toolSpecs = toolsList.map(toToolSpec);
     const capDirectory = buildCapDirectoryPrompt(routerCtx);
@@ -4411,7 +4498,7 @@ export class AppController {
       turnPrefix,
     });
     const wireEst = estimateWirePayload(messages, toolSpecs, doc.tokPerChar ?? 0.45);
-    const live = (): boolean => this.aborts.get(sid) === ac;
+    const live = (): boolean => valid() && this.aborts.get(sid) === ac;
 
     let result: LoopResult;
     const approvalPolicy = makeApprovalPolicy(
@@ -4608,10 +4695,24 @@ export class AppController {
       result = await runAgentLoop({
         messages,
         tools: toolsList,
+        owner: { sessionId: sid, runId: initTurn.assistantId, workspace: activeWsPath },
+        checkTool: (tool) => {
+          const current = this.state;
+          const now = current.settings;
+          if (!live() || ac.signal.aborted || now.promptMode === 'bare' || !toolsAllowed) return '本轮已停止或工具已禁用';
+          if (tool.capability === 'cap') return;
+          const cap = current.caps.find(c => c.id === tool.capability);
+          if (!cap || !capEnabled(now, cap.id) || current.capStatus[cap.id]?.available === false ||
+              !cap.tools.some(t => t.name === tool.name)) return '该工具已关闭或不可用';
+          if (cap.id === 'computer' && connection !== this.connectionGeneration) return '电脑连接已切换';
+          const plugin = installedPlugins.find(p => p.id === cap.id);
+          if (plugin && !current.plugins.includes(plugin)) return '插件已变更';
+        },
         signal: ac.signal,
         resolveToolCall: (call) => resolveCapToolCall(call, routerCtx),
         traceRecorder: aiTraceRecorder,
         detailRecorder: (detail) => {
+          if (!live()) return;
           aiDetailDocs.push(detail);
           void this.repo?.putAiTrace?.(detail).catch(() => undefined);
         },
@@ -4912,6 +5013,7 @@ export class AppController {
       this.pendingBuffers.delete(sid);
     }
 
+    if (!valid()) { releasePreTurnResources(); return; }
     const stripped = stripFollowupFromResult(result.text, result.blocks);
     const finalText = stripped.cleanText;
     const finalBlocks: MsgBlock[] = stripped.cleanBlocks.length ? stripped.cleanBlocks : [];
@@ -4965,7 +5067,8 @@ export class AppController {
     let latestMessages: Msg[] = [...doc.messages.filter((m) => m.id !== msg.id), msg];
     try {
       const { latest, sessions } = await this.withSessionLock(sid, async () => {
-        const curLatest = (await this.repo!.get(sid)) ?? doc;
+        const curLatest = await this.repo!.get(sid);
+        if (!curLatest || !valid()) throw new Error('会话已删除');
         const idx = curLatest.messages.findIndex((m) => m.id === msg.id);
         if (idx >= 0) curLatest.messages[idx] = msg;
         else curLatest.messages.push(msg);
@@ -4984,6 +5087,7 @@ export class AppController {
         const nextSessions = await this.repo!.list();
         return { latest: curLatest, sessions: nextSessions };
       });
+      if (!valid()) { releasePreTurnResources(); return; }
       latestMessages = [...latest.messages];
       const finalInsight = this.computeSessionInsight(latest);
       const noticeKind: 'done' | 'error' | null =
@@ -5028,6 +5132,7 @@ export class AppController {
         this.scheduleAutoBackup('chat-reply');
       }
     } catch (e) {
+      if (!valid()) { releasePreTurnResources(); return; }
       this.store.set((s) => {
         const nextTurns = { ...s.turns };
         delete nextTurns[sid];
@@ -5150,7 +5255,7 @@ export class AppController {
       });
       if (nextText) {
         window.setTimeout(() => {
-          void this.send(nextText, { sessionId: sid });
+          if (valid() && !ac.signal.aborted) void this.send(nextText, { sessionId: sid });
         }, 60);
         return;
       }
@@ -5437,8 +5542,13 @@ export class AppController {
     }
   }
 
+  stopAll(): void {
+    for (const sid of new Set([...this.preparing.keys(), ...this.aborts.keys(), ...this.approvalQueues.keys()])) this.stop(sid);
+  }
+
   stop(sessionId?: string | null): void {
-    const sid = sessionId ?? this.state.sessionId;
+    const sid = sessionId ?? this.state.sessionId ?? this.state.newDraftId;
+    this.preparing.get(sid)?.abort();
     if (sid) {
       const q = this.approvalQueues.get(sid);
       if (q) {
@@ -5617,9 +5727,8 @@ export class AppController {
       this.store.set({ capStatus, computerInfo: info });
       // 终端状态也顺手缓存一份，供系统提示词组装用（轻量版没有这一项）
       if (this.terminal && capStatus.terminal) {
-        void this.terminal.status(true).then((st) => {
-          this.terminalStatusCache = st;
-        }).catch(() => undefined);
+        // 用 onStatus 链路而不是旁路 set，避免错过订阅者
+        void this.terminal.status(true).catch(() => undefined);
       }
       if (info && info.name !== this.state.settings.computer.name) {
         this.updateSettings({ computer: { ...this.state.settings.computer, name: info.name } });
@@ -6395,9 +6504,23 @@ export class AppController {
 
   openPanelHub(panelId?: string, props?: Record<string, unknown>): void {
     const cleanId = panelId?.trim() || '';
-    if (cleanId && this.state.page === 'chat' && (cleanId === 'browser' || (typeof window !== 'undefined' && window.innerWidth > window.innerHeight))) {
-      this.openWorkspacePanel(cleanId, props);
-      this.store.set({ drawerOpen: false, panelHubOpen: false });
+    // 入口统一（2A）：工具选择器直达。横屏且有明确面板时直接进工作区宿主；
+    // 无面板 ID 的「工作台首页」仍走 PanelHub 选择器。竖屏保持工作台沉浸页。
+    // 2B：键盘不算旋转，用 visualViewport 宽度判定方向。
+    if (cleanId && this.state.page === 'chat' && (cleanId === 'browser' || (typeof window !== 'undefined' && (window.visualViewport?.width ?? window.innerWidth) > window.innerHeight))) {
+      const opened = this.openWorkspacePanel(cleanId, props);
+      if (opened.ok) {
+        this.store.set({ drawerOpen: false, panelHubOpen: false });
+        return;
+      }
+      // 打不开（不存在/未安装）：给出原因而不是空白成功，仍留在/打开工作台选择器
+      this.toast(opened.reason ?? '面板不可用', 'error');
+      this.store.set({
+        panelHubOpen: true,
+        panelHubView: 'home',
+        panelHubDirect: false,
+        drawerOpen: false,
+      });
       return;
     }
     this.store.set((s) => ({
@@ -6427,17 +6550,20 @@ export class AppController {
     this.store.set({ activePanelId: panelId, panelProps: props ?? null, panelHubView: 'panel', panelHubDirect: false });
   }
 
-  openWorkspacePanel(panelId: string, props?: Record<string, unknown>): void {
+  openWorkspacePanel(panelId: string, props?: Record<string, unknown>): { ok: boolean; reason?: string } {
     const id = panelId.trim();
-    if (!id) return;
+    if (!id) return { ok: false, reason: '缺少面板 ID' };
+    // 入口统一（2A）：工作区状态是唯一写入方，打开不存在的面板必须给出原因，不静默成功
+    const availability = this.resolveWorkspacePanelAvailability(id);
+    if (!availability.ok) return availability;
     this.store.set((s) => {
       const exists = s.workspacePanel.tabs.some((t) => t.panelId === id);
       const tabs = exists
         ? s.workspacePanel.tabs.map((t) => (t.panelId === id && props ? { ...t, initialData: props } : t))
         : [...s.workspacePanel.tabs, { panelId: id, ...(props ? { initialData: props } : {}) }];
-      // 横屏默认固定右侧栏（真左右分栏）；竖屏沿用用户设置的宿主（默认悬浮窗）
-      const landscape = typeof window !== 'undefined' && window.innerWidth > window.innerHeight;
-      const mode = landscape ? 'right' : s.settings.ui.workspaceMode;
+      // 宿主解析（2B）：用户偏好（auto/right/floating）与当前有效布局分开——
+      // auto 按可用宽度现场决定右栏或悬浮；right/floating 是用户显式锁定，不因窄横屏强改。
+      const mode = this.resolveWorkspaceHostMode(s.settings.ui.workspaceMode);
       return {
         workspacePanel: {
           open: true,
@@ -6449,6 +6575,32 @@ export class AppController {
         },
       };
     });
+    return { ok: true };
+  }
+
+  /** 工作区面板可用性校验：不存在 / 未安装的插件要给出原因（2A）。 */
+  private resolveWorkspacePanelAvailability(panelId: string): { ok: boolean; reason?: string } {
+    const builtin = BUILTIN_PANELS.some((p) => p.id === panelId);
+    if (builtin) return { ok: true };
+    if (panelId.startsWith('plugin:')) {
+      const pid = panelId.slice('plugin:'.length);
+      const plugin = this.state.plugins.find((p) => p.id === pid);
+      if (!plugin) return { ok: false, reason: `插件 ${pid} 未安装或已卸载` };
+      if (!plugin.uiPath) return { ok: false, reason: `插件 ${plugin.name} 没有交互面板` };
+      if (plugin.enabled === false) return { ok: false, reason: `插件 ${plugin.name} 已停用，请先在插件管理中启用` };
+      return { ok: true };
+    }
+    return { ok: false, reason: `未支持的面板：${panelId}` };
+  }
+
+  /** 宿主模式解析（2B）：偏好 auto 时按可用宽度现场决定；键盘弹出不算旋转（visualViewport 宽度为准）。 */
+  private resolveWorkspaceHostMode(pref: 'auto' | 'right' | 'floating'): 'floating' | 'right' {
+    if (pref === 'right' || pref === 'floating') return pref;
+    // auto：横屏且剩余可用宽度足够容纳最小左聊 + 最小右栏才分栏；窄横屏单页（悬浮窗）
+    if (typeof window === 'undefined') return 'floating';
+    const width = window.visualViewport?.width ?? window.innerWidth;
+    const landscape = width > window.innerHeight;
+    return landscape && width >= 700 ? 'right' : 'floating';
   }
 
   closeWorkspacePanel(): void {
@@ -6498,6 +6650,7 @@ export class AppController {
   }
 
   setWorkspacePanelMode(mode: 'floating' | 'right'): void {
+    // 用户显式切换宿主 = 写偏好；'right'/'floating' 都是明确选择（旧偏好 auto 被覆盖）
     this.updateSettings({ ui: { ...this.state.settings.ui, workspaceMode: mode } });
     this.store.set((s) => ({
       workspacePanel: {
@@ -6508,17 +6661,20 @@ export class AppController {
     }));
   }
 
-  /** 横竖屏旋转对账：竖→横时把悬浮工作区升级为固定右侧栏（真分栏）；横→竖时右栏退回悬浮（不遮挡对话）。
-   *  由 FloatingWorkspaceHost 的 useLandscape 变化触发，幂等：状态已是目标态时不写 store。 */
+  /** 横竖屏旋转对账（2B）：竖→横时若可用宽度足够则升级为固定右侧栏（真分栏）；横→竖时右栏退回悬浮（不遮挡对话）。
+   *  由 FloatingWorkspaceHost 的 useLandscape 变化触发，幂等：状态已是目标态时不写 store。
+   *  用户显式锁定偏好（right/floating）时不因旋转强改；auto 才现场决定。
+   *  landscape 参数保留为对账信号（调用方语义）；实际宿主以 resolveWorkspaceHostMode 的可用宽度为准。 */
   alignWorkspacePanelToOrientation(landscape: boolean): void {
     if (typeof window === 'undefined') return;
+    void landscape;
     const wp = this.state.workspacePanel;
     if (!wp.open || wp.tabs.length === 0) return;
-    if (landscape && wp.mode !== 'right') {
-      this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, mode: 'right' } }));
-    } else if (!landscape && wp.mode === 'right') {
-      this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, mode: 'floating' } }));
-    }
+    const pref = this.state.settings.ui.workspaceMode;
+    if (pref !== 'auto') return; // 显式锁定的宿主不因旋转切换
+    const targetMode = this.resolveWorkspaceHostMode('auto');
+    if (targetMode === wp.mode) return;
+    this.store.set((s) => ({ workspacePanel: { ...s.workspacePanel, mode: targetMode } }));
   }
 
   setWorkspacePanelRatio(ratio: number): void {
@@ -6871,10 +7027,38 @@ export class AppController {
       const route = (ev as CustomEvent<{ route?: string }>).detail?.route;
       if (route) this.handleNavigateRoute(route);
     };
+    // 原生主线程帧间隔探针（MainActivity 的 Choreographer）上报的忙帧：只含类别与毫秒数
+    const onNativeDiag = (ev: Event): void => {
+      const d = (ev as CustomEvent<{ category?: string; ms?: number }>).detail;
+      if (d && typeof d.ms === 'number') diag.record('native.frame', { ms: d.ms, phase: 'jank' });
+    };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
     window.addEventListener('polaris:host', onHostWake);
     window.addEventListener('polaris:navigate', onWebNavigate);
+    window.addEventListener('polaris:diag', onNativeDiag);
+  }
+
+  /**
+   * 关于页诊断开关（第 0 批 0B）：开 = 打开 Web 侧时间线 + 原生主线程帧探针；
+   * 关 = 全部停用。诊断只进内存，落盘/上传一概没有。
+   */
+  async setDiagnostics(on: boolean): Promise<void> {
+    diag.setEnabled(on);
+    try {
+      if (on && this.bridge && this.supports('diag.on')) {
+        await this.bridge.native('diag.on');
+      } else if (!on && this.bridge && (this.supports('diag.off') || this.supports('diag.on'))) {
+        await this.bridge.native('diag.off');
+      }
+    } catch {
+      // 原生探针开关失败不影响 Web 侧时间线；下次打开时会再同步
+    }
+  }
+
+  /** 关于页诊断时间线预览：脱敏条目（仅类别/耗时/大小/枚举/单调时间） */
+  diagnosticsTimeline(): readonly import('../core/diagnostics.ts').DiagEntry[] {
+    return diag.getTimeline();
   }
 
   private eventCursor(): EventCursor {
@@ -7086,12 +7270,24 @@ export class AppController {
         this.store.set({ speechPartial: d.text });
       }
     } else if (e.type === 'browser-layout') {
-      const d = (e.data ?? {}) as { mode?: string; reserveTopDp?: number; url?: string; workspace?: boolean };
+      const d = (e.data ?? {}) as { mode?: string; reserveTopDp?: number; url?: string; workspace?: boolean; navSeq?: number };
       const reserve = Number.isFinite(Number(d.reserveTopDp)) ? Math.max(0, Math.round(Number(d.reserveTopDp))) : 0;
+      // 2D 导航状态用「目标标签 + 导航序号」过滤迟到回调：旧导航的地址回报不得改写当前地址。
+      const navSeq = Number.isFinite(Number(d.navSeq)) ? Number(d.navSeq) : undefined;
+      let applyUrl = '';
+      if (navSeq !== undefined) {
+        if (navSeq > this.browserLayoutNavSeq) {
+          this.browserLayoutNavSeq = navSeq;
+          applyUrl = d.url || '';
+        }
+      } else if (d.url) {
+        applyUrl = d.url;
+      }
+      const nextUrl = this.state.webBrowser.workspace && d.workspace && applyUrl && /^https?:\/\//i.test(applyUrl) ? applyUrl : '';
       this.store.set((s) => ({
         webBrowser: {
           ...s.webBrowser, nativeReserveTopDp: reserve,
-          ...(s.webBrowser.workspace && d.workspace && d.url && /^https?:\/\//i.test(d.url) ? { url: d.url } : {}),
+          ...(nextUrl ? { url: nextUrl } : {}),
         },
       }));
     } else if (e.type === 'browser-translate') {
@@ -7205,6 +7401,8 @@ export class AppController {
   }
 
   async acceptInbox(): Promise<void> {
+    const draftId = this.state.sessionId ?? this.state.newDraftId;
+    const draft = composerDrafts.get(draftId);
     const inbox = this.state.inbox;
     if (!inbox) return;
     this.kv.remove(INBOX_KEY);
@@ -7222,10 +7420,13 @@ export class AppController {
       }
     }
     if (errors.length) this.toast(errors.join('；'), 'error');
-    this.store.set({ inbox: null, incoming: { id: ++this.incomingSeq, text: inbox.text ?? '', attaches } });
+    draft.add(attaches, inbox.text ?? '');
+    if (this.state.inbox === inbox) this.store.set({ inbox: null });
   }
 
   async askInbox(): Promise<void> {
+    const target = this.state.sessionId ?? this.state.newDraftId;
+    const draft = composerDrafts.get(target);
     const inbox = this.state.inbox;
     if (!inbox) return;
     this.kv.remove(INBOX_KEY);
@@ -7242,7 +7443,7 @@ export class AppController {
     }
     this.store.set({ inbox: null });
     const content = attachmentsToContent(inbox.text?.trim() || '这是什么？帮我看看', attaches);
-    await this.send(content);
+    if (target !== (this.state.sessionId ?? this.state.newDraftId) || !await this.send(content)) draft.add(attaches, inbox.text ?? '');
   }
 
   ackIncoming(): void {
@@ -7428,14 +7629,25 @@ export class AppController {
 
   async clearAllSessions(): Promise<void> {
     if (!this.repo) return;
-    this.stop(null);
-    this.stopNovel(null);
-    await this.repo.clear();
-    this.explicitSessionsCleared = true;
-    markSessionsExplicitlyCleared(this.kv);
-    this.store.set({ queuedBySession: {}, queuedTexts: [], ctxBySession: {} });
-    await this.selectSession(null);
-    await this.syncList();
+    if (this.clearing) return;
+    this.clearing = true;
+    this.generation++;
+    this.selectSeq++;
+    this.stopAll();
+    for (const timer of this.reflectTimers.values()) clearTimeout(timer);
+    this.reflectTimers.clear();
+    for (const id of Object.keys(this.state.novelBySession)) this.stopNovel(id);
+    try {
+      await Promise.all([...this.sessionWriteChains.values()]);
+      await this.repo.clear();
+      composerDrafts.clear();
+      this.explicitSessionsCleared = true;
+      markSessionsExplicitlyCleared(this.kv);
+      this.store.set({ queuedBySession: {}, queuedTexts: [], ctxBySession: {}, messagesBySession: {},
+        turns: {}, turnActivity: {}, incoming: null, draftModelRef: null, newDraftId: newId('draft') });
+      await this.selectSession(null);
+      await this.syncList();
+    } finally { this.clearing = false; }
   }
 
   // ------------------------------------------------------------ 存储健康与本机自动安全快照
@@ -7521,9 +7733,11 @@ export class AppController {
 
     this.autoBackupInFlight = true;
     this.store.set({ autoBackupBusy: true });
+    const diagTotal = diag.time('backup.total');
     try {
       // 核心快照不重复内联 petAssets（桌宠图片已按单文件增量镜像在 filesDir/backups/pet-assets/），保持快照轻快
       // 若底层仓库支持一次性全量读取（IdbRepo.getAllDocs），避免 list() + 逐条 get() 双倍读库
+      const diagRead = diag.time('backup.read');
       const repoWithAll = this.repo as SessionRepo & { getAllDocs?: () => Promise<SessionDoc[]> };
       let docs: SessionDoc[];
       if (typeof repoWithAll.getAllDocs === 'function') {
@@ -7535,6 +7749,7 @@ export class AppController {
           if (d) docs.push(d);
         }
       }
+      diagRead.stop({ size: docs.length });
       const artifacts = await this.listArtifacts().catch(() => [] as ArtifactDoc[]);
       const builtinKvNamespaces = ['pocket-ledger', 'token-ledger', 'translate', 'starter-suggestions', 'personal-hub', STUDY_NS, PHONE_CTRL_NS, PET_NS, CHATROOM_NS];
       const pluginKv: Record<string, Record<string, unknown>> = {};
@@ -7560,7 +7775,11 @@ export class AppController {
         pluginKv,
         sessions: docs,
       };
-      const guarded = serializeBackupWithSizeGuard(payload, MAX_AUTO_BACKUP_BYTES);
+      const diagSerialize = diag.time('backup.serialize');
+      // 第 5 批：重编码移出主线程（Worker 可用时），备份期间 UI 不再被 stringify/克隆卡住
+      const guarded = await serializeBackupWithSizeGuardAsync(payload, MAX_AUTO_BACKUP_BYTES);
+      diagSerialize.stop({ size: guarded.bytes });
+      const diagSave = diag.time('backup.save', docs.length);
       const res = await this.bridge.native<{ entry?: NativeBackupEntry }>('backup.save', {
         json: guarded.json,
         sessionsCount: docs.length,
@@ -7568,6 +7787,7 @@ export class AppController {
         memoryCount: this.state.memorySnapshot.items.length,
         reason,
       });
+      diagSave.stop({ size: res?.entry?.bytes });
       this.autoBackupDirty = false;
       this.autoBackupLastAt = Date.now();
       await this.refreshAutoBackups();
@@ -7577,6 +7797,7 @@ export class AppController {
       console.warn('[polaris-phone] 自动快照写入失败', e);
       return { ok: false, error: msg };
     } finally {
+      diagTotal.stop();
       this.autoBackupInFlight = false;
       this.store.set({ autoBackupBusy: false });
     }
@@ -7671,8 +7892,10 @@ export class AppController {
   }
 
   openWorkspaceSettings(section: Section = 'home'): void {
+    // 设置在工作区宿主内呈现（2A 入口统一）：横屏顶栏设置直达工作区页签，共用逐级返回
     this.store.set({ section, settingsDirect: section !== 'home' });
     this.openWorkspacePanel('settings');
+    this.store.set({ drawerOpen: false, panelHubOpen: false });
   }
 
   closeSettings(): void {
@@ -7867,7 +8090,9 @@ export class AppController {
         params.props && typeof params.props === 'object' && !Array.isArray(params.props)
           ? (params.props as Record<string, unknown>)
           : undefined;
-      this.openWorkspacePanel(panelId, initialData);
+      // 入口统一（2A）：不可用的面板明确报错，不静默成功后显示空白
+      const opened = this.openWorkspacePanel(panelId, initialData);
+      if (!opened.ok) throw new Error(opened.reason ?? `面板 ${panelId} 不可用`);
       return {
         ok: true,
         targetId: 'workspace.right',
@@ -7885,8 +8110,22 @@ export class AppController {
       return { ok: true, collapsed: this.state.workspacePanel.collapsed };
     }
     if (action === 'workspace.set_mode') {
-      const mode = strP('mode') === 'right' ? 'right' : 'floating';
-      this.setWorkspacePanelMode(mode);
+      // 2B：宿主偏好三态——auto=跟随可用宽度现场决定（默认）；旧值 right/floating 兼容
+      const rawMode = strP('mode');
+      const mode: 'auto' | 'right' | 'floating' = rawMode === 'right' || rawMode === 'floating' || rawMode === 'auto' ? rawMode : 'floating';
+      if (mode === 'auto') {
+        // auto：清掉显式锁定，宿主随宽度现场解析
+        this.updateSettings({ ui: { ...this.state.settings.ui, workspaceMode: 'auto' } });
+        this.store.set((s) => ({
+          workspacePanel: {
+            ...s.workspacePanel,
+            mode: this.resolveWorkspaceHostMode('auto'),
+            ...(s.workspacePanel.open ? { collapsed: false } : {}),
+          },
+        }));
+      } else {
+        this.setWorkspacePanelMode(mode);
+      }
       return { ok: true, mode, targetId: 'workspace.right' };
     }
     if (action === 'workspace.set_ratio') {
@@ -8796,6 +9035,10 @@ export class AppController {
       // 有后台任务在跑时把保活原因位计入前端引用计数协调器（不另起一套原生侧保活）
       this.terminal.onChange(() => {
         void this.syncTerminalKeepAlive();
+      });
+      // 提示词中的终端环境行必须随真实状态失效，不能停留在旧探测结果
+      this.terminal.onStatus((st) => {
+        this.terminalStatusCache = st;
       });
     }
     return this.terminal;
@@ -10535,8 +10778,9 @@ export class AppController {
     if (this.supports('browser.open') && !this.supports('browser.viewport')) return false;
     const wp = this.state.workspacePanel;
     const inPane = wp.open && !wp.collapsed && wp.activeTabId === 'browser';
+    // 2B：键盘不算旋转——以 visualViewport 宽度判定方向（软键盘只压缩高度，不改变宽度）
     if (!fromPane && !inPane && !this.state.webBrowser.workspace &&
-        !(typeof window !== 'undefined' && window.innerWidth > window.innerHeight)) return false;
+        !(typeof window !== 'undefined' && (window.visualViewport?.width ?? window.innerWidth) > window.innerHeight)) return false;
     if (!inPane) this.openWorkspacePanel('browser');
     this.recordBrowserHistory(target);
     this.store.set((s) => ({ webBrowser: {
@@ -10563,8 +10807,45 @@ export class AppController {
 
   // 原生桥经 HTTP 转发，拖拽时按序号丢弃晚到的旧矩形，关闭信号也参与排序。
   private viewportSeq = Date.now() * 1000;
+  // 2D 导航序号：browser-layout 事件带上原生导航序号，旧的迟到地址回报不改当前地址。
+  private browserLayoutNavSeq = 0;
+  // 2D/第 5 批热点：几何测量经 rAF 合帧，一帧内多次测量只提交最新值；隐藏(null)优先并立即结算。
+  private viewportPending: { left: number; top: number; right: number; bottom: number } | null | undefined = undefined;
+  private viewportRafId = 0;
   updateBrowserViewport(rect: { left: number; top: number; right: number; bottom: number } | null): void {
     if (!this.supports('browser.viewport') || !this.bridge) return;
+    if (rect === null) {
+      // 隐藏/被遮挡：立即撤销可触区域，不等下一帧，并吞掉同帧内已排队的显示值
+      this.cancelViewportFrame();
+      this.viewportPending = undefined;
+      this.sendBrowserViewport(null);
+      return;
+    }
+    this.viewportPending = rect;
+    if (this.viewportRafId) return;
+    const schedule = (): void => {
+      this.viewportRafId = 0;
+      const latest = this.viewportPending;
+      this.viewportPending = undefined;
+      if (latest !== null && latest !== undefined) this.sendBrowserViewport(latest);
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      this.viewportRafId = window.requestAnimationFrame(schedule);
+    } else {
+      // 无 rAF 环境（测试/SSR）：退化为微任务合帧
+      this.viewportRafId = -1;
+      void Promise.resolve().then(() => { this.viewportRafId = 0; schedule(); });
+    }
+  }
+  private cancelViewportFrame(): void {
+    if (!this.viewportRafId) return;
+    if (this.viewportRafId > 0 && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(this.viewportRafId);
+    }
+    this.viewportRafId = 0;
+  }
+  private sendBrowserViewport(rect: { left: number; top: number; right: number; bottom: number } | null): void {
+    if (!this.bridge) return;
     void this.bridge.native('browser.viewport', { seq: ++this.viewportSeq, visible: !!rect, ...rect })
       .catch((e) => this.toast(this.errorText(e), 'error'));
   }
@@ -12126,7 +12407,12 @@ export class AppController {
           headers: resolved.provider.headers ?? {},
         };
       }
-      const targetRoom = bundle.rooms.find((r) => r.proactiveEnabled) || bundle.rooms[0] || null;
+      const targetRoom = bundle.rooms.find((r) => r.proactiveEnabled) ?? null;
+      // 全部房间都关了就撤销离线快照，原生侧不再按旧画像发请求
+      if (!targetRoom) {
+        if (this.supports('proactive.cancel')) await this.bridge.native('proactive.cancel').catch(() => undefined);
+        return;
+      }
       const roomPersonas = targetRoom
         ? targetRoom.memberIds
             .map((id) => bundle.personas.find((p) => p.id === id))
@@ -12134,7 +12420,7 @@ export class AppController {
             .map((p) => ({ id: p.id, name: p.name, persona: p.persona }))
         : [];
       const seen = await loadSeenCache(this.chatroomKv());
-      const userProfile = this.assembleMemoryTextFor('android-proactive');
+      const userProfile = this.state.settings.memory.enabled ? this.assembleMemoryTextFor('android-proactive') : '';
       const snapshot: OfflineProactiveSnapshot = {
         version: 1,
         syncedAt: Date.now(),
@@ -12395,11 +12681,13 @@ export class AppController {
     if (!this.bridge || !this.supports('browser.open')) {
       throw new Error('当前环境无原生轻浏览器');
     }
+    // 1C-2 后台巡检不得抢前台：不强制折叠(forceMode)、不改 UA、不抢占当前标签与焦点。
+    // 请求独立后台标签（backgroundTab），原生侧没有空闲后台目标时返回占用错误，由调用方降级或提示。
     const r = await this.bridge.native<{ title?: string; text?: string; error?: string }>('browser.open', {
       url,
-      mode: 'collapsed',
       background: true,
-      forceMode: true,
+      backgroundTab: true,
+      forceMode: false,
     });
     if (r?.error) throw new Error(r.error);
     return { title: r?.title, text: String(r?.text ?? '') };

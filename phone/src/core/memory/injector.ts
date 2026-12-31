@@ -121,7 +121,7 @@ export function assembleMemory(
         : cfg.injectLimit;
 
   const meta = metas[scope];
-  const docText = !compact && cfg.summaryOn && meta?.summary?.trim() ? meta.summary.trim() : '';
+  const docText = !compact && cfg.summaryOn && !meta?.summaryDirty && meta?.summary?.trim() ? meta.summary.trim() : '';
   const basedOn = docText ? Number(meta?.summaryBasedOn) || 0 : 0;
 
   // Tier 1：置顶规则（按 rule > profile > preference > updatedAt 排序）
@@ -309,7 +309,8 @@ export function assembleForConsumer(
   const now = opts.now ?? Date.now();
   const cfg = opts.config;
 
-  if (consumer === 'chat') {
+  // 禁用优先于所有消费端，包括离线画像。
+  if (!cfg.enabled || consumer === 'chat') {
     return assembleMemory(allItems, metas, {
       scope: opts.scope || GLOBAL_MEMORY_SCOPE,
       promptHint: opts.promptHint,
@@ -342,7 +343,7 @@ export function assembleForConsumer(
     const parts: string[] = [];
     let used = 0;
 
-    if (cfg.summaryOn && meta?.summary?.trim()) {
+    if (cfg.summaryOn && !meta?.summaryDirty && meta?.summary?.trim()) {
       const clipped = meta.summary.trim().slice(0, Math.floor(maxChars * 0.55));
       parts.push(clipped);
       used += clipped.length;
@@ -394,7 +395,7 @@ export function assembleForConsumer(
 
   const pieces: string[] = [];
   let used = 0;
-  if (cfg.summaryOn && meta?.summary?.trim()) {
+  if (cfg.summaryOn && !meta?.summaryDirty && meta?.summary?.trim()) {
     const flat = meta.summary.replace(/\s+/g, ' ').trim().slice(0, Math.floor(cap * 0.65));
     pieces.push(flat);
     used += flat.length;

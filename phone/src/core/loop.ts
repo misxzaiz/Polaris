@@ -19,6 +19,9 @@ export interface ToolOutput {
 
 /** 工具执行期上下文：供交互表单等长挂起工具实时推送卡片状态与响应取消信号 */
 export interface ToolRunContext {
+  sessionId?: string;
+  runId?: string;
+  workspace?: string;
   callId: string;
   signal: AbortSignal;
   setCard: (card: ToolCardData) => void;
@@ -263,6 +266,8 @@ export async function runAgentLoop(opts: {
   detailMessageId?: string;
   /** 本轮会话 ID，用于详情记录归属与级联清理 */
   detailSessionId?: string;
+  owner?: Pick<ToolRunContext, 'sessionId' | 'runId' | 'workspace'>;
+  checkTool?: (tool: ToolDef) => string | undefined;
 }): Promise<LoopResult> {
   const cfg: LoopConfig = { ...DEFAULT_LOOP_CONFIG, ...(opts.config ?? {}) };
   const hooks = opts.hooks ?? {};
@@ -364,6 +369,8 @@ export async function runAgentLoop(opts: {
         return end('error', `重复调用已跳过：你刚刚已经用完全相同的参数调用过 ${effectiveName}。请基于上一次返回的结果继续推进，或更换参数/方案，不要原地重试。`);
       }
     }
+    const blocked = opts.checkTool?.(tool);
+    if (blocked) return end('denied', blocked);
     if (hooks.beforeTool) {
       await hooks.beforeTool(trace, tool);
       if (opts.signal.aborted) throw new LoopCancelled();
@@ -373,8 +380,12 @@ export async function runAgentLoop(opts: {
       if (opts.signal.aborted) throw new LoopCancelled();
       if (!allowed) return end('denied', '用户拒绝了这次操作。不要再尝试，直接向用户说明情况。');
     }
+    // 审批可能跨越配置变更，授权只能缩小，不能复用已撤销的能力。
+    const revoked = opts.checkTool?.(tool);
+    if (revoked) return end('denied', revoked);
     const t0 = Date.now();
     const runCtx: ToolRunContext = {
+      ...opts.owner,
       callId: call.id,
       signal: opts.signal,
       setCard: (card) => {

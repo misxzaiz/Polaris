@@ -39,7 +39,9 @@ export function useSessionSwipe() {
   const curIdx = sessionId ? navList.findIndex((s) => s.id === sessionId) : -1;
 
   const onTouchStart = (e: TouchEvent): void => {
-    if (e.touches.length !== 1 || navList.length < 2) return;
+    cancel();
+    if (e.touches.length !== 1 || navList.length < 2 || window.getSelection()?.toString() ||
+        (e.target as Element).closest('textarea,input,button,select,[contenteditable],[role="dialog"],[role="menu"],.pp-attach-strip')) return;
     const t = e.touches[0];
     startRef.current = { x: t.clientX, y: t.clientY, locked: null };
     targetRef.current = null;
@@ -77,6 +79,11 @@ export function useSessionSwipe() {
     setSwipe({ dir, progress, targetTitle: target.title, ready: progress >= 1 });
   };
 
+  const cancel = (): void => {
+    startRef.current = null;
+    targetRef.current = null;
+    setSwipe(null);
+  };
   const onTouchEnd = (): void => {
     const tid = targetRef.current;
     startRef.current = null;
@@ -91,7 +98,7 @@ export function useSessionSwipe() {
       onTouchStart,
       onTouchMove,
       onTouchEnd,
-      onTouchCancel: onTouchEnd,
+      onTouchCancel: cancel,
     },
   };
 }

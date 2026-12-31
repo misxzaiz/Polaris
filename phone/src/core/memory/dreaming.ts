@@ -366,6 +366,10 @@ export class MemoryDreamer {
       }
 
       const maxUpdatedAt = live.reduce((mx, it) => Math.max(mx, it.updatedAt), 0);
+      // 编译期间可能删除/转私密；只允许基于同一批原始条目的画像提交。
+      const current = this.store.getSnapshot().items.filter((it) => it.scope === scope && isItemLive(it, Date.now()));
+      if (!this.getConfig().enabled || !this.getConfig().summaryOn || current.length !== live.length ||
+          current.some((item, index) => item !== live[index])) return { ran: false, skippedReason: 'busy' };
       await this.store.saveSummary(scope, docBody, maxUpdatedAt, conflicts);
       await this.store.appendHistory(scope, {
         at: Date.now(),

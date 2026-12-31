@@ -518,6 +518,9 @@ export type ResolvedToolCallResult =
  */
 export function resolveCapToolCall(call: ToolCall, ctx: CapRouterContext): ResolvedToolCallResult | null {
   if (call.name !== CAP_CALL_TOOL_NAME) return null;
+  if (ctx.settings.promptMode === 'bare' || !ctx.toolsAllowed) {
+    return { ok: false, error: '本轮模型或对话模式不允许调用工具' };
+  }
   const outer = parseArgs(call.argsText);
   if (!outer) {
     return { ok: false, error: 'cap_call 的参数不是合法 JSON，请传入 { "tool": "工具名", "args": { ... } }。' };
