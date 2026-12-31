@@ -147,7 +147,7 @@ test('companion v0.2：分页带行号读取 + CRLF 归一化精准 edit + mtime
   );
 });
 
-test('companion v0.2：glob / grep / fs-ops / git / context(AGENTS.md) / jobs 后台任务全链路', async () => {
+test('companion v0.2：glob / grep / fs-ops / git / context(AGENTS.md) / jobs 后台任务全链路', { timeout: 120_000 }, async () => {
   const g = await client.glob({ pattern: '**/*.ts', cwd: dir });
   assert.equal(g.total, 2);
   assert.ok(g.items.some((x) => x.rel === 'src/helper.ts'));

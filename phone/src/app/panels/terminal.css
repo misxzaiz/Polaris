@@ -1,0 +1,278 @@
+/* 终端面板专用样式（完整版，由 TerminalPanel.tsx 按需 import；轻量版不会打包）。
+   深色底独立于主题（终端约定俗成），其余沿用主题 token。 */
+/* ================= 终端面板（pt-）================= */
+.pt-root {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.pt-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  flex: none;
+  scrollbar-width: none;
+}
+.pt-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pt-tab.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pt-tab.is-dead {
+  opacity: 0.45;
+}
+.pt-tab-new {
+  color: var(--accent);
+  border-style: dashed;
+}
+.pt-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg);
+  flex: none;
+}
+.pt-tab-dot[data-kind='ai'] {
+  background: var(--accent);
+}
+.pt-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 6px;
+  font-size: 12px;
+  color: var(--fg2);
+  min-width: 0;
+  flex: none;
+}
+.pt-cwd {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.pt-flex {
+  flex: 1;
+}
+.pt-env-btn {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pt-env-btn:disabled {
+  opacity: 0.5;
+}
+.pt-scroll {
+  flex: 1;
+  min-height: 180px;
+  overflow: auto;
+  border-radius: 10px;
+  background: #10131a;
+  padding: 8px 10px;
+}
+.pt-screen {
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #d7dce6;
+  white-space: pre;
+}
+.pt-line {
+  min-height: 1.45em;
+}
+.pt-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 1.1em;
+  vertical-align: text-bottom;
+  background: #d7dce6;
+  animation: pt-blink 1.1s steps(1) infinite;
+}
+@keyframes pt-blink {
+  50% {
+    opacity: 0;
+  }
+}
+.pt-output {
+  margin: 0;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #d7dce6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.pt-b {
+  font-weight: 700;
+}
+.pt-u {
+  text-decoration: underline;
+}
+.pt-rev {
+  background: #d7dce6;
+  color: #10131a;
+}
+.pt-c0 { color: #d7dce6; }
+.pt-c1 { color: #e06c75; }
+.pt-c2 { color: #98c379; }
+.pt-c3 { color: #e5c07b; }
+.pt-c4 { color: #61afef; }
+.pt-c5 { color: #c678dd; }
+.pt-c6 { color: #56b6c2; }
+.pt-c7 { color: #9aa4b8; }
+.pt-keys {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-top: 6px;
+  flex: none;
+  scrollbar-width: none;
+}
+.pt-key {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  font-family: ui-monospace, Consolas, monospace;
+  white-space: nowrap;
+}
+.pt-inputbar {
+  display: flex;
+  gap: 6px;
+  padding-top: 6px;
+  flex: none;
+}
+.pt-input {
+  flex: 1;
+  min-width: 0;
+}
+.pt-send {
+  flex: none;
+}
+.pt-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  font-size: 11px;
+  color: var(--fg2);
+  flex: none;
+}
+/* ---- 修复计划 1C-3 / 3A-3D 新增 ---- */
+/* 环境状态标签：与 AI 侧 environmentLabel 同一口径，异常态用文字+颜色双通道 */
+.pt-env-label {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pt-env-label.is-warn {
+  color: var(--danger, #e06c75);
+}
+/* 后台作业页签入口 */
+.pt-tab-jobs {
+  white-space: nowrap;
+}
+/* 后台作业面板（TerminalPanel 底部展开区） */
+.pt-jobs {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  max-height: 260px;
+  overflow-y: auto;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pt-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pt-jobs-head {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+.pt-jobs-title {
+  font-size: 12px;
+  color: var(--fg);
+  font-weight: 600;
+}
+.pt-jobs-sub {
+  font-size: 11px;
+  color: var(--fg2);
+}
+.pt-job-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+.pt-job-row:last-child {
+  border-bottom: none;
+}
+.pt-job-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg2);
+  flex: none;
+}
+.pt-job-dot.is-run {
+  background: #98c379;
+}
+.pt-job-cmd {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  color: var(--fg);
+  flex: 1;
+  min-width: 0;
+}
+.pt-job-meta {
+  font-size: 11px;
+  color: var(--fg2);
+  white-space: nowrap;
+}
+.pt-job-log {
+  margin: 0;
+  padding-left: 14px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #d7dce6;
+  background: #10131a;
+  border-radius: 6px;
+  padding: 6px 8px;
+  max-height: 140px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

@@ -80,6 +80,7 @@ export function resolveDistro(explicit: unknown, settings: Settings, st: TermSta
   if (settings.terminal.defaultEnv === 'linux') {
     const hit = catalog.find((d) => d.id === (settings.terminal.defaultDistro || 'alpine'));
     if (hit?.installed) return hit.id;
+    throw new Error('默认发行版没有安装，请先安装或切回工具箱');
   }
   return '';
 }
@@ -134,6 +135,7 @@ function distroLines(catalog: TermDistroInfo[]): string {
 export function buildTerminalCapability(deps: TerminalCapDeps): Capability {
   const bash: ToolDef = {
     name: 'bash',
+    timeoutMs: 0,
     label: '在手机上执行命令',
     description:
       '在本机的 bash 会话里执行 shell 命令并返回输出（持久会话：cd、环境变量、函数跨调用延续；超时自动终止）。' +
@@ -159,7 +161,7 @@ export function buildTerminalCapability(deps: TerminalCapDeps): Capability {
     run: async (a, runCtx): Promise<ToolOutput | string> => {
       try {
         const command = needRaw(a, 'command', '命令');
-        const chatId = deps.getCurrentChatId();
+        const chatId = runCtx?.sessionId;
         if (!chatId) throw new Error('当前没有活动对话，定不了 bash 会话属于谁');
         const settings = deps.settings();
         const st = await deps.terminal.ensureReady();
@@ -361,8 +363,7 @@ export function buildTerminalCapability(deps: TerminalCapDeps): Capability {
       try {
         const st = await deps.terminal.status(true);
         if (st.backend === 'degraded') {
-          const whyNot = st.bootstrap === 'missing' ? '安装包里没有当前 CPU 架构的工具箱' : st.bootstrap === 'failed' ? `工具箱没能准备好：${st.bootstrapError}` : '当前系统不允许运行内置工具箱';
-          return { available: true, detail: `仅系统 sh（${whyNot}）` };
+          return { available: true, detail: environmentLabel(st) };
         }
         const installed = st.distro.catalog.filter((d) => d.installed).map((d) => d.title);
         return { available: true, detail: installed.length ? `内置工具箱就绪 · 已装 ${installed.join('、')}` : '内置工具箱就绪' };
@@ -374,9 +375,17 @@ export function buildTerminalCapability(deps: TerminalCapDeps): Capability {
 }
 
 /** 系统提示词里的一行：告诉模型当前有什么命令行环境（只在能力可用时出现） */
+export function environmentLabel(st: TermStatus): string {
+  if (st.bootstrap === 'needed') return '工具箱未准备，首次使用时解压';
+  if (st.bootstrap === 'running') return '工具箱准备中';
+  if (st.bootstrap === 'failed') return '准备失败，仅系统 sh';
+  if (st.bootstrap === 'missing') return '缺少当前架构工具箱，仅系统 sh';
+  return st.backend === 'degraded' ? '执行受限，仅系统 sh' : '内置工具箱就绪';
+}
+
 export function terminalPromptLine(st: TermStatus, settings: Settings): string {
   if (st.backend === 'degraded') {
-    return '- 手机终端：只有系统自带的 sh（内置 bash 工具箱不可用）。bash 工具能跑 toybox 里的基础命令，没有 git、curl 等，也不能安装发行版。';
+    return `- 手机终端：${environmentLabel(st)}`;
   }
   const installed = st.distro.catalog.filter((d) => d.installed);
   const def = settings.terminal.defaultEnv === 'linux' ? (settings.terminal.defaultDistro || 'alpine') : '';

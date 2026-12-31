@@ -146,7 +146,7 @@ test('执行命令：输出、退出码、stderr、中文', async () => {
   assert.ok(err.stderr.includes('oops'));
 });
 
-test('执行命令：输出过长截断、超时杀进程、坏请求', async () => {
+test('执行命令：输出过长截断、超时杀进程、坏请求', { timeout: 120_000 }, async () => {
   const sh = WIN ? 'cmd' : 'sh';
   const big = await client.exec({ cmd: WIN ? 'for /L %i in (1,1,8000) do @echo 0123456789012345' : 'for i in $(seq 1 8000); do echo 0123456789012345; done', shell: sh, timeoutMs: 60_000 });
   assert.equal(big.truncated, true);

@@ -1057,6 +1057,7 @@ final class TermEngine {
                             "data", c.data,
                             "next", c.next,
                             "done", run.done,
+                            "endSeq", limit,
                             "exitCode", run.done ? (Object) Integer.valueOf(run.exitCode) : JSONObject.NULL,
                             "cwd", s.cwd,
                             "cancelled", run.cancelled,
@@ -1301,7 +1302,8 @@ final class TermEngine {
                         "jobId", j.id,
                         "data", r.text,
                         "next", r.next,
-                        "done", !running,
+                        "done", !running && r.next >= size,
+                        "logBytes", size, "command", j.command, "cwd", j.cwd, "distro", j.distro,
                         "status", status.optString("status"),
                         "exitCode", status.opt("exitCode"),
                         "startedAt", j.startedAt);

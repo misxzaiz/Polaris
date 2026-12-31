@@ -76,6 +76,7 @@ export interface TermStatus {
 }
 
 export interface TermRunChunk {
+  endSeq?: number;
   runId: string;
   sessionId: string;
   data: string;
@@ -257,6 +258,17 @@ export function displayPath(path: string, home: string): string {
 export class TerminalService {
   private readonly bridge: NativeBridge;
   private readonly supported: () => boolean;
+  private statusRevision = 0;
+  private statusListeners = new Set<(st: TermStatus) => void>();
+  private jobTimer?: ReturnType<typeof setTimeout>;
+
+  latestStatus(): TermStatus | null { return this.cache?.status ?? null; }
+  onStatus(fn: (st: TermStatus) => void): () => void {
+    this.statusListeners.add(fn);
+    if (this.cache) fn(this.cache.status);
+    return () => this.statusListeners.delete(fn);
+  }
+
   private cache: { at: number; status: TermStatus } | null = null;
   private booting: Promise<TermStatus> | null = null;
   /** 对话 id + 环境 → 这个对话的 AI 会话 */
@@ -296,9 +308,17 @@ export class TerminalService {
   async status(force = false): Promise<TermStatus> {
     const cached = this.cache;
     if (!force && cached && Date.now() - cached.at < STATUS_TTL_MS) return cached.status;
+    const revision = ++this.statusRevision;
     const raw = (await this.call('status')) as Record<string, unknown>;
     const status = normStatus(raw);
+    if (revision !== this.statusRevision) return this.cache?.status ?? status;
     this.cache = { at: Date.now(), status };
+    for (const listener of this.statusListeners) listener(status);
+    // 作业自然结束没有界面操作，仅在有活动作业时对账。
+    if (this.jobTimer) clearTimeout(this.jobTimer);
+    if (status.jobs.some(j => j.status === 'running')) {
+      this.jobTimer = setTimeout(() => { void this.status(true).catch(() => this.notify()); }, STATUS_TTL_MS);
+    }
     return status;
   }
 
@@ -333,6 +353,7 @@ export class TerminalService {
       cols: opts.cols,
       rows: opts.rows,
     })) as Record<string, unknown>;
+    this.statusRevision++;
     this.cache = null;
     this.notify();
     return normSession((raw.session ?? raw) as Record<string, unknown>);
@@ -348,6 +369,7 @@ export class TerminalService {
       if (s.sessionId === sessionId) this.aiSessions.delete(key);
     }
     await this.call('session.close', { sessionId });
+    this.statusRevision++;
     this.cache = null;
     this.notify();
   }
@@ -402,6 +424,7 @@ export class TerminalService {
     await this.ensureReady();
     const distro = o.distro ?? '';
     const session = await this.aiSession(chatId, distro);
+    o.signal?.throwIfAborted();
     o.onSession?.(session);
     const timeoutMs = Math.max(0, Math.min(o.timeoutMs ?? 0, 900_000));
     const start = (await this.call('run.start', {
@@ -412,8 +435,8 @@ export class TerminalService {
     })) as Record<string, unknown>;
     const runId = str(start.runId);
     const startedAt = Date.now();
-    const parts: string[] = [];
-    let kept = 0;
+    this.notify();
+    let output = '';
     let chars = 0;
     let overflow = false;
     let next = num(start.since) ?? 0;
@@ -434,21 +457,25 @@ export class TerminalService {
           waitMs: POLL_WAIT_MS,
           maxChars: 32_000,
         })) as unknown as TermRunChunk;
+        const cursor = next;
+        next = typeof c.next === 'number' ? c.next : next + (c.data?.length ?? 0);
+        overflow ||= !!c.trimmed;
         if (c.data) {
-          next = typeof c.next === 'number' ? c.next : next + c.data.length;
           chars += c.data.length;
-          if (kept < KEEP_CHARS) {
-            parts.push(c.data);
-            kept += c.data.length;
-          } else {
+          output += c.data;
+          if (output.length > KEEP_CHARS) {
+            output = output.slice(0, BASH_RESULT_CHARS) + output.slice(-BASH_RESULT_CHARS);
             overflow = true;
           }
         }
         last = c;
-        if (c.done) break;
+        // done 只表示进程已退出，不能丢弃限长读取后仍在缓冲区的尾部。
+        if (c.done && (c.endSeq === undefined || next >= c.endSeq)) break;
+        if (c.done && cursor >= next) throw new Error('终端输出读取中断');
       }
     } finally {
       o.signal?.removeEventListener('abort', onAbort);
+      this.notify();
     }
     const r = last as TermRunChunk | null;
     const timedOut = r?.timedOut === true;
@@ -460,7 +487,7 @@ export class TerminalService {
       sessionDead: r?.sessionDead === true,
       trimmed: r?.trimmed === true || overflow,
       chars,
-      text: clipHeadTail(parts.join(''), BASH_RESULT_CHARS),
+      text: clipHeadTail(output, BASH_RESULT_CHARS),
     };
   }
 
@@ -470,6 +497,7 @@ export class TerminalService {
 
   async startJob(command: string, opts: { cwd?: string; distro?: string } = {}): Promise<TermJobInfo> {
     const raw = (await this.call('job.start', { command, cwd: opts.cwd || undefined, distro: opts.distro || undefined })) as Record<string, unknown>;
+    this.statusRevision++;
     this.cache = null;
     this.notify();
     return normJob((raw.job ?? raw) as Record<string, unknown>);
@@ -488,6 +516,7 @@ export class TerminalService {
 
   async stopJob(jobId: string): Promise<TermJobInfo> {
     const raw = (await this.call('job.stop', { jobId })) as Record<string, unknown>;
+    this.statusRevision++;
     this.cache = null;
     this.notify();
     return normJob((raw.job ?? {}) as Record<string, unknown>);
@@ -561,6 +590,7 @@ export class TerminalService {
   async envInstall(distro: string): Promise<void> {
     await this.ensureReady();
     await this.call('env.install', { distro });
+    this.statusRevision++;
     this.cache = null;
     this.notify();
   }
@@ -583,6 +613,7 @@ export class TerminalService {
 
   async envRemove(distro: string): Promise<void> {
     await this.call('env.remove', { distro });
+    this.statusRevision++;
     this.cache = null;
     this.notify();
   }

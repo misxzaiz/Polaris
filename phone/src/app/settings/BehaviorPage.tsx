@@ -1,10 +1,12 @@
 /** 设置：对话行为与权限（AI 自主自由度、长任务模式、回车发送、继续对话建议、默认上下文压缩策略）。 */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { PHONE_FULL } from '../../core/build-flags.ts';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { getProviderModels, type AutonomyMode, type PromptMode } from '../../core/settings.ts';
 import { DEFAULT_FOLLOWUP_TEMPLATE } from '../../core/followup.ts';
+import { environmentLabel } from '../../core/terminal-capability.ts';
+import type { TermStatus } from '../../core/terminal.ts';
 import { Toggle } from '../ui.tsx';
 
 const PROMPT_MODES: Array<{ id: PromptMode; label: string; desc: string }> = [
@@ -16,6 +18,23 @@ const PROMPT_MODES: Array<{ id: PromptMode; label: string; desc: string }> = [
 export function BehaviorPage(): React.JSX.Element {
   const settings = useStore(app.store, (s) => s.settings);
   const [followupAdvOpen, setFollowupAdvOpen] = useState(false);
+  const [termStatus, setTermStatus] = useState<TermStatus | null>(null);
+
+  // 终端段落的环境状态与面板/AI 侧同一口径（environmentLabel），只读不轮询
+  useEffect(() => {
+    const term = app.getTerminal();
+    if (!PHONE_FULL || !term) return;
+    let alive = true;
+    void term
+      .ensureReady()
+      .then((st) => {
+        if (alive) setTermStatus(st);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const patchFollowup = (patch: Partial<typeof settings.followup>): void => {
     app.updateSettings((s) => ({ ...s, followup: { ...s.followup, ...patch } }));
@@ -86,6 +105,11 @@ export function BehaviorPage(): React.JSX.Element {
           <div className="pp-card-title">手机终端</div>
           <div className="pp-muted pp-small">
             AI 的 bash 工具在本机执行命令。默认免审批，只有破坏性命令（删家目录、格式化一类）会请求确认。
+          </div>
+          <div className="pp-muted pp-small" data-testid="terminal-env-status">
+            当前环境：{termStatus ? environmentLabel(termStatus) : '检测中…'}
+            {termStatus?.backend === 'toolbox' && termStatus.shell ? ` · ${termStatus.shell}` : ''}
+            {termStatus && termStatus.distro.installed.length ? ` · 已装 ${termStatus.distro.installed.join('、')}` : ''}
           </div>
           <Toggle
             label="执行命令前先询问"

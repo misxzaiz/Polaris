@@ -4,18 +4,33 @@
  * - 会话页签：用户终端（tmux 真画面）与 AI 会话（管道输出，可接管输入）并列，工具箱/发行版环境一目了然；
  * - 不引 xterm.js：tmux 会话由 capture-pane 取回排好版的行（带 ANSI 颜色），自己渲染；
  *   输入走自有的输入框（带输入法合成守卫），避开 xterm 隐藏输入框在 Android 输入法上的老问题；
- * - 首次打开时顺带触发工具箱解压（幂等）；发行版安装入口在状态条上。
+ * - 首次打开时顺带触发工具箱解压（幂等）；发行版安装入口在状态条上；
+ * - 状态条显示 environmentLabel（未准备/准备中/就绪/缺架构/受限/失败）；
+ * - PTY 会话按容器实测行列调用 ptyResize（横竖屏/键盘/面板尺寸变化），快捷键只在 PTY 会话显示；
+ * - 多视图共用同一份增量读取，本面板不可见（收起/后台）时暂停轮询，恢复时从游标追平；
+ * - 管道回显在内存里有上限，超限只保留尾部；
+ * - 后台作业列表 / 日志 / 停止在面板底部可见可操作。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PHONE_FULL } from '../../core/build-flags.ts';
-import type { TermPtyFrame, TermSessionInfo, TermStatus } from '../../core/terminal.ts';
+import { environmentLabel } from '../../core/terminal-capability.ts';
+import type { TermJobInfo, TermPtyFrame, TermSessionInfo, TermStatus } from '../../core/terminal.ts';
 import { app } from '../controller.ts';
+import { usePanelVisible } from '../usePanelVisible.ts';
 import { Icon } from '../ui.tsx';
+import './terminal.css';
 
 export interface TerminalPanelInitialData {
   sessionId?: string;
   follow?: boolean;
 }
+
+/** 管道会话回显在内存里最多留多少字符（超限丢头部保尾部，原生侧另有环形缓冲） */
+const ECHO_KEEP_CHARS = 200_000;
+/** 后台作业日志一轮最多读多少字符 */
+const JOB_LOG_CHARS = 8_000;
+/** 后台作业列表最多显示多少条 */
+const JOB_LIST_MAX = 20;
 
 interface SessionView {
   info: TermSessionInfo;
@@ -93,7 +108,28 @@ const QUICK_KEYS: Array<{ label: string; key?: string; send?: string }> = [
   { label: '↓', key: 'Down' },
 ];
 
-export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInitialData }): React.JSX.Element | null {
+/** 管道回显超过上限时只保尾部（头部已有原生环形缓冲与工具卡摘要，界面只关心最新输出） */
+function clipEcho(text: string): { text: string; clipped: boolean } {
+  if (text.length <= ECHO_KEEP_CHARS) return { text, clipped: false };
+  return { text: `…（前面省略 ${text.length - ECHO_KEEP_CHARS} 字符）\n${text.slice(text.length - ECHO_KEEP_CHARS)}`, clipped: true };
+}
+
+/** 实测容器里能放下多少列 × 行（按字宽 7.2px 与行高 17.4px 保守估算，tmux 对奇数列宽表现不稳） */
+function measureGrid(el: HTMLElement | null): { cols: number; rows: number } {
+  if (!el || typeof window === 'undefined') return { cols: 80, rows: 24 };
+  const style = window.getComputedStyle(el);
+  const fontPx = Number.parseFloat(style.fontSize) || 12;
+  // 等宽字体字符宽约 0.6em，行高 1.45em（与 .pt-screen 定义一致），各留一点余量防换行
+  const cw = Math.max(3, fontPx * 0.6 + 0.2);
+  const lh = Math.max(8, fontPx * 1.45);
+  const w = el.clientWidth - 20; // 扣掉左右 padding（8+10）与滚动条
+  const h = el.clientHeight - 16; // 扣掉上下 padding（8+8）
+  const cols = Math.max(20, Math.floor(w / cw));
+  const rows = Math.max(4, Math.floor(h / lh));
+  return { cols: cols - (cols % 2), rows };
+}
+
+export function TerminalPanel({ initialData, visible = true }: { initialData?: TerminalPanelInitialData; visible?: boolean }): React.JSX.Element | null {
   const term = app.getTerminal();
   const [status, setStatus] = useState<TermStatus | null>(null);
   const [views, setViews] = useState<SessionView[]>([]);
@@ -103,9 +139,15 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
   const [busy, setBusy] = useState(false);
   const [follow, setFollow] = useState(initialData?.follow !== false);
   const [installing, setInstalling] = useState('');
+  const [jobs, setJobs] = useState<TermJobInfo[]>([]);
+  const [jobLogs, setJobLogs] = useState<Record<string, { text: string; next: number }>>({});
+  const [jobsOpen, setJobsOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
+  const gridRef = useRef<{ cols: number; rows: number } | null>(null);
+  // 面板不可见（收起 / 页签不活跃 / 切后台）时暂停轮询，恢复时从游标追平
+  const panelVisible = usePanelVisible(visible);
 
   useEffect(() => () => {
     alive.current = false;
@@ -150,54 +192,135 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
     })();
   }, [term, status, initialData?.sessionId]);
 
-  // 定时刷新当前会话的画面
+  // 定时刷新当前会话的画面：不可见时暂停（多视图各自的读游标都在本组件外层的 SessionView 里，
+  // 由原生侧缓冲兜底），恢复可见时从游标增量追平
   useEffect(() => {
-    if (!term || !activeId) return;
+    if (!term || !activeId || !panelVisible) return;
     const view = views.find((v) => v.info.sessionId === activeId);
     if (!view) return;
-    const timer = window.setInterval(() => {
-      void (async () => {
-        try {
-          if (view.info.mode === 'pty') {
-            const frame = await term.ptyRead(view.info.sessionId, view.rev);
-            if (!alive.current) return;
-            if (!frame.unchanged) {
-              setViews((prev) =>
-                prev.map((v) => (v.info.sessionId === view.info.sessionId ? { ...v, frame, rev: frame.rev } : v)),
-              );
-            } else if (!frame.alive) {
-              setViews((prev) =>
-                prev.map((v) => (v.info.sessionId === view.info.sessionId ? { ...v, info: { ...v.info, alive: false } } : v)),
-              );
-            }
-          } else {
-            const r = await term.readSession(view.info.sessionId, view.next, 4000);
-            if (!alive.current || !r.data) return;
+    const tick = async (): Promise<void> => {
+      try {
+        if (view.info.mode === 'pty') {
+          const frame = await term.ptyRead(view.info.sessionId, view.rev);
+          if (!alive.current) return;
+          if (!frame.unchanged) {
             setViews((prev) =>
-              prev.map((v) => (v.info.sessionId === view.info.sessionId ? { ...v, text: v.text + r.data, next: r.next } : v)),
+              prev.map((v) => (v.info.sessionId === view.info.sessionId ? { ...v, frame, rev: frame.rev } : v)),
+            );
+          } else if (!frame.alive) {
+            setViews((prev) =>
+              prev.map((v) => (v.info.sessionId === view.info.sessionId ? { ...v, info: { ...v.info, alive: false } } : v)),
             );
           }
-        } catch {
-          // 会话刚好被关掉了，下一轮对账会清掉
+        } else {
+          const r = await term.readSession(view.info.sessionId, view.next, 4000);
+          if (!alive.current || !r.data) return;
+          setViews((prev) =>
+            prev.map((v) => (v.info.sessionId === view.info.sessionId ? { ...v, text: clipEcho(v.text + r.data).text, next: r.next } : v)),
+          );
         }
-      })();
-    }, view.info.mode === 'pty' ? 700 : 900);
+      } catch {
+        // 会话刚好被关掉了，下一轮对账会清掉
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), view.info.mode === 'pty' ? 700 : 900);
     return () => window.clearInterval(timer);
+  }, [term, activeId, views, panelVisible]);
+
+  // PTY 会话按容器实测行列 resize：横竖屏切换 / 弹键盘 / 面板尺寸变化都由 ResizeObserver 捕获
+  useEffect(() => {
+    const active = views.find((v) => v.info.sessionId === activeId);
+    if (!term || !activeId || !active || active.info.mode !== 'pty') return;
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let timer = 0;
+    const apply = (): void => {
+      const grid = measureGrid(el);
+      const last = gridRef.current;
+      if (last && last.cols === grid.cols && last.rows === grid.rows) return;
+      gridRef.current = grid;
+      void term.ptyResize(activeId, grid.cols, grid.rows).catch(() => undefined);
+    };
+    apply();
+    const ro = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(apply, 120);
+    });
+    ro.observe(el);
+    return () => {
+      window.clearTimeout(timer);
+      ro.disconnect();
+    };
   }, [term, activeId, views]);
 
   // 跟随滚动
   useEffect(() => {
-    if (!follow) return;
+    if (!follow || !panelVisible) return;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [views, follow]);
+  }, [views, follow, panelVisible]);
+
+  // 后台作业列表：面板可见时轮询（有运行中的作业才高频），不可见暂停
+  useEffect(() => {
+    if (!term || !panelVisible) return;
+    let stop = false;
+    const tick = async (): Promise<void> => {
+      try {
+        const st = await term.status();
+        if (stop || !alive.current) return;
+        setJobs((prev) => {
+          const next = st.jobs.slice(0, JOB_LIST_MAX);
+          return next.length === prev.length && next.every((j, i) => j.jobId === prev[i]?.jobId && j.status === prev[i]?.status)
+            ? prev
+            : next;
+        });
+      } catch {
+        // 状态拿不到就保持原样
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 2500);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [term, panelVisible]);
+
+  // 后台作业日志：只对已展开的作业做增量读取
+  useEffect(() => {
+    if (!term || !jobsOpen || !panelVisible) return;
+    let stop = false;
+    const tick = async (): Promise<void> => {
+      const targets = jobs.filter((j) => j.status === 'running').slice(0, 4);
+      for (const j of targets) {
+        try {
+          const since = jobLogs[j.jobId]?.next ?? 0;
+          const r = await term.jobOutput(j.jobId, since, 0, JOB_LOG_CHARS);
+          if (stop || !alive.current) return;
+          if (r.data) {
+            setJobLogs((prev) => ({ ...prev, [j.jobId]: { text: (prev[j.jobId]?.text ?? '') + r.data, next: r.next } }));
+          }
+        } catch {
+          // 作业没了就跳过
+        }
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 2000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [term, jobs, jobsOpen, panelVisible, jobLogs]);
 
   const newSession = useCallback(
     async (distro = '') => {
       if (!term || busy) return;
       setBusy(true);
       try {
-        const s = await term.openSession({ kind: 'user', mode: 'pty', distro: distro || undefined, cols: estimateCols() });
+        const grid = measureGrid(scrollRef.current);
+        const s = await term.openSession({ kind: 'user', mode: 'pty', distro: distro || undefined, cols: grid.cols, rows: grid.rows });
         const st = await term.status(true);
         if (alive.current) {
           setStatus(st);
@@ -224,23 +347,24 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
     }
   }, [term, activeId]);
 
+  // 命令发送：只有原生成功回执后才清空输入；忙碌 / 断连 / 失败都保留，让用户能改完再发
   const sendInput = useCallback(
-    async (raw: string) => {
-      if (!term || !activeId || busy) return;
+    async (raw: string): Promise<boolean> => {
+      if (!term || !activeId) return false;
       const view = views.find((v) => v.info.sessionId === activeId);
-      if (!view || !view.info.alive) return;
-      setBusy(true);
+      if (!view || !view.info.alive) return false;
+      if (view.info.mode === 'pipe' && view.info.busy) return false;
       try {
         if (view.info.mode === 'pty') await term.ptyWrite(activeId, raw);
         else await term.writeSession(activeId, raw);
         setFollow(true);
+        return true;
       } catch (e) {
         app.toast(e instanceof Error ? e.message : String(e), 'error');
-      } finally {
-        setBusy(false);
+        return false;
       }
     },
-    [term, activeId, views, busy],
+    [term, activeId, views],
   );
 
   const onKey = useCallback(
@@ -248,9 +372,9 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
       if (!term || !activeId) return;
       const view = views.find((v) => v.info.sessionId === activeId);
       if (!view) return;
+      if (view.info.mode !== 'pty') return; // 快捷键只在 PTY 会话显示，管道会话不响应
       try {
-        if (view.info.mode === 'pty') await term.ptyKey(activeId, key);
-        else app.toast('这个会话不支持功能键，请直接输入命令', 'error');
+        await term.ptyKey(activeId, key);
       } catch (e) {
         app.toast(e instanceof Error ? e.message : String(e), 'error');
       }
@@ -289,10 +413,28 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
     [term, installing],
   );
 
+  const stopJob = useCallback(
+    async (jobId: string) => {
+      if (!term) return;
+      try {
+        await term.stopJob(jobId);
+        const st = await term.status(true);
+        if (alive.current) {
+          setStatus(st);
+          setJobs(st.jobs.slice(0, JOB_LIST_MAX));
+        }
+      } catch (e) {
+        app.toast(e instanceof Error ? e.message : String(e), 'error');
+      }
+    },
+    [term],
+  );
+
   if (!PHONE_FULL || !term) return null;
 
   const active = views.find((v) => v.info.sessionId === activeId) ?? null;
   const degraded = status?.backend === 'degraded';
+  const runningJobs = jobs.filter((j) => j.status === 'running');
 
   return (
     <div className="pt-root">
@@ -312,6 +454,15 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
         <button type="button" className="pt-tab pt-tab-new" disabled={busy} onClick={() => void newSession()}>
           <Icon name="plus" size={14} /> 新终端
         </button>
+        <span className="pt-flex" />
+        <button
+          type="button"
+          className="pt-tab pt-tab-jobs"
+          data-testid="pt-jobs-toggle"
+          onClick={() => setJobsOpen((v) => !v)}
+        >
+          后台作业{runningJobs.length ? `（${runningJobs.length}）` : ''}
+        </button>
       </div>
 
       {degraded && (
@@ -321,6 +472,10 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
       )}
 
       <div className="pt-status">
+        {/* 环境状态：区分未准备 / 准备中 / 就绪 / 缺架构 / 受限 / 失败（environmentLabel 与 AI 侧同一口径） */}
+        <span className={`pt-env-label${degraded || status?.bootstrap === 'failed' || status?.bootstrap === 'missing' ? ' is-warn' : ''}`}>
+          {status ? environmentLabel(status) : '…'}
+        </span>
         <span className="pt-cwd">{active ? active.info.cwd || '~' : '—'}</span>
         <span className="pt-flex" />
         {status?.distro.catalog.map((d) => (
@@ -328,7 +483,7 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
             key={d.id}
             type="button"
             className="pt-env-btn"
-            disabled={!d.installed || installing === d.id}
+            disabled={installing === d.id || (!d.installed && degraded)}
             title={d.installed ? `在 ${d.title} 里新开会话` : `安装 ${d.title}（${d.approx}）`}
             onClick={() => (d.installed ? void newSession(d.id) : void installDistro(d.id))}
           >
@@ -349,13 +504,15 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
         )}
       </div>
 
-      <div className="pt-keys">
-        {QUICK_KEYS.map((k) => (
-          <button key={k.label} type="button" className="pt-key" onClick={() => void onKey(k.key!)}>
-            {k.label}
-          </button>
-        ))}
-      </div>
+      {active?.info.mode === 'pty' && (
+        <div className="pt-keys">
+          {QUICK_KEYS.map((k) => (
+            <button key={k.label} type="button" className="pt-key" onClick={() => void onKey(k.key!)}>
+              {k.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="pt-inputbar">
         <input
@@ -371,8 +528,10 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
             if (e.nativeEvent.isComposing || composing) return;
             if (e.key === 'Enter' && input.trim()) {
               e.preventDefault();
-              void sendInput(input);
-              setInput('');
+              const draft = input;
+              void sendInput(draft).then((ok) => {
+                if (ok) setInput('');
+              });
             }
           }}
         />
@@ -382,8 +541,10 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
           disabled={!active || !active.info.alive || !input.trim()}
           onClick={() => {
             if (input.trim()) {
-              void sendInput(input);
-              setInput('');
+              const draft = input;
+              void sendInput(draft).then((ok) => {
+                if (ok) setInput('');
+              });
             }
           }}
         >
@@ -403,12 +564,44 @@ export function TerminalPanel({ initialData }: { initialData?: TerminalPanelInit
           </button>
         )}
       </div>
+
+      {jobsOpen && (
+        <div className="pt-jobs" data-testid="pt-jobs-panel">
+          <div className="pt-row pt-jobs-head">
+            <span className="pt-jobs-title">后台作业（{jobs.length}）</span>
+            <span className="pt-jobs-sub">bash(background=true) 起的任务在这里停止或看日志</span>
+          </div>
+          {jobs.length === 0 ? (
+            <div className="pp-muted pp-small">当前没有后台作业。</div>
+          ) : (
+            jobs.map((j) => (
+              <div key={j.jobId} className="pt-job-row" data-job-id={j.jobId} data-job-status={j.status}>
+                <div className="pt-row">
+                  <span className={`pt-job-dot${j.status === 'running' ? ' is-run' : ''}`} />
+                  <span className="pt-job-cmd pp-ellipsis">{j.command.split('\n')[0] || j.command}</span>
+                  <span className="pt-job-meta">
+                    {j.status}
+                    {j.exitCode !== null ? ` · 退出码 ${j.exitCode}` : ''}
+                    {j.distro ? ` · ${j.distro}` : ''}
+                  </span>
+                  {j.status === 'running' && (
+                    <button type="button" className="pp-mini-btn danger" onClick={() => void stopJob(j.jobId)}>
+                      停止
+                    </button>
+                  )}
+                </div>
+                {jobLogs[j.jobId]?.text ? (
+                  <pre className="pt-job-log">{clipEcho(jobLogs[j.jobId].text).text}</pre>
+                ) : (
+                  <div className="pp-muted pp-small" style={{ paddingLeft: 14 }}>
+                    {j.status === 'running' ? '（暂无输出）' : ''}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
     </div>
   );
-}
-
-function estimateCols(): number {
-  if (typeof window === 'undefined') return 80;
-  // 面板里一屏大约 42 列：取整到 2 的倍数，tmux 对奇数列宽表现不稳
-  return Math.max(40, Math.min(120, 2 * Math.round((window.innerWidth - 32) / 16 / 2) * 2));
 }
