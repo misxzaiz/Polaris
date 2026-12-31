@@ -58,6 +58,9 @@ export interface SessionWindowCellProps {
 
 const HEAD_LONG_PRESS_MS = 450;
 
+/** 非激活（背景）窗口最多渲染多少条消息；0 = 不减载 */
+const BG_WINDOW_MSG_LIMIT = 80;
+
 export const SessionWindowCell = memo(function SessionWindowCell({
   sid,
   isActive,
@@ -119,10 +122,16 @@ export const SessionWindowCell = memo(function SessionWindowCell({
   // ChatProgressRail 重建 ResizeObserver 并对全部历史消息执行强制同步回流（getBoundingClientRect）
   const turnAssistantId = turn?.assistantId ?? null;
   const hasTurn = turn !== null;
-  const visibleMessages = useMemo(() => {
+  const allVisible = useMemo(() => {
     const list = rawMsgs ?? [];
     return turnAssistantId ? list.filter((m) => m.id !== turnAssistantId) : list;
   }, [rawMsgs, turnAssistantId]);
+
+  // 第 5 批·远端窗口减载：非激活窗口只渲染最近的窗口（长会话数百条全量 map 是多窗口卡顿热点）。
+  // 激活窗口始终全量（阅读、定位、rail 锚点都以它为准）；非激活窗口仅作背景预览。
+  const [bgLimit, setBgLimit] = useState(BG_WINDOW_MSG_LIMIT);
+  const bgLimited = !isActive && !standalone && bgLimit > 0 && allVisible.length > bgLimit;
+  const visibleMessages = bgLimited ? allVisible.slice(allVisible.length - bgLimit) : allVisible;
 
   const lastAssistantId = useMemo(() => {
     for (let i = visibleMessages.length - 1; i >= 0; i--) {
@@ -335,7 +344,7 @@ export const SessionWindowCell = memo(function SessionWindowCell({
                   key={m.id}
                   msg={m}
                   sessionId={sid}
-                  busy={!!turn}
+                  busy={!!turn && m === visibleMessages[visibleMessages.length - 1]}
                   onEnsureTopVisible={ensureBubbleTopVisible}
                 />
               ) : (
@@ -353,6 +362,16 @@ export const SessionWindowCell = memo(function SessionWindowCell({
                   }
                 />
               ),
+            )}
+            {bgLimited && (
+              <button
+                type="button"
+                className="pp-win-more"
+                data-testid="bg-window-expand"
+                onClick={() => setBgLimit(0)}
+              >
+                加载更早的 {allVisible.length - visibleMessages.length} 条消息
+              </button>
             )}
             {turn && (
               <AssistantBlock

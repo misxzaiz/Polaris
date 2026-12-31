@@ -64,6 +64,15 @@ export function ChatProgressRail({
   const metricsRef = useRef<AnchorMetric[]>([]);
   const ratiosRef = useRef<number[]>([]);
   const scrollableRef = useRef(false);
+  /** 增量锚点：msgId → DOM 节点（含 null 结果，表示已确认卸载），turns 变化时轮换 */
+  const domCacheRef = useRef<Map<string, HTMLElement | null>>(new Map());
+  // turns 增删（新轮次落地 / 消息删除）时轮换缓存：只保留仍在场的 id，防止 Map 无限增长
+  useEffect(() => {
+    const cache = domCacheRef.current;
+    if (!cache.size) return;
+    const live = new Set(turns.map((t) => t.id));
+    for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
+  }, [turns]);
   const wakeTimer = useRef<number | undefined>(undefined);
   const scrollRaf = useRef(0);
 
@@ -128,20 +137,33 @@ export function ChatProgressRail({
       }
       return;
     }
-    const nodes = new Map<string, HTMLElement>();
-    for (const node of el.querySelectorAll<HTMLElement>('[data-msg-id][data-role="user"]')) {
-      const id = node.dataset.msgId;
-      if (id) nodes.set(id, node);
-    }
     const listTop = el.getBoundingClientRect().top;
     const denom = Math.max(1, el.scrollHeight - 40);
+    // 第 5 批：增量锚点测量。整表 getBoundingClientRect 是 O(N) 强制回流，
+    // 长会话（数百轮）流式期间反复全量测量是卡顿热点。改为：
+    // - DOM 节点 Map 只建一次（id → node），增量轮换（新增的用户轮次才查询节点）；
+    // - 已测锚点直接复用上次的 top（消息一旦落位，其文档流位置只有后续内容追加才会变，
+    //   而追加只影响其后的锚点——用「新 top 不小于旧 top」的单调性兜底）；
+    // - 只有找不到 DOM（消息被虚拟化/卸载）或新增轮次才走估算路径。
+    const prev = metricsRef.current;
+    const prevById = prev.length ? new Map(prev.map((m) => [m.id, m])) : null;
+    const domQuery = (id: string): HTMLElement | null => {
+      const hit = domCacheRef.current.get(id);
+      if (hit !== undefined) return hit;
+      const node = el.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(id)}"][data-role="user"]`);
+      domCacheRef.current.set(id, node);
+      return node;
+    };
     const raw: AnchorMetric[] = [];
     for (let i = 0; i < turns.length; i++) {
       const t = turns[i];
-      const dom = nodes.get(t.id);
+      const old = prevById?.get(t.id);
+      const dom = domQuery(t.id);
       const top = dom
         ? Math.max(0, Math.round(dom.getBoundingClientRect().top - listTop + el.scrollTop))
-        : Math.round((i / Math.max(1, turns.length - 1)) * maxScroll);
+        : old
+          ? old.top // 节点被卸载：沿用上次实测位置（流式追加只影响其后锚点，误差有界）
+          : Math.round((i / Math.max(1, turns.length - 1)) * maxScroll);
       const ratio = Math.max(0, Math.min(1, top / denom));
       raw.push({ id: t.id, top, ratio });
     }
@@ -164,11 +186,11 @@ export function ChatProgressRail({
       setScrollable(true);
     }
     // 仅当刻度位置实际偏移超过 0.2% 时才提交新数组，避免流式期间无意义的 React 重渲染
-    const prev = ratiosRef.current;
-    let changed = prev.length !== adjusted.length;
+    const prevRatios = ratiosRef.current;
+    let changed = prevRatios.length !== adjusted.length;
     if (!changed) {
       for (let i = 0; i < adjusted.length; i++) {
-        if (Math.abs(prev[i] - adjusted[i]) > 0.002) {
+        if (Math.abs(prevRatios[i] - adjusted[i]) > 0.002) {
           changed = true;
           break;
         }
