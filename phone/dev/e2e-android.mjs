@@ -3,7 +3,7 @@
  *
  *   node dev/e2e-android.mjs                         全套
  *   node dev/e2e-android.mjs --shots                 同时把每一步的屏幕截图存到 .e2e/android/
- *   node dev/e2e-android.mjs --serial emulator-5554  指定设备；不指定时用已有的，没有就启动 AVD
+ *   node dev/e2e-android.mjs --serial emulator-5554  --apk 文件 --allow-reset-test-avd 仅限专用模拟器
  *   node dev/e2e-android.mjs --keep                  跑完后不关掉自己启动的模拟器
  *
  * 自己拉起 mock 模型和电脑伴生服务（都只听本机回环，模拟器经 10.0.2.2 访问它们），
@@ -55,7 +55,8 @@ function findAdb() {
 
 const ADB = findAdb();
 const SDK_DIR = path.resolve(ADB, '..', '..');
-let serial = arg('--serial');
+const serial = arg('--serial');
+let forwardedPort;
 
 function adb(args, { timeoutMs = 60_000, encoding = 'utf8' } = {}) {
   const r = spawnSync(ADB, serial ? ['-s', serial, ...args] : args, { encoding, timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024, windowsHide: true });
@@ -92,29 +93,18 @@ async function findControl(id, timeoutMs) {
 }
 
 async function ensureDevice() {
-  const pick = () => {
-    const list = adb(['devices'], { timeoutMs: 20000 }).out;
-    const online = [...list.matchAll(/^(\S+)\s+device\s*$/gm)].map((m) => m[1]);
-    return online.find((s) => s.startsWith('emulator-')) ?? online[0] ?? null;
-  };
-  serial = serial || pick();
-  if (serial) return { started: false };
-  const emulator = path.join(SDK_DIR, 'emulator', IS_WIN ? 'emulator.exe' : 'emulator');
-  if (!existsSync(emulator)) throw new Error(`找不到模拟器程序：${emulator}`);
-  console.log(`启动模拟器 ${AVD}（无窗口）…`);
-  const child = spawn(emulator, ['-avd', AVD, '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot-save', '-gpu', 'swiftshader_indirect'], {
-    stdio: 'ignore',
-    detached: true,
-    windowsHide: true,
-  });
-  child.unref();
-  const until = Date.now() + 360_000;
-  while (Date.now() < until) {
-    serial = pick();
-    if (serial && adb(['get-state'], { timeoutMs: 10_000 }).out.trim() === 'device' && sh('getprop sys.boot_completed', 20_000) === '1') return { started: true };
-    await sleep(2500);
+  // 旧逻辑会自动选择第一台在线手机并清数据。只允许显式选择专用模拟器。
+  if (!/^emulator-\d+$/.test(serial ?? '') || AVD !== 'polaris-test' || !argv.includes('--allow-reset-test-avd') || !arg('--apk')) {
+    throw new Error('仅限 polaris-test：需 --serial emulator-端口 --apk 安装包 --allow-reset-test-avd');
   }
-  throw new Error(`模拟器 ${AVD} 在 6 分钟内没有启动完成`);
+  const name = adb(['emu', 'avd', 'name']).out.split(/\r?\n/)[0].trim();
+  assert.equal(name, AVD, '禁止操作非测试 AVD');
+  assert.equal(sh('getprop ro.kernel.qemu'), '1');
+  const tools = path.join(SDK_DIR, 'build-tools', '35.0.0', IS_WIN ? 'aapt2.exe' : 'aapt2');
+  const pkg = spawnSync(tools, ['dump', 'badging', APK], { encoding: 'utf8' });
+  assert.equal(pkg.status, 0, 'APK 不可读');
+  assert.ok(pkg.stdout.startsWith(`package: name='${PACKAGE}'`), '不是 Phone 安装包');
+  return { started: false };
 }
 
 async function screenshot(file) {
@@ -145,7 +135,8 @@ async function connectPage() {
   while (Date.now() < until) {
     const pid = sh(`pidof ${PACKAGE}`);
     if (/^\d+$/.test(pid)) {
-      adb(['forward', '--remove-all']);
+      if (forwardedPort) adb(['forward', '--remove', `tcp:${forwardedPort}`]);
+      forwardedPort = port;
       adb(['forward', `tcp:${port}`, `localabstract:webview_devtools_remote_${pid}`]);
       try {
         const conn = await androidPage(port, { timeoutMs: 8000 });
@@ -589,10 +580,10 @@ try {
   cdp?.close();
   await mock?.stop().catch(() => {});
   await comp?.stop().catch(() => {});
-  adb(['forward', '--remove-all']);
+  if (forwardedPort) adb(['forward', '--remove', `tcp:${forwardedPort}`]);
   if (pcDir) await rm(pcDir, { recursive: true, force: true }).catch(() => {});
   for (const ime of imes) sh(`ime enable ${ime}`, 20_000); // 恢复输入法
   if (startedEmulator && !KEEP) adb(['emu', 'kill'], { timeoutMs: 20_000 });
 }
 
-process.exit(summary('Android 端到端') ? 0 : 1);
+process.exit(summary('Android 端到端') && !process.exitCode ? 0 : 1);
