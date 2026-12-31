@@ -83,7 +83,13 @@ jobs:
           npm run typecheck
           npm test
           npm run apk -- --online
-          npm run apk:full -- --online
+          # 完整版（随包 Termux 工具箱）默认跳过：上游镜像对 runner 不稳（2026-12-31 三连败）。
+          # 想发布完整版时在仓库 Variables 设 PHONE_BUILD_FULL=true。
+          if [ "${PHONE_BUILD_FULL}" = "true" ]; then
+            npm run apk:full -- --online
+          else
+            echo "跳过完整版构建（PHONE_BUILD_FULL 未开启）"
+          fi
 
       # 逐包校验：签名指纹（两包必须同 keystore）、versionName 与 package.json / tag 一致、
       # variant 差异真实存在（targetSdk：light=35 / full=28；ABI：full 含 arm64-v8a 工具箱）。
@@ -93,6 +99,7 @@ jobs:
         run: bash scripts/verify-release-apk.sh light phone/release phone/package.json
 
       - name: Verify full APK (signature, version, targetSdk, ABI)
+        if: vars.PHONE_BUILD_FULL == 'true'
         shell: bash
         run: bash scripts/verify-release-apk.sh full phone/release phone/package.json
 
@@ -149,11 +156,17 @@ jobs:
           JSON
           }
           write_manifest light "polaris-phone-${VERSION}.apk" phone-update.json
-          write_manifest full "polaris-phone-${VERSION}-full.apk" phone-update-full.json
+          # 完整版产物存在才生成 full 清单（镜像不稳时本轮只发轻量版，绝不发指向缺失产物的清单）
+          FULL_APK="phone/release/polaris-phone-${VERSION}-full.apk"
+          if [ -f "$FULL_APK" ]; then
+            write_manifest full "polaris-phone-${VERSION}-full.apk" phone-update-full.json
+            echo "=== phone-update-full.json ==="
+            cat phone/release/phone-update-full.json
+          else
+            echo "完整版产物缺失，本轮只发布 light 清单"
+          fi
           echo "=== phone-update.json ==="
           cat phone/release/phone-update.json
-          echo "=== phone-update-full.json ==="
-          cat phone/release/phone-update-full.json
 
       # 双清单结构化校验：schema / variant / versionCode / sha256 / size / HTTPS apkUrl，
       # 且 apkUrl 指向的产物名、版本与清单一致。与 AppUpdateActions.validateManifest 的原生校验同源（3E）。
@@ -162,7 +175,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/verify-update-manifest.mjs release/phone-update.json release/phone-update-full.json
+          MANIFESTS="release/phone-update.json"
+          [ -f release/phone-update-full.json ] && MANIFESTS="$MANIFESTS release/phone-update-full.json"
+          node scripts/verify-update-manifest.mjs $MANIFESTS
 
       - name: Upload Release asset
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/phone-v')

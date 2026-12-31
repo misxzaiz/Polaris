@@ -348,10 +348,10 @@
         },
         {
           "name": "proot",
-          "version": "5.1.107.106",
-          "filename": "pool/main/p/proot/proot_5.1.107.106_aarch64.deb",
-          "sha256": "0ac16044ed235e085e9f18ad834ae96220ef46d60a81449b60a65aa18de7c5fa",
-          "size": 124112
+          "version": "5.1.107.107",
+          "filename": "pool/main/p/proot/proot_5.1.107.107_aarch64.deb",
+          "sha256": "5436ecca1fa271ec1dfb8e48dd5df9bd2a6eba4e29c7f5066a07bddc7906beb3",
+          "size": 125880
         },
         {
           "name": "grep",
@@ -780,10 +780,10 @@
         },
         {
           "name": "proot",
-          "version": "5.1.107.106",
-          "filename": "pool/main/p/proot/proot_5.1.107.106_x86_64.deb",
-          "sha256": "e7d830fac451b3af5de9b86fb1aa593d6b63cd3c31794b794342f80347e60dfc",
-          "size": 137800
+          "version": "5.1.107.107",
+          "filename": "pool/main/p/proot/proot_5.1.107.107_x86_64.deb",
+          "sha256": "0a50677953d87827cd24dc7c049496dc5fdd823656096cac74630b2a7ca32f93",
+          "size": 138692
         },
         {
           "name": "grep",
@@ -900,5 +900,5 @@
       ]
     }
   },
-  "mirror": "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main"
+  "mirror": "https://packages.termux.dev/apt/termux-main"
 }

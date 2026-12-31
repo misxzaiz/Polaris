@@ -43,9 +43,11 @@ const FORCE_MIRROR = flag('--mirror');
 
 /** Termux 包仓库镜像，按顺序尝试 */
 const MIRRORS = [
+  // 官方源优先：版本最全（镜像下架旧包更快），GitHub runner 到它也最稳；
+  // 教育网镜像保留兜底（本地/国内环境更快）。CI 实测 tuna/ustc 对 runner 偶发连接重置。
+  'https://packages.termux.dev/apt/termux-main/',
   'https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main/',
   'https://mirrors.ustc.edu.cn/termux/apt/termux-main/',
-  'https://packages.termux.dev/apt/termux-main/',
 ];
 
 /** ABI → Termux 包仓库的架构名 */

@@ -7,7 +7,7 @@ Polaris Phone 的安装包内置了一份命令行工具箱（bash、coreutils�
 与 Polaris Phone 自身代码是聚合关系，不属于 Polaris Phone 的一部分，
 各自适用其原始许可证（GPL、LGPL、BSD、MIT、OpenSSL、Apache-2.0 等，见下）。
 
-二进制来自 Termux 包仓库镜像 `https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main`，版本与校验值见 `toolbox.lock.json`；
+二进制来自 Termux 包仓库镜像 `https://packages.termux.dev/apt/termux-main`，版本与校验值见 `toolbox.lock.json`；
 对应源码见各包的上游项目与 Termux 的构建脚本仓库 https://github.com/termux/termux-packages 。
 
 ## 收录的包

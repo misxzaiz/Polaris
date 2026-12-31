@@ -240,9 +240,12 @@ test('AppUpdateActions：双清单共有的校验规则不缩水（versionCode/s
 
 const workflow = readFileSync(WORKFLOW, 'utf8');
 
-test('工作流：同一发布流构建 light 与 full 两个 APK', () => {
+test('工作流：同一发布流构建 light，full 按 PHONE_BUILD_FULL 条件构建', () => {
   assert.match(workflow, /npm run apk -- --online/, '应构建轻量版');
-  assert.match(workflow, /npm run apk:full -- --online/, '应构建完整版（含内置工具箱）');
+  assert.match(workflow, /npm run apk:full -- --online/, '完整版构建命令保留（条件执行）');
+  // 完整版默认跳过须由 PHONE_BUILD_FULL 显式开启（2026-12-31：上游 Termux 镜像对 runner 不稳三连败，
+  // 用户拍板轻量版优先发布；恢复完整版只需在仓库 Variables 设 PHONE_BUILD_FULL=true）
+  assert.match(workflow, /PHONE_BUILD_FULL/, '完整版构建必须有显式开关');
 });
 
 test('工作流：light 与 full 各自独立校验签名/版本/ABI', () => {
