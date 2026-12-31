@@ -1,6 +1,6 @@
 # 内置工具箱第三方许可声明
 
-生成于 2026-12-26，由 `scripts/build-toolbox.mjs` 依据 `toolbox.lock.json` 产出，请勿手改。
+生成于 2026-12-31，由 `scripts/build-toolbox.mjs` 依据 `toolbox.lock.json` 产出，请勿手改。
 
 Polaris Phone 的安装包内置了一份命令行工具箱（bash、coreutils、curl、git、tmux、proot 等），
 供「终端」能力与 AI 的 bash 工具使用。这些程序以独立可执行文件的形式随包分发，
@@ -12,13 +12,13 @@ Polaris Phone 的安装包内置了一份命令行工具箱（bash、coreutils�
 
 ## 收录的包
 
-- ncurses 6.6.20260307+really6.5.20250830
+- ncurses 6.6.20260307+really6.5.20250830-1
 - pcre2 10.50
 - zlib 1.4
 - libnghttp2 1.72.0
 - libnghttp3 1.20.0
-- libngtcp2 1.27.0
-- libssh2 1.11.1-3
+- libngtcp2 1.27.1
+- libssh2 1.11.1-4
 - libcurl 8.24.0-1
 - libexpat 2.11.0
 - oniguruma 6.9.10-1
@@ -28,17 +28,17 @@ Polaris Phone 的安装包内置了一份命令行工具箱（bash、coreutils�
 - libresolv-wrapper 1.1.8
 - ldns 1.9.2-1
 - libedit 20260512-3.1-0
-- openssh 10.6p2-2
+- openssh 10.7p2
 - libevent 2.1.13
 - utf8proc 2.12.0
-- tmux 3.8a
+- tmux 3.8b
 - libandroid-shmem 0.7
 - libbz2 1.0.8-8
 - unzip 6.0-11
 
 ## 各包的版权与许可声明
 
-## ncurses 6.6.20260307+really6.5.20250830
+## ncurses 6.6.20260307+really6.5.20250830-1
 
 ```
 Copyright 2018-2024,2025 Thomas E. Dickey
@@ -273,7 +273,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-## libngtcp2 1.27.0
+## libngtcp2 1.27.1
 
 ```
 The MIT License
@@ -302,7 +302,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 
-## libssh2 1.11.1-3
+## libssh2 1.11.1-4
 
 ```
 /* Copyright (C) 2004-2007 Sara Golemon <sarag@libssh2.org>
@@ -779,7 +779,7 @@ SUCH DAMAGE.
 
 ---
 
-## openssh 10.6p2-2
+## openssh 10.7p2
 
 ```
 This file is part of the OpenSSH software.
@@ -1404,7 +1404,7 @@ trademarks mentioned herein are the property of their respective owners.
 
 ---
 
-## tmux 3.8a
+## tmux 3.8b
 
 ```
 Copyright (c) Various Authors

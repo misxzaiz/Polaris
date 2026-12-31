@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "lockedAt": "2026-12-26",
+  "lockedAt": "2026-12-31",
   "roots": [
     "bash",
     "busybox",
@@ -54,10 +54,10 @@
         },
         {
           "name": "ncurses",
-          "version": "6.6.20260307+really6.5.20250830",
-          "filename": "pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830_aarch64.deb",
-          "sha256": "f44bbfdc3d42ec0217bffa978309390e59cea5a48a9a83226d4a496c42ad0b99",
-          "size": 557792
+          "version": "6.6.20260307+really6.5.20250830-1",
+          "filename": "pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830-1_aarch64.deb",
+          "sha256": "117239b4b6c9b759c558ef59951084213645a247d6cb3069288e3d76d8a61d57",
+          "size": 557912
         },
         {
           "name": "readline",
@@ -138,10 +138,10 @@
         },
         {
           "name": "coreutils",
-          "version": "9.12-1",
-          "filename": "pool/main/c/coreutils/coreutils_9.12-1_aarch64.deb",
-          "sha256": "1ea5ec10c723e55e791a519b0b46a295c22b3cd37939ebedb2352a27f439f522",
-          "size": 826068
+          "version": "9.13",
+          "filename": "pool/main/c/coreutils/coreutils_9.13_aarch64.deb",
+          "sha256": "ab54acda47aad271a4d5c0d45535ea85d965f7030e251313ec5fcfa61676e788",
+          "size": 832324
         },
         {
           "name": "libnghttp2",
@@ -159,17 +159,17 @@
         },
         {
           "name": "libngtcp2",
-          "version": "1.27.0",
-          "filename": "pool/main/libn/libngtcp2/libngtcp2_1.27.0_aarch64.deb",
-          "sha256": "30a30e1ad4d539fb9c2d9885bb22577c10014b9feceff8d3068e1641fb2bf5fd",
-          "size": 179444
+          "version": "1.27.1",
+          "filename": "pool/main/libn/libngtcp2/libngtcp2_1.27.1_aarch64.deb",
+          "sha256": "a5a6697fb3c4f7b69fd56f389f7a833ded929fffd49f28552c9564e7d735c493",
+          "size": 179484
         },
         {
           "name": "libssh2",
-          "version": "1.11.1-3",
-          "filename": "pool/main/libs/libssh2/libssh2_1.11.1-3_aarch64.deb",
-          "sha256": "7116d89d473ea508412204f9ee3cb318274bacd96b49218b3d4193778aa3e0f8",
-          "size": 219300
+          "version": "1.11.1-4",
+          "filename": "pool/main/libs/libssh2/libssh2_1.11.1-4_aarch64.deb",
+          "sha256": "03d43f76358a54ad8f37a77a7d6db27ce89c387e3e3b0b324f367891ec444d23",
+          "size": 219316
         },
         {
           "name": "liblzma",
@@ -292,10 +292,10 @@
         },
         {
           "name": "openssh-sftp-server",
-          "version": "10.6p2-2",
-          "filename": "pool/main/o/openssh-sftp-server/openssh-sftp-server_10.6p2-2_aarch64.deb",
-          "sha256": "d828ee4492a58145936a9fb0dc2b2da66261d8e91cb3727280837212552e3699",
-          "size": 56620
+          "version": "10.7p2",
+          "filename": "pool/main/o/openssh-sftp-server/openssh-sftp-server_10.7p2_aarch64.deb",
+          "sha256": "fdca36e65d2dfb1444a3ae5dea5cd7db0c0162218a87edcf4da04f67014b82ba",
+          "size": 58396
         },
         {
           "name": "termux-auth",
@@ -306,10 +306,10 @@
         },
         {
           "name": "openssh",
-          "version": "10.6p2-2",
-          "filename": "pool/main/o/openssh/openssh_10.6p2-2_aarch64.deb",
-          "sha256": "bda71fb24948454d8d5902818cea0c9e2461e4154da839dacc06f4ce2d4ae45e",
-          "size": 968048
+          "version": "10.7p2",
+          "filename": "pool/main/o/openssh/openssh_10.7p2_aarch64.deb",
+          "sha256": "d2910a558e4e7fd0858b5f749b2f3541f73b062fb0e77fc88f1600f059d9a94d",
+          "size": 1020716
         },
         {
           "name": "libevent",
@@ -327,10 +327,10 @@
         },
         {
           "name": "tmux",
-          "version": "3.8a",
-          "filename": "pool/main/t/tmux/tmux_3.8a_aarch64.deb",
-          "sha256": "4bbd937372fc414d0c478dfce7c24de5ff583e8bac9e74c634d9af9ec3781c25",
-          "size": 450000
+          "version": "3.8b",
+          "filename": "pool/main/t/tmux/tmux_3.8b_aarch64.deb",
+          "sha256": "54cf66ff1b0f7499b2b6c2a210047a9b8058e90c7e418ebb2d27490e7154baa5",
+          "size": 450220
         },
         {
           "name": "libandroid-shmem",
@@ -348,10 +348,10 @@
         },
         {
           "name": "proot",
-          "version": "5.1.107.105",
-          "filename": "pool/main/p/proot/proot_5.1.107.105_aarch64.deb",
-          "sha256": "da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439",
-          "size": 116476
+          "version": "5.1.107.106",
+          "filename": "pool/main/p/proot/proot_5.1.107.106_aarch64.deb",
+          "sha256": "0ac16044ed235e085e9f18ad834ae96220ef46d60a81449b60a65aa18de7c5fa",
+          "size": 124112
         },
         {
           "name": "grep",
@@ -486,10 +486,10 @@
         },
         {
           "name": "ncurses",
-          "version": "6.6.20260307+really6.5.20250830",
-          "filename": "pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830_x86_64.deb",
-          "sha256": "3f30f53c6a41c8450d146d4d42611a44be6ba0a8de1e8bb4dc903109a5fc3ff1",
-          "size": 570036
+          "version": "6.6.20260307+really6.5.20250830-1",
+          "filename": "pool/main/n/ncurses/ncurses_6.6.20260307+really6.5.20250830-1_x86_64.deb",
+          "sha256": "2e7c0d535c343f235eac5a6df627fba7907525018def0af76354716f6f25d0ba",
+          "size": 569860
         },
         {
           "name": "readline",
@@ -570,10 +570,10 @@
         },
         {
           "name": "coreutils",
-          "version": "9.12-1",
-          "filename": "pool/main/c/coreutils/coreutils_9.12-1_x86_64.deb",
-          "sha256": "bd865bd3f9f5b55f578c3e84f831eb62ae9faa114e4465484cb7292fb0992af3",
-          "size": 868408
+          "version": "9.13",
+          "filename": "pool/main/c/coreutils/coreutils_9.13_x86_64.deb",
+          "sha256": "67d874c3a05bda3fd77cfde9714b2dabd62886acf1c7c41faa5d982057f33ad4",
+          "size": 877148
         },
         {
           "name": "libnghttp2",
@@ -591,17 +591,17 @@
         },
         {
           "name": "libngtcp2",
-          "version": "1.27.0",
-          "filename": "pool/main/libn/libngtcp2/libngtcp2_1.27.0_x86_64.deb",
-          "sha256": "5af768a79ed76765b78b4c640c400e203a19fc050618462d3424826bdd058e14",
-          "size": 197232
+          "version": "1.27.1",
+          "filename": "pool/main/libn/libngtcp2/libngtcp2_1.27.1_x86_64.deb",
+          "sha256": "9fdb76e3c376ad57b256880c55f7e13f02d7846b5c786dc5a0e1964f1f81219f",
+          "size": 197276
         },
         {
           "name": "libssh2",
-          "version": "1.11.1-3",
-          "filename": "pool/main/libs/libssh2/libssh2_1.11.1-3_x86_64.deb",
-          "sha256": "8b02b130eaeba13498e41af58144a196cebe68b87fd2b07024bfe3d0c5d839bc",
-          "size": 223364
+          "version": "1.11.1-4",
+          "filename": "pool/main/libs/libssh2/libssh2_1.11.1-4_x86_64.deb",
+          "sha256": "fc7feba4dc6122fde0c97c5607f1f17c9407876677d662319a867ce31fc5b366",
+          "size": 223432
         },
         {
           "name": "liblzma",
@@ -724,10 +724,10 @@
         },
         {
           "name": "openssh-sftp-server",
-          "version": "10.6p2-2",
-          "filename": "pool/main/o/openssh-sftp-server/openssh-sftp-server_10.6p2-2_x86_64.deb",
-          "sha256": "ca47c8aea3deff909ff30db35078edb8df5e6a05d3276f40d04592cedfe6592a",
-          "size": 58364
+          "version": "10.7p2",
+          "filename": "pool/main/o/openssh-sftp-server/openssh-sftp-server_10.7p2_x86_64.deb",
+          "sha256": "88afb63df4d761a808feadaee5b984f6403c777efe5354f9fdbe8dc06b771e80",
+          "size": 60096
         },
         {
           "name": "termux-auth",
@@ -738,10 +738,10 @@
         },
         {
           "name": "openssh",
-          "version": "10.6p2-2",
-          "filename": "pool/main/o/openssh/openssh_10.6p2-2_x86_64.deb",
-          "sha256": "3ccfa417cfa1114767fb267f149f59f41972c5c6d8e6460043ad251d7259dd88",
-          "size": 1009996
+          "version": "10.7p2",
+          "filename": "pool/main/o/openssh/openssh_10.7p2_x86_64.deb",
+          "sha256": "35b21aca6c8ec3c26490c681be770472ccbadea9120a1cae6a2639d5e18c36c2",
+          "size": 1063052
         },
         {
           "name": "libevent",
@@ -759,10 +759,10 @@
         },
         {
           "name": "tmux",
-          "version": "3.8a",
-          "filename": "pool/main/t/tmux/tmux_3.8a_x86_64.deb",
-          "sha256": "7fb7662aea1b428d1c4daf4015bb2a4bca4c8e3631439e0f5e0fb3496b33157a",
-          "size": 486704
+          "version": "3.8b",
+          "filename": "pool/main/t/tmux/tmux_3.8b_x86_64.deb",
+          "sha256": "39ca3e3bdc0d4923471df4506869c3ff045f95448d0db8095716d443abdb00e8",
+          "size": 486624
         },
         {
           "name": "libandroid-shmem",
@@ -780,10 +780,10 @@
         },
         {
           "name": "proot",
-          "version": "5.1.107.105",
-          "filename": "pool/main/p/proot/proot_5.1.107.105_x86_64.deb",
-          "sha256": "34ffe5451db21351365202c4932b0713d668628c34aad4a04046fe2dacc9e388",
-          "size": 128880
+          "version": "5.1.107.106",
+          "filename": "pool/main/p/proot/proot_5.1.107.106_x86_64.deb",
+          "sha256": "e7d830fac451b3af5de9b86fb1aa593d6b63cd3c31794b794342f80347e60dfc",
+          "size": 137800
         },
         {
           "name": "grep",
