@@ -118,7 +118,7 @@ jobs:
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#phone-v}"
-          [ -n "$VERSION" ] || VERSION="$(node -p "require('./phone/package.json').version')"
+          [ -n "$VERSION" ] || VERSION="$(node -p "require('./phone/package.json').version")"
           echo "release_name=Phone v${VERSION}" >> "$GITHUB_OUTPUT"
           bash scripts/release-notes.sh phone > release_notes.md
           {
