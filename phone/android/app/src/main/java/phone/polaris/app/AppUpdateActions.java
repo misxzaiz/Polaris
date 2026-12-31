@@ -31,8 +31,17 @@ final class AppUpdateActions {
             "app.update.status", "app.update.check", "app.update.run", "app.update.open_settings"
     };
 
-    private static final String MANIFEST_URL =
-            "https://github.com/misxzaiz/Polaris/releases/latest/download/phone-update.json";
+    /**
+     * 更新清单按发行版各发一份：轻量版读 phone-update.json，完整版读 phone-update-full.json。
+     * 两者内容互不兼容（variant 字段不同），App 只认与自身类型一致的那份，禁止静默跨类型安装。
+     */
+    private static final String MANIFEST_BASE =
+            "https://github.com/misxzaiz/Polaris/releases/latest/download/";
+    private static final String MANIFEST_URL_LIGHT = MANIFEST_BASE + "phone-update.json";
+    private static final String MANIFEST_URL_FULL = MANIFEST_BASE + "phone-update-full.json";
+    /** 完整版清单尚未发布或读到异类型清单时，给用户的一次性手工升级出口。 */
+    private static final String MANUAL_UPDATE_URL =
+            "https://github.com/misxzaiz/Polaris/releases/latest";
     private static final Pattern SHA256_RE = Pattern.compile("^[0-9a-fA-F]{64}$");
     private static final int MAX_MANIFEST_BYTES = 64 * 1024;
     private static final int MAX_APK_BYTES = 64 * 1024 * 1024;
@@ -94,6 +103,13 @@ final class AppUpdateActions {
                     .put("size", manifest.getLong("size"))
                     .put("notes", manifest.optString("notes"));
             cb.ok(out);
+        } catch (VariantMismatchException | ManifestNotFoundException e) {
+            // 旧完整版装机：按当前类型找不到清单（或读到异类型清单）时，不静默跨类型安装，
+            // 明确给出一次性的手工升级说明，让用户自己去 Release 页下载对应类型的 APK。
+            lastManifest = null;
+            cb.fail(NativeActions.UNAVAILABLE, e.getMessage()
+                    + "。请手动下载安装：应用内不支持跨类型自动更新（轻量版/完整版需分开安装），"
+                    + "完整版 APK 见 " + MANUAL_UPDATE_URL);
         } catch (Exception e) {
             cb.fail(NativeActions.FAILED, "检查更新失败：" + e.getMessage());
         }
@@ -163,9 +179,13 @@ final class AppUpdateActions {
     }
 
     private JSONObject readManifest() throws Exception {
-        HttpURLConnection conn = open(new URL(MANIFEST_URL), "GET");
+        HttpURLConnection conn = open(new URL(manifestUrl()), "GET");
         try {
-            if (conn.getResponseCode() / 100 != 2) throw new IOException("HTTP " + conn.getResponseCode());
+            int code = conn.getResponseCode();
+            if (code / 100 != 2) {
+                if (code == 404) throw new ManifestNotFoundException("HTTP 404");
+                throw new IOException("HTTP " + code);
+            }
             byte[] raw = readLimited(conn.getInputStream(), MAX_MANIFEST_BYTES);
             JSONObject manifest = new JSONObject(new String(raw, "UTF-8"));
             validateManifest(manifest);
@@ -175,15 +195,37 @@ final class AppUpdateActions {
         }
     }
 
+    /** 当前发行版对应的清单地址；与 {@link #variant()} 一致，读错清单必然被 validateManifest 拒绝。 */
+    private String manifestUrl() {
+        return "full".equals(variant()) ? MANIFEST_URL_FULL : MANIFEST_URL_LIGHT;
+    }
+
     private void validateManifest(JSONObject manifest) throws Exception {
         if (manifest == null || manifest.optInt("schema") != 1) throw new IOException("更新清单 schema 不支持");
-        if (!manifest.optString("variant").equals(variant())) throw new IOException("更新清单与当前发行版不匹配");
+        if (!manifest.optString("variant").equals(variant())) {
+            throw new VariantMismatchException("更新清单与当前发行版不匹配（清单 variant="
+                    + manifest.optString("variant") + "，本机 variant=" + variant() + "）");
+        }
         if (manifest.optLong("versionCode", -1) <= 0) throw new IOException("更新清单 versionCode 无效");
         if (!SHA256_RE.matcher(manifest.optString("sha256")).matches()) throw new IOException("更新清单 sha256 无效");
         long size = manifest.optLong("size", -1);
         if (size <= 0 || size > MAX_APK_BYTES) throw new IOException("更新包大小无效");
         Uri uri = Uri.parse(manifest.optString("apkUrl"));
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) throw new IOException("更新包地址必须为 HTTPS");
+    }
+
+    /** 清单 variant 与本机发行版类型不一致：拒绝跨类型安装，提示用户走手工升级。 */
+    private static final class VariantMismatchException extends IOException {
+        VariantMismatchException(String message) {
+            super(message);
+        }
+    }
+
+    /** 当前类型的更新清单还不存在（如旧完整版装机、full 清单尚未发布）：同样走手工升级提示。 */
+    private static final class ManifestNotFoundException extends IOException {
+        ManifestNotFoundException(String message) {
+            super(message);
+        }
     }
 
     private File download(JSONObject manifest) throws Exception {

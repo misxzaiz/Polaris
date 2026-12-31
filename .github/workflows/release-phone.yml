@@ -71,7 +71,9 @@ jobs:
           echo "PHONE_DEBUG_KEYSTORE_FILE=$KS_FILE" >> "$GITHUB_ENV"
           echo "EXPECTED_CERT_SHA256=$EXPECTED_FP" >> "$GITHUB_ENV"
 
-      - name: Install dependencies & build APK
+      # 3E 双包分发：同一 tag 同时构建轻量版与完整版（完整版含内置工具箱，需要联网取 Termux 包）。
+      # 两个包必须同签名、同 versionName/versionCode，差别只在 variant（phone_full 资源、targetSdk 与工具箱）。
+      - name: Install dependencies & build both APKs
         working-directory: phone
         shell: bash
         run: |
@@ -81,48 +83,18 @@ jobs:
           npm run typecheck
           npm test
           npm run apk -- --online
+          npm run apk:full -- --online
 
-      - name: Verify APK signature and version
+      # 逐包校验：签名指纹（两包必须同 keystore）、versionName 与 package.json / tag 一致、
+      # variant 差异真实存在（targetSdk：light=35 / full=28；ABI：full 含 arm64-v8a 工具箱）。
+      # 两个变体的校验参数只允许 variant / 期望 targetSdk / 产物名三处不同，防止双包漂移。
+      - name: Verify light APK (signature, version, targetSdk, ABI)
         shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="$(node -p "require('./phone/package.json').version")"
-          APK="phone/release/polaris-phone-${VERSION}.apk"
-          test -f "$APK" || { echo "FAIL: 未找到产物 $APK"; ls -la phone/release/ || true; exit 1; }
+        run: bash scripts/verify-release-apk.sh light phone/release phone/package.json
 
-          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/lib/apksigner.jar"
-          AAPT2="${ANDROID_HOME}/build-tools/35.0.0/aapt2"
-
-          CERT_OUT="$(java -jar "$APKSIGNER" verify --print-certs "$APK")"
-          echo "=== APK certificate ==="
-          printf '%s\n' "$CERT_OUT"
-
-          ACTUAL_FP="$(printf '%s\n' "$CERT_OUT" \
-            | awk '/Signer #1 certificate SHA-256 digest/ && !done { sub(/.*digest:[[:space:]]*/, ""); gsub(/[ \r\n]/, ""); print tolower($0); done=1 }')"
-          echo "expected sha256: $EXPECTED_CERT_SHA256"
-          echo "actual   sha256: ${ACTUAL_FP:-<empty>}"
-          if [ -z "$ACTUAL_FP" ] || [ "$ACTUAL_FP" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "FAIL: APK 签名指纹与固定 keystore 不一致，将无法覆盖安装"
-            exit 1
-          fi
-          echo "PASS: APK 签名指纹与固定 keystore 一致"
-
-          BADGING="$("$AAPT2" dump badging "$APK" | awk '/^package:/ && !done { print; done=1 }')"
-          echo "=== APK package ==="
-          echo "$BADGING"
-          ACTUAL_VN="$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
-          if [ "$ACTUAL_VN" != "$VERSION" ]; then
-            echo "FAIL: build.gradle versionName (${ACTUAL_VN:-<empty>}) 与 package.json ($VERSION) 不一致"
-            exit 1
-          fi
-          if [[ "${GITHUB_REF}" == refs/tags/phone-v* ]]; then
-            TAG_VER="${GITHUB_REF_NAME#phone-v}"
-            if [ "$TAG_VER" != "$VERSION" ]; then
-              echo "FAIL: tag 版本 ($TAG_VER) 与 package.json ($VERSION) 不一致"
-              exit 1
-            fi
-          fi
-          echo "PASS: APK versionName ($ACTUAL_VN) 校验通过"
+      - name: Verify full APK (signature, version, targetSdk, ABI)
+        shell: bash
+        run: bash scripts/verify-release-apk.sh full phone/release phone/package.json
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -137,7 +109,7 @@ jobs:
         shell: bash
         run: |
           VERSION="${GITHUB_REF_NAME#phone-v}"
-          [ -n "$VERSION" ] || VERSION="$(node -p "require('./phone/package.json').version")"
+          [ -n "$VERSION" ] || VERSION="$(node -p "require('./phone/package.json').version')"
           echo "release_name=Phone v${VERSION}" >> "$GITHUB_OUTPUT"
           bash scripts/release-notes.sh phone > release_notes.md
           {
@@ -146,35 +118,51 @@ jobs:
             echo "NOTES_EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Generate update manifest
+      # 3E 双清单：light 继续发布 phone-update.json（旧轻量版装机兼容，字段不变）；
+      # full 单独发布 phone-update-full.json，AppUpdateActions 按 variant 各取所需，禁止跨类型安装。
+      - name: Generate update manifests (light + full)
         shell: bash
         run: |
           set -euo pipefail
           VERSION="$(node -p "require('./phone/package.json').version")"
-          APK="phone/release/polaris-phone-${VERSION}.apk"
-          SHA256="$(sha256sum "$APK" | cut -d' ' -f1)"
-          SIZE="$(stat -c '%s' "$APK")"
           VERSION_CODE="$(sed -n "s/.*versionCode \([0-9][0-9]*\).*/\1/p" phone/android/app/build.gradle | head -1)"
           test -n "$VERSION_CODE" || { echo "FAIL: 无法读取 versionCode"; exit 1; }
-          cat > phone/release/phone-update.json <<JSON
+          TAG="phone-v${VERSION}"
+          write_manifest() {
+            local VARIANT="$1" APK_NAME="$2" OUT="$3"
+            local APK="phone/release/${APK_NAME}"
+            test -f "$APK" || { echo "FAIL: 未找到产物 $APK"; exit 1; }
+            local SHA256 SIZE
+            SHA256="$(sha256sum "$APK" | cut -d' ' -f1)"
+            SIZE="$(stat -c '%s' "$APK")"
+            cat > "phone/release/${OUT}" <<JSON
           {
             "schema": 1,
             "version": "$VERSION",
             "versionCode": $VERSION_CODE,
-            "variant": "light",
-            "apkUrl": "https://github.com/misxzaiz/Polaris/releases/download/phone-v${VERSION}/polaris-phone-${VERSION}.apk",
+            "variant": "$VARIANT",
+            "apkUrl": "https://github.com/misxzaiz/Polaris/releases/download/${TAG}/${APK_NAME}",
             "sha256": "$SHA256",
             "size": $SIZE,
-            "notes": "Polaris Phone $VERSION"
+            "notes": "Polaris Phone $VERSION ($VARIANT)"
           }
           JSON
-          python3 - "$VERSION_CODE" phone/release/phone-update.json <<'PY'
-          import json, sys
-          with open(sys.argv[2], encoding='utf-8') as f: m=json.load(f)
-          assert m['versionCode']==int(sys.argv[1])
-          assert len(m['sha256'])==64
-          assert m['size']>0
-          PY
+          }
+          write_manifest light "polaris-phone-${VERSION}.apk" phone-update.json
+          write_manifest full "polaris-phone-${VERSION}-full.apk" phone-update-full.json
+          echo "=== phone-update.json ==="
+          cat phone/release/phone-update.json
+          echo "=== phone-update-full.json ==="
+          cat phone/release/phone-update-full.json
+
+      # 双清单结构化校验：schema / variant / versionCode / sha256 / size / HTTPS apkUrl，
+      # 且 apkUrl 指向的产物名、版本与清单一致。与 AppUpdateActions.validateManifest 的原生校验同源（3E）。
+      - name: Verify update manifests
+        working-directory: phone
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-update-manifest.mjs release/phone-update.json release/phone-update-full.json
 
       - name: Upload Release asset
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/phone-v')
@@ -183,6 +171,7 @@ jobs:
           files: |
             phone/release/polaris-phone-*.apk
             phone/release/phone-update.json
+            phone/release/phone-update-full.json
           tag_name: ${{ github.ref_name }}
           name: ${{ steps.notes.outputs.release_name }}
           body: ${{ steps.notes.outputs.release_body }}
