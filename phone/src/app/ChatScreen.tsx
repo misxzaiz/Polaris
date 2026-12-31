@@ -727,6 +727,10 @@ export function ChatScreen(): React.JSX.Element {
               与消息流同列：分栏时输入框贴左栏底部（CSS .is-open > main > .pp-composer-wrap），
               竖屏时结构与旧版一致，任何形态下都始终渲染 */}
           <Composer />
+          {/* 2B：审批卡、待发队列与底栏停靠跟随左栏（分栏时不被右栏工具面板遮住/挤压） */}
+          <ApprovalCard />
+          <StageDock zone="aboveInput" />
+          <NovelStatusBar />
         </section>
         {/* 同一挂载点切换定位，避免旋转或折叠时销毁网页与插件实例。 */}
         <FloatingWorkspaceHost />
@@ -859,9 +863,6 @@ export function ChatScreen(): React.JSX.Element {
         </Sheet>
       )}
 
-      <ApprovalCard />
-      <StageDock zone="aboveInput" />
-      <NovelStatusBar />
       <StageDock zone="floating" />
 
       {warning && (

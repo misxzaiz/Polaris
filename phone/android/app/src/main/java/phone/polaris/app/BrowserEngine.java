@@ -158,6 +158,13 @@ final class BrowserEngine {
         String url = "";
         volatile boolean loading = false;
         String lastError = "";
+        /** 1C-1 网页 confirm/prompt 未决结果；切页/销毁时按取消各结算一次，绝不自动确认。 */
+        JsResult pendingDialog;
+        boolean pendingDialogIsPrompt;
+        String pendingDialogDefault;
+        android.app.AlertDialog dialogUi;
+        /** 1C-2 后台标签就绪回调：独立于前台活跃标签的 pageReadyCallback。 */
+        Runnable readyCallback;
 
         TabEntry(int id, WebView web) {
             this.id = id;
@@ -176,6 +183,8 @@ final class BrowserEngine {
     private final FrameLayout collapsedOrb;
     private final TextView orbBadgeView;
     private final FrameLayout offscreenHost;
+    /** 1C-2 后台巡检专用离屏容器：只挂 backgroundTab 临时标签，不与折叠态活跃页互抢。 */
+    private final FrameLayout backgroundHost;
     private final LinearLayout inner;
     private final LinearLayout bar;
     private final LinearLayout moreBar;
@@ -198,6 +207,13 @@ final class BrowserEngine {
     private final List<TabEntry> tabs = new ArrayList<>();
     private final List<String> recentDialogs = new ArrayList<>();
     private final List<String> recentConsole = new ArrayList<>();
+    /** 第 5 批热点：截图缩放/JPEG/Base64 编码专用后台线程（避免占用主线程）。 */
+    private final java.util.concurrent.ExecutorService encodeExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "polaris-browser-encode");
+                t.setDaemon(true);
+                return t;
+            });
     private int tabSeq = 1;
     private int activeTabIndex = 0;
 
@@ -243,6 +259,13 @@ final class BrowserEngine {
         offscreenHost.setAlpha(0.01f);
         offscreenHost.setClickable(false);
         offscreenHost.setFocusable(false);
+
+        // 1C-2 后台巡检专用离屏容器（browser_watch 临时标签，用完即关）
+        backgroundHost = new FrameLayout(activity);
+        backgroundHost.setTranslationX(-4000f);
+        backgroundHost.setAlpha(0.01f);
+        backgroundHost.setClickable(false);
+        backgroundHost.setFocusable(false);
 
         shell = new FrameLayout(activity);
         shell.setVisibility(View.GONE);
@@ -424,6 +447,7 @@ final class BrowserEngine {
 
         int idx = Math.max(0, overlayParent.indexOfChild(fullscreenLayer));
         overlayParent.addView(offscreenHost, idx, new FrameLayout.LayoutParams(OFFSCREEN_W, OFFSCREEN_H));
+        overlayParent.addView(backgroundHost, idx, new FrameLayout.LayoutParams(OFFSCREEN_W, OFFSCREEN_H));
         overlayParent.addView(shell, idx + 1, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
         overlayParent.addView(collapsedOrb, idx + 2, new FrameLayout.LayoutParams(dp(46), dp(46)));
     }
@@ -499,6 +523,12 @@ final class BrowserEngine {
                     if ("workspace".equals(mode)) emitLayoutReserve(0);
                 }
                 view.evaluateJavascript(DESKTOP_VIEWPORT_JS + "(" + desktopUa + ");", null);
+                // 1C-2 后台巡检标签就绪：非活跃标签自己的 readyCallback（每标签独立结算一次）
+                if (tab != activeTab() && tab.readyCallback != null) {
+                    Runnable tabReady = tab.readyCallback;
+                    tab.readyCallback = null;
+                    main.postDelayed(tabReady, 260);
+                }
                 if (tab == activeTab()) {
                     Runnable cb = pageReadyCallback;
                     if (cb != null) {
@@ -553,21 +583,21 @@ final class BrowserEngine {
             @Override
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
                 pushDialog("alert: " + (message == null ? "" : message));
-                result.confirm();
+                handleJsDialog(tab, null, message, null, result);
                 return true;
             }
 
             @Override
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
-                pushDialog("confirm(自动确认): " + (message == null ? "" : message));
-                result.confirm();
+                pushDialog("confirm: " + (message == null ? "" : message));
+                handleJsDialog(tab, null, message, null, result);
                 return true;
             }
 
             @Override
             public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
-                pushDialog("prompt(默认值): " + (message == null ? "" : message));
-                result.confirm(defaultValue == null ? "" : defaultValue);
+                pushDialog("prompt: " + (message == null ? "" : message));
+                handleJsDialog(tab, null, message, defaultValue, result);
                 return true;
             }
 
@@ -606,6 +636,91 @@ final class BrowserEngine {
         while (recentDialogs.size() > 8) recentDialogs.remove(0);
     }
 
+    /**
+     * 1C-1 网页 confirm/alert/prompt 由用户选择：
+     * - 前台形态弹原生对话框，用户点「确定/取消」各只结算一次；
+     * - 后台（折叠）态不代替用户确认：按取消结算一次并记录，绝不自动代填 prompt；
+     * - 切换标签、隐藏/销毁时结算旧标签的未决对话框（按取消），同一 JsResult 只结算一次。
+     */
+    private void handleJsDialog(TabEntry tab, View anchor, String message, String defaultValue, JsResult result) {
+        // 后台折叠/隐藏态：不打扰用户，按「取消」结算一次（不自动确认、不代填）
+        if (!isForegroundMode()) {
+            pushDialog("后台 confirm/alert 已按取消跳过");
+            try { result.cancel(); } catch (Exception ignored) {}
+            return;
+        }
+        // 同一标签同时只保留一个未决网页对话框：旧的按取消结算
+        settleTabDialog(tab, false, null);
+        tab.pendingDialog = result;
+        tab.pendingDialogIsPrompt = result instanceof JsPromptResult;
+        tab.pendingDialogDefault = defaultValue;
+        showNativeJsDialog(tab, message == null ? "" : message, defaultValue);
+    }
+
+    /** floating/top/full/workspace 视为前台（用户可交互）；折叠与关闭视为后台。 */
+    private boolean isForegroundMode() {
+        return "floating".equals(mode) || "top".equals(mode) || "full".equals(mode) || "workspace".equals(mode);
+    }
+
+    private void showNativeJsDialog(TabEntry tab, String message, String defaultValue) {
+        settleTabDialogUi(tab);
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(activity)
+                .setTitle(tab.title == null || tab.title.isEmpty() ? "网页确认" : tab.title)
+                .setMessage(message)
+                .setOnCancelListener(di -> settleTabDialog(tab, false, null))
+                .setNeutralButton("关闭网页", (di, which) -> settleTabDialog(tab, false, null));
+        if (tab.pendingDialogIsPrompt) {
+            final android.widget.EditText input = new android.widget.EditText(activity);
+            input.setText(defaultValue == null ? "" : defaultValue);
+            b.setView(input)
+                    .setPositiveButton("确定", (di, which) -> settleTabDialog(tab, true, input.getText().toString()))
+                    .setNegativeButton("取消", (di, which) -> settleTabDialog(tab, false, null));
+        } else {
+            b.setPositiveButton("确定", (di, which) -> settleTabDialog(tab, true, null))
+                    .setNegativeButton("取消", (di, which) -> settleTabDialog(tab, false, null));
+        }
+        try {
+            tab.dialogUi = b.show();
+        } catch (Exception e) {
+            settleTabDialog(tab, false, null);
+        }
+    }
+
+    /** 结算某标签未决的网页对话框；ok=false 时若有 prompt 文本则带回，同一 JsResult 只结算一次。 */
+    private void settleTabDialog(TabEntry tab, boolean ok, String promptValue) {
+        JsResult pending = tab.pendingDialog;
+        tab.pendingDialog = null;
+        if (pending == null) return;
+        settleTabDialogUi(tab);
+        try {
+            if (ok && pending instanceof JsPromptResult && tab.pendingDialogIsPrompt) {
+                ((JsPromptResult) pending).confirm(promptValue == null ? "" : promptValue);
+            } else if (ok) {
+                pending.confirm();
+            } else {
+                pending.cancel();
+            }
+        } catch (Exception ignored) {
+            // JsResult 已被 WebView 侧回收：不再二次结算
+        }
+        tab.pendingDialogIsPrompt = false;
+        tab.pendingDialogDefault = null;
+    }
+
+    private void settleTabDialogUi(TabEntry tab) {
+        if (tab.dialogUi != null) {
+            try { tab.dialogUi.dismiss(); } catch (Exception ignored) {}
+            tab.dialogUi = null;
+        }
+    }
+
+    /** 切换标签 / 折叠 / 关闭前调用：旧标签的未决网页对话框按取消各结算一次。 */
+    private void settleAllDialogsExcept(TabEntry keep) {
+        for (TabEntry t : tabs) {
+            if (t != keep) settleTabDialog(t, false, null);
+        }
+    }
+
     private void pushConsole(String msg) {
         recentConsole.add(msg.length() > 180 ? msg.substring(0, 180) : msg);
         while (recentConsole.size() > 12) recentConsole.remove(0);
@@ -613,6 +728,8 @@ final class BrowserEngine {
 
     private void recoverCrashedTab(TabEntry tab) {
         String lastUrl = tab.url;
+        // 渲染进程崩溃后 WebView 已不可用，未决对话框按取消结算一次
+        settleTabDialog(tab, false, null);
         WebView old = tab.web;
         detachFromParent(old);
         try { old.destroy(); } catch (Exception ignored) {}
@@ -649,7 +766,10 @@ final class BrowserEngine {
 
     private void switchToTab(int idx) {
         if (idx < 0 || idx >= tabs.size()) return;
+        // 1C-1 切页只结算一次：离开的标签若有未决网页对话框，按取消结算
+        settleAllDialogsExcept(tabs.get(idx));
         activeTabIndex = idx;
+        bumpNavSeq(); // 2D 切签导致地址变化，也递增导航序号
         mountActiveWebView();
         refreshBarTitle();
         refreshTabIndicator();
@@ -659,12 +779,15 @@ final class BrowserEngine {
         if (idx < 0 || idx >= tabs.size()) return;
         if (tabs.size() == 1) {
             WebView w = tabs.get(0).web;
+            settleTabDialog(tabs.get(0), false, null);
             w.loadUrl("about:blank");
             tabs.get(0).url = "";
             tabs.get(0).title = "";
             return;
         }
         TabEntry removed = tabs.remove(idx);
+        // 1C-1 关页只结算一次：被关标签的未决对话框按取消结算
+        settleTabDialog(removed, false, null);
         detachFromParent(removed.web);
         try {
             removed.web.loadUrl("about:blank");
@@ -685,9 +808,9 @@ final class BrowserEngine {
     private void mountActiveWebView() {
         WebView w = activeWeb();
         if (w == null) return;
-        // 清理其余标签的挂接，避免多层重叠
+        // 清理其余标签的挂接，避免多层重叠（后台巡检标签留 in backgroundHost，不影响加载）
         for (TabEntry t : tabs) {
-            if (t.web != w) detachFromParent(t.web);
+            if (t.web != w && t.web.getParent() != backgroundHost) detachFromParent(t.web);
         }
         if ("collapsed".equals(mode)) {
             if (w.getParent() != offscreenHost) {
@@ -1047,6 +1170,8 @@ final class BrowserEngine {
     void destroy() {
         exitVideoFullscreen();
         releaseManualLandscape();
+        // 1C-1 销毁只结算一次：所有未决网页对话框按取消结算后销毁
+        settleAllDialogsExcept(null);
         for (TabEntry t : tabs) {
             try {
                 detachFromParent(t.web);
@@ -1055,6 +1180,7 @@ final class BrowserEngine {
             } catch (Exception ignored) {}
         }
         tabs.clear();
+        encodeExecutor.shutdownNow();
     }
 
     private void exitVideoFullscreen() {
@@ -1105,6 +1231,9 @@ final class BrowserEngine {
         return d > 0 ? Math.round(px / d) : px;
     }
 
+    /** 2D 导航序号：每次当前标签的导航/切签递增，browser-layout 带给前端过滤迟到地址回报。 */
+    private int navSeq;
+
     private void emitLayoutReserve(int reservePx) {
         if (events == null) return;
         try {
@@ -1114,11 +1243,18 @@ final class BrowserEngine {
                 o.put("workspace", true);
                 TabEntry current = activeTab();
                 if (current != null) o.put("url", current.url);
+                // 2D 迟到回调过滤：带上导航序号，前端只接受更新的导航地址
+                o.put("navSeq", navSeq);
             }
             o.put("reserveTopDp", Math.max(0, pxToDp(reservePx)));
             events.emit(Events.BROWSER_LAYOUT, o);
         } catch (Exception ignored) {
         }
+    }
+
+    /** 当前标签发生导航（或切签导致地址变化）时递增导航序号。 */
+    private void bumpNavSeq() {
+        navSeq++;
     }
 
     private static boolean isLoopbackHost(String host) {
@@ -1197,7 +1333,14 @@ final class BrowserEngine {
                 layoutWorkspace();
             }
         } else if ("workspace".equals(mode) && activeWeb() != null) {
+            // 3) 隐藏/被遮挡的工作区禁止操作：前端撤销 viewport（workspaceRect 为空）说明工作区不可见，
+            // 此时不再接受导航/切标签操作，避免碰主窗口旧矩形上的内容。
+            if (workspaceRect.isEmpty()) {
+                cb.fail(NativeActions.UNAVAILABLE, "工作区当前不可见（被遮挡或已隐藏），请先回到浏览器页签再操作");
+                return;
+            }
             WebView w = activeWeb();
+            bumpNavSeq(); // 2D 工作区导航（reload/back/forward/next）也递增导航序号
             switch (op) {
                 case "reload": w.reload(); break;
                 case "back": if (w.canGoBack()) w.goBack(); break;
@@ -1242,6 +1385,8 @@ final class BrowserEngine {
         if ("hide".equals(mode)) {
             exitVideoFullscreen();
             setMoreOpen(false);
+            // 1C-1 关闭浏览器：未决网页对话框按取消各结算一次
+            settleAllDialogsExcept(null);
             shell.setVisibility(View.GONE);
             collapsedOrb.setVisibility(View.GONE);
             WebView w = activeWeb();
@@ -1262,6 +1407,8 @@ final class BrowserEngine {
 
         if ("collapsed".equals(mode)) {
             // 折叠态改为 46dp 可拖拽贴边悬浮球（零占行，WebView 在 1280x800 离屏容器中完整运行）
+            // 1C-1 进入后台折叠：未决网页对话框按取消结算，后台不代替用户确认
+            settleAllDialogsExcept(null);
             moreOpen = false;
             moreBar.setVisibility(View.GONE);
             shell.setVisibility(View.GONE);
@@ -1591,6 +1738,7 @@ final class BrowserEngine {
                     .put("mode", mode)
                     .put("desktopUa", desktopUa)
                     .put("landscape", isLandscape)
+                    .put("navSeq", navSeq)
                     .put("loading", t != null && t.loading)
                     .put("tabCount", tabs.size())
                     .put("activeTab", activeTabIndex)
@@ -1702,6 +1850,11 @@ final class BrowserEngine {
                 cb.fail(NativeActions.BAD_REQUEST, "安全限制：内置浏览器不允许访问本地环回地址");
                 return;
             }
+            // 1C-2 后台巡检（browser_watch）：独立后台标签静默提取，不折叠前台、不抢占当前标签/UA/焦点。
+            if (args.optBoolean("backgroundTab", false)) {
+                openBackgroundTabAndExtract(url, cb);
+                return;
+            }
             // 默认电脑模式（除非显式传 ua="mobile"）
             boolean wantDesktop = !args.has("ua") || !"mobile".equalsIgnoreCase(args.optString("ua", "desktop"));
             if (wantDesktop != desktopUa) {
@@ -1737,6 +1890,7 @@ final class BrowserEngine {
             cur.loading = true;
             cur.lastError = "";
             cur.url = url;
+            bumpNavSeq(); // 2D 打开新网址也是一次导航
             w.loadUrl(url);
 
             waitReadyThen(4800, () -> evalJson(INSPECT_JS_FN + "({})", new NativeActions.Callback() {
@@ -1757,6 +1911,63 @@ final class BrowserEngine {
             }));
         } catch (Exception e) {
             cb.fail(NativeActions.FAILED, "打开网页失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 1C-2 后台巡检专用（browser_watch）：创建独立离屏标签静默加载并提取正文，全程不动前台：
+     * - 不切当前标签（新标签不激活）、不改前台 UA（后台标签独立 UA）、不改模式/焦点/未提交表单；
+     * - 没有空闲标签容量时返回「占用」错误，不驱逐用户标签、不折叠前台。
+     */
+    private void openBackgroundTabAndExtract(String url, NativeActions.Callback cb) {
+        if (tabs.size() >= MAX_TABS) {
+            cb.fail(NativeActions.UNAVAILABLE, "前台浏览器正被用户使用，暂无空闲后台标签（" + MAX_TABS + " 个标签已满）");
+            return;
+        }
+        final TabEntry bg = createNewTab(null, false);
+        // 后台标签独立 UA（默认桌面）：不碰全局 desktopUa，也就不改前台标签的 UA
+        bg.web.getSettings().setUserAgentString(DESKTOP_UA);
+        // 挂独立离屏容器：不占 offscreenHost（折叠态活跃页专用）、不激活、不抢焦点
+        detachFromParent(bg.web);
+        backgroundHost.addView(bg.web, new FrameLayout.LayoutParams(OFFSCREEN_W, OFFSCREEN_H));
+        final int bgId = bg.id;
+        final Runnable extract = () -> evalJsonOn(bg.web, INSPECT_JS_FN + "({})", new NativeActions.Callback() {
+            @Override
+            public void ok(JSONObject snap) {
+                closeBackgroundTab(bgId);
+                try {
+                    cb.ok(snap.put("backgroundTab", true));
+                } catch (Exception e) {
+                    cb.ok(snap);
+                }
+            }
+            @Override
+            public void fail(String code, String message) {
+                closeBackgroundTab(bgId);
+                cb.fail(code, message);
+            }
+        });
+        AtomicBoolean fired = new AtomicBoolean(false);
+        Runnable fire = () -> {
+            if (fired.compareAndSet(false, true)) extract.run();
+        };
+        bg.readyCallback = fire;
+        main.postDelayed(fire, 9000); // 超时兜底：加载不完成也只结算一次
+        bg.loading = true;
+        bg.url = url;
+        bg.web.loadUrl(url);
+    }
+
+    /** 关闭后台巡检标签：只按 id 定位；若已被前台接管则不动。 */
+    private void closeBackgroundTab(int tabId) {
+        for (int i = 0; i < tabs.size(); i++) {
+            TabEntry t = tabs.get(i);
+            if (t.id == tabId) {
+                if (i == activeTabIndex) return; // 已被前台接管：保留
+                t.readyCallback = null;
+                closeTabAt(i);
+                return;
+            }
         }
     }
 
@@ -1784,6 +1995,7 @@ final class BrowserEngine {
             }
             String op = args.optString("op", "reload");
             setAiStatus("导航 " + op);
+            bumpNavSeq(); // 2D 目标标签+导航序号：晚到的旧导航回报不得改写当前地址
             if ("back".equals(op) && w.canGoBack()) w.goBack();
             else if ("forward".equals(op) && w.canGoForward()) w.goForward();
             else if ("reload".equals(op)) w.reload();
@@ -2244,8 +2456,12 @@ final class BrowserEngine {
             return;
         }
         String url = w.getUrl() == null ? "" : w.getUrl();
+        // 3) 隐藏/被遮挡的工作区禁止从主窗口旧矩形取截图：
+        // workspace 模式下只有 workspaceRect 有效（前端刚提交过可见矩形）才允许 PixelCopy 主窗口；
+        // 否则（前端已撤销 viewport / 工作区被遮挡或隐藏）只能走离屏 draw(Canvas)，绝不用主窗口矩形。
+        boolean workspaceVisible = !"workspace".equals(mode) || !workspaceRect.isEmpty();
         // 可见态在 Android 8+ 优先走 PixelCopy，彻底解决硬件加速视频/WebGL 黑屏；折叠离屏态走 draw(Canvas)
-        if (!"collapsed".equals(mode) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity.getWindow() != null) {
+        if (workspaceVisible && !"collapsed".equals(mode) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity.getWindow() != null) {
             int[] loc = new int[2];
             w.getLocationInWindow(loc);
             int width = w.getWidth();
@@ -2282,26 +2498,37 @@ final class BrowserEngine {
         }
     }
 
+    /** 第 5 批热点：缩放/JPEG/Base64 移出主线程，在后台编码线程完成后回主线程回调（只结算一次）。 */
     private void encodeAndReturnBitmap(Bitmap raw, String url, NativeActions.Callback cb) {
-        try {
-            int maxW = 1080;
-            Bitmap scaled = raw.getWidth() > maxW
-                    ? Bitmap.createScaledBitmap(raw, maxW, Math.max(1, Math.round(raw.getHeight() * (maxW / (float) raw.getWidth()))), true)
-                    : raw;
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            scaled.compress(Bitmap.CompressFormat.JPEG, 78, bos);
-            if (scaled != raw) scaled.recycle();
-            raw.recycle();
-            String b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
-            cb.ok(new JSONObject().put("mime", "image/jpeg").put("data", b64).put("url", url).put("desktopUa", desktopUa));
-        } catch (Exception e) {
-            try { raw.recycle(); } catch (Exception ignored) {}
-            cb.fail(NativeActions.FAILED, "浏览器截图编码失败：" + e.getMessage());
-        }
+        AtomicBoolean done = new AtomicBoolean(false);
+        encodeExecutor.execute(() -> {
+            try {
+                int maxW = 1080;
+                Bitmap scaled = raw.getWidth() > maxW
+                        ? Bitmap.createScaledBitmap(raw, maxW, Math.max(1, Math.round(raw.getHeight() * (maxW / (float) raw.getWidth()))), true)
+                        : raw;
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                scaled.compress(Bitmap.CompressFormat.JPEG, 78, bos);
+                if (scaled != raw) scaled.recycle();
+                raw.recycle();
+                String b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+                JSONObject out = new JSONObject()
+                        .put("mime", "image/jpeg").put("data", b64).put("url", url).put("desktopUa", desktopUa);
+                if (done.compareAndSet(false, true)) main.post(() -> cb.ok(out));
+            } catch (Exception e) {
+                try { raw.recycle(); } catch (Exception ignored) {}
+                String msg = e.getMessage() == null ? "unknown" : e.getMessage();
+                if (done.compareAndSet(false, true)) main.post(() -> cb.fail(NativeActions.FAILED, "浏览器截图编码失败：" + msg));
+            }
+        });
     }
 
     private void evalJson(String js, NativeActions.Callback cb) {
-        WebView w = activeWeb();
+        evalJsonOn(activeWeb(), js, cb);
+    }
+
+    /** 在指定 WebView 上执行观察脚本（后台巡检标签不经过 activeWeb）。 */
+    private void evalJsonOn(WebView w, String js, NativeActions.Callback cb) {
         if (w == null) {
             cb.fail(NativeActions.UNAVAILABLE, "内置浏览器未就绪");
             return;

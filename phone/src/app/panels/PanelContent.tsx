@@ -630,6 +630,8 @@ export interface PanelContentProps {
   height?: number;
   maxHeight?: number;
   fullscreen?: boolean;
+  /** 宿主可见性（收起/隐藏时 false）：面板暂停展示轮询，实例保留不卸载（第 2 批可见性契约） */
+  visible?: boolean;
   onSetFullscreen?: (on: boolean) => void;
   pluginMode?: PluginViewMode;
   onPluginModeChange?: (mode: PluginViewMode) => void;
@@ -646,6 +648,7 @@ export function PanelContent({
   height,
   maxHeight,
   fullscreen = false,
+  visible = true,
   onSetFullscreen,
   pluginMode,
   onPluginModeChange,
@@ -670,7 +673,7 @@ export function PanelContent({
         {panelId === 'browser' && <LazyBrowserPanel />}
         {panelId === 'recorder' && <LazyRecorderPanel />}
         {panelId === 'files' && <LazyTempFilesPanel />}
-        {PHONE_FULL && panelId === 'terminal' && LazyTerminalPanel ? <LazyTerminalPanel initialData={initRecord} /> : null}
+        {PHONE_FULL && panelId === 'terminal' && LazyTerminalPanel ? <LazyTerminalPanel initialData={initRecord} visible={visible} /> : null}
         {panelId === 'phone' && <LazyPhoneControlPanel initialData={initRecord} />}
         {panelId === 'ledger' && <LazyLedgerPanel />}
         {panelId === 'map' && <LazyMapTransitPanel />}

@@ -13,6 +13,7 @@ import { PanelContent, PluginPanelView, type PluginViewMode } from './panels/Pan
 import { BUILTIN_PANELS, HUB_BUILTIN_PANELS, PANEL_CATEGORIES, type BuiltinPanelMeta } from './panels/registry.ts';
 import type { StageDockPos } from '../core/settings.ts';
 import { useFullscreenLayer } from './useFullscreenLayer.ts';
+import { useOverlay } from './useOverlay.ts';
 import { Icon, IconButton } from './ui.tsx';
 
 export { PluginPanelView };
@@ -46,6 +47,10 @@ export function PanelHub(): React.JSX.Element | null {
 
   const stageRef = useRef<HTMLDivElement>(null);
   const fs = useFullscreenLayer(stageRef);
+  // 2C：工作台上拉面板与停靠/管理菜单纳入统一浮层登记——Esc/遮罩只关栈顶
+  const hubOverlay = useOverlay(open, () => app.closePanelHub(), 'sheet');
+  const dockBarOverlay = useOverlay(dockBarOpen, () => setDockBarOpen(false), 'popover');
+  const manageOverlay = useOverlay(manageOpen, () => setManageOpen(false), 'popover');
 
   const uiPlugins = useMemo(() => plugins.filter((p) => !!p.uiPath), [plugins]);
   const byId = useMemo(() => new Map(BUILTIN_PANELS.map((p) => [p.id, p])), []);
@@ -82,12 +87,7 @@ export function PanelHub(): React.JSX.Element | null {
       setEditingPins(false);
       return;
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !fs.fullscreen) app.closePanelHub();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, fs.fullscreen]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -121,8 +121,13 @@ export function PanelHub(): React.JSX.Element | null {
       return;
     }
     if (app.state.page === 'chat' && (id === 'browser' || window.innerWidth > window.innerHeight)) {
-      app.openWorkspacePanel(id);
-      app.closePanelHub();
+      // 2A：工具选择器直达工作区宿主；打不开的面板给出原因，不静默成功
+      const opened = app.openWorkspacePanel(id);
+      if (opened.ok) {
+        app.closePanelHub();
+        return;
+      }
+      app.toast(opened.reason ?? '面板不可用', 'error');
       return;
     }
     app.setActivePanel(id);
@@ -216,7 +221,7 @@ export function PanelHub(): React.JSX.Element | null {
   const isPluginFill = Boolean(activePlugin && pluginMode === 'run');
 
   return (
-    <div className="pp-sheet-backdrop" onClick={() => app.closePanelHub()} role="presentation">
+    <div className="pp-sheet-backdrop" onClick={() => (fs.fullscreen ? undefined : hubOverlay.requestClose())} role="presentation">
       <div
         className="pp-sheet pp-panelhub"
         role="dialog"
@@ -467,7 +472,7 @@ export function PanelHub(): React.JSX.Element | null {
                       className={`pp-mini-btn${isDockedHere || dockBarOpen ? ' on' : ''}`}
                       data-testid="panel-hub-dock-btn"
                       onClick={() => {
-                        setDockBarOpen((v) => !v);
+                        dockBarOverlay.open ? dockBarOverlay.requestClose() : setDockBarOpen(true);
                         setManageOpen(false);
                       }}
                     >
@@ -481,7 +486,8 @@ export function PanelHub(): React.JSX.Element | null {
                       data-testid="panel-hub-workspace-btn"
                       onClick={() => {
                         app.closePanelHub();
-                        app.openWorkspacePanel(activePanelId, panelProps ?? undefined);
+                        const opened = app.openWorkspacePanel(activePanelId, panelProps ?? undefined);
+                        if (!opened.ok) app.toast(opened.reason ?? '面板不可用', 'error');
                       }}
                     >
                       悬浮
@@ -494,7 +500,7 @@ export function PanelHub(): React.JSX.Element | null {
                       data-testid="panel-hub-manage-btn"
                       aria-label="管理插件"
                       onClick={() => {
-                        setManageOpen((v) => !v);
+                        manageOverlay.open ? manageOverlay.requestClose() : setManageOpen(true);
                         setDockBarOpen(false);
                       }}
                     >

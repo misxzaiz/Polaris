@@ -18,12 +18,22 @@ import { PanelContent } from './panels/PanelContent.tsx';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { useLandscape } from './useLandscape.ts';
+import { useOverlay } from './useOverlay.ts';
+import { setWorkspacePanelVisible } from './usePanelVisible.ts';
 import { Icon, IconButton } from './ui.tsx';
 
 const ORB_SIZE = 46;
 const ORB_TUCK_MS = 2500;
 const ORB_TUCK_RATIO = 0.35;
 const ORB_POS_KEY = 'polaris-phone.workspace-orb.pos.v1';
+/** 悬浮窗/悬浮球底部安全余量（导航手势区），替代旧的固定 116px 硬避让 */
+const BOTTOM_MARGIN = 12;
+
+/** 可视区域底部（含软键盘收缩后的 visualViewport），代替「innerHeight - 116」式硬编码避让 */
+function viewportBottom(): number {
+  if (typeof window === 'undefined') return 844;
+  return window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : window.innerHeight;
+}
 
 function screenBounds(): { left: number; right: number; top: number; bottom: number; width: number; height: number } {
   const rect = typeof document !== 'undefined' ? document.querySelector('.pp-screen')?.getBoundingClientRect() : undefined;
@@ -82,6 +92,9 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
   );
   const [orbTucked, setOrbTucked] = useState(false);
 
+  // 工作区更多操作菜单纳入统一浮层登记：仅栈顶消费 Esc/返回键，防误关下层（2C）
+  const menuOverlay = useOverlay(menu, () => setMenu(false), 'workspace-menu');
+
   const posRef = useRef(pos);
   const sizeRef = useRef(size);
   // 旋转和键盘只限制当前显示尺寸，不能把临时高度当成用户缩放后的偏好。
@@ -107,15 +120,16 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     let previousWidth = window.innerWidth;
     const sync = (): void => {
       const b = screenBounds();
+      const bottom = viewportBottom();
       const preferred = preferredSize.current ?? { w: Math.min(540, b.width * 0.92), h: b.height * 0.68 };
       const nextSize = {
         w: Math.round(Math.min(b.width - 16, Math.max(220, preferred.w))),
-        h: Math.round(Math.min(Math.max(144, b.height - 172), preferred.h)),
+        h: Math.round(Math.min(Math.max(144, bottom - b.top - 56), preferred.h)),
       };
       setSize(nextSize);
       setPos((p) => ({
         x: preferredSize.current ? Math.max(b.left + 8, Math.min(b.right - nextSize.w - 8, p.x)) : Math.round(b.left + (b.width - nextSize.w) / 2),
-        y: Math.max(b.top + 56, Math.min(b.bottom - nextSize.h - 116, p.y)),
+        y: Math.max(b.top + 56, Math.min(bottom - nextSize.h - BOTTOM_MARGIN, p.y)),
       }));
       const width = window.innerWidth, height = window.innerHeight;
       const oldWidth = previousWidth;
@@ -125,9 +139,11 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     sync();
     window.addEventListener('resize', sync);
     window.addEventListener('orientationchange', sync);
+    window.visualViewport?.addEventListener('resize', sync);
     return () => {
       window.removeEventListener('resize', sync);
       window.removeEventListener('orientationchange', sync);
+      window.visualViewport?.removeEventListener('resize', sync);
     };
   }, []);
 
@@ -145,6 +161,12 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     tuckTimerRef.current = window.setTimeout(() => setOrbTucked(true), ORB_TUCK_MS);
     return () => window.clearTimeout(tuckTimerRef.current);
   }, [state.open, state.collapsed, orbPos]);
+
+  // 可见性契约（2E）：收起/隐藏 = 实例保活但不可见，广播给 usePanelVisible 消费方暂停展示轮询
+  useEffect(() => {
+    setWorkspacePanelVisible(state.open && !state.collapsed);
+    return () => setWorkspacePanelVisible(true);
+  }, [state.open, state.collapsed]);
 
   if (!state.tabs.length) return null;
 
@@ -165,9 +187,10 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     const drag = dragRef.current;
     if (!drag) return;
     const b = screenBounds();
+    const bottom = viewportBottom();
     const next = {
       x: Math.round(Math.max(b.left + 8, Math.min(b.right - drag.w - 8, event.clientX - drag.dx))),
-      y: Math.round(Math.max(b.top + 56, Math.min(b.bottom - drag.h - 116, event.clientY - drag.dy))),
+      y: Math.round(Math.max(b.top + 56, Math.min(bottom - drag.h - BOTTOM_MARGIN, event.clientY - drag.dy))),
     };
     posRef.current = next;
     setPos(next);
@@ -200,9 +223,10 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
     const resize = resizeRef.current;
     if (!resize) return;
     const b = screenBounds();
+    const bottom = viewportBottom();
     const next = {
       w: Math.round(Math.max(220, Math.min(b.right - resize.left - 8, resize.sw + event.clientX - resize.sx))),
-      h: Math.round(Math.max(200, Math.min(b.bottom - resize.top - 116, resize.sh + event.clientY - resize.sy))),
+      h: Math.round(Math.max(200, Math.min(bottom - resize.top - BOTTOM_MARGIN, resize.sh + event.clientY - resize.sy))),
     };
     preferredSize.current = next;
     sizeRef.current = next;
@@ -331,7 +355,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
           </div>
         </div>
         {menu && (
-          <div className="pp-workspace-options" onKeyDown={(e) => { if (e.key === 'Escape') setMenu(false); }}>
+          <div className="pp-workspace-options" onKeyDown={(e) => { if (e.key === 'Escape') menuOverlay.requestClose(); }}>
             <button type="button" onClick={() => { setMenu(false); setFullscreen(!fullscreen); }}>{fullscreen ? '退出全屏' : '全屏显示'}</button>
             {isLandscape && <button type="button" onClick={() => { setMenu(false); setFullscreen(false); app.setWorkspacePanelMode(isRightMode ? 'floating' : 'right'); }}>{isRightMode ? '转为悬浮窗' : '停靠右侧'}</button>}
             <button type="button" onClick={() => { setMenu(false); app.openPanelHub(); }}>添加工具</button>
@@ -355,6 +379,7 @@ export function FloatingWorkspaceHost(): React.JSX.Element | null {
                   panelId={tab.panelId}
                   initialData={tab.initialData}
                   surface={isRightMode ? 'hub' : 'dock'}
+                  visible={state.open && !isCollapsed && tab.panelId === activeTab.panelId}
                   height={isRightMode || fullscreen ? bodyHeight || undefined : size.h - 42}
                   maxHeight={isRightMode || fullscreen ? undefined : size.h - 42}
                 />

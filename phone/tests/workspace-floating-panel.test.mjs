@@ -83,7 +83,7 @@ test('workspace mode and ratio persist through settings and switching', async ()
   const controller = new AppController();
   await controller.init(new MemoryRepo(), kv);
 
-  assert.equal(controller.state.settings.ui.workspaceMode, 'floating');
+  assert.equal(controller.state.settings.ui.workspaceMode, 'auto', '默认偏好 auto：现场宽度决定宿主');
   assert.equal(controller.state.settings.ui.workspaceRatio, 0.38);
 
   controller.openWorkspacePanel('map');
@@ -192,6 +192,8 @@ test('native workspace viewport keeps layout messages ordered and has no indepen
   assert.equal(calls[0].data.workspace, true);
   const box = { left: 0.6, top: 0.3, right: 1, bottom: 1 };
   controller.updateBrowserViewport(box);
+  await Promise.resolve(); // 视口几何经微任务合帧提交，先冲刷可见矩形再隐藏
+  await Promise.resolve();
   controller.updateBrowserViewport(null);
   assert.equal(calls[1].name, 'browser.viewport');
   assert.equal(calls[1].data.left, box.left);
@@ -218,13 +220,15 @@ test('landscape opens workspace as right pane and orientation realigns mode', as
   try {
     await controller.init(new MemoryRepo(), memKv());
 
-    // 竖屏打开：沿用用户宿主设置（默认 floating）
+    // 竖屏打开：auto 偏好 + 可用宽度不足 → floating
     globalThis.window.innerWidth = 390;
     globalThis.window.innerHeight = 844;
     controller.openWorkspacePanel('map');
     assert.equal(controller.state.workspacePanel.mode, 'floating', '竖屏默认悬浮窗');
 
     // 竖→横旋转对账：悬浮升级为右栏
+    globalThis.window.innerWidth = 844;
+    globalThis.window.innerHeight = 390;
     controller.alignWorkspacePanelToOrientation(true);
     assert.equal(controller.state.workspacePanel.mode, 'right', '横屏旋转后升级为固定右侧栏');
     assert.equal(controller.state.workspacePanel.tabs.length, 1, '旋转升级不销毁页签');

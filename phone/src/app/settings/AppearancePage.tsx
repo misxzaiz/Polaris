@@ -179,10 +179,11 @@ export function AppearancePage(): React.JSX.Element {
       {/* 快捷悬浮球 */}
       <div className="pp-card pp-stack">
         <div className="pp-card-title">工具工作区</div>
-        <div className="pp-muted pp-small">从工作台选择面板后，可以固定在右侧栏，或转为可自由移动的悬浮窗；折叠后实例持续保活。</div>
+        <div className="pp-muted pp-small">从工作台选择面板后，可以固定在右侧栏，或转为可自由移动的悬浮窗；默认跟随屏幕可用宽度自动决定，折叠后实例持续保活。</div>
         <Field label="工作区宿主">
           <div className="pp-seg">
             {([
+              ['auto', '自动（跟随宽度）'],
               ['floating', '可移动悬浮窗'],
               ['right', '固定右侧栏'],
             ] as Array<[typeof settings.ui.workspaceMode, string]>).map(([mode, label]) => (

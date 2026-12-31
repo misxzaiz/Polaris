@@ -6,6 +6,7 @@
  * - 支持隐藏顶栏沉浸模式（右上角保留半透明「退出」胶囊）。
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { registerOverlay, unregisterOverlay } from './useOverlay.ts';
 
 type ExitFn = () => void;
 
@@ -108,6 +109,9 @@ export function useFullscreenLayer(
     const popHandler: ExitFn = () => exitInternal(true);
     fsExitStack.push(popHandler);
 
+    // 2C：全屏层纳入统一浮层登记，Esc/返回只消费顶层，且与其他 Sheet/菜单互不误关
+    const overlayEntry = registerOverlay('fullscreen', () => exitInternal(false));
+
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -119,6 +123,7 @@ export function useFullscreenLayer(
       const idx = fsExitStack.lastIndexOf(popHandler);
       if (idx >= 0) fsExitStack.splice(idx, 1);
       window.removeEventListener('keydown', onKey, true);
+      unregisterOverlay(overlayEntry.id);
     };
   }, [fullscreen, exitInternal]);
 

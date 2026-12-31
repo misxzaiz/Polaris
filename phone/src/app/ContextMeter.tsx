@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { app, type SessionCtxInsight } from './controller.ts';
 import { useStore } from './store.ts';
+import { useOverlay } from './useOverlay.ts';
 import { resolveActiveModel } from '../core/settings.ts';
 import { DEFAULT_CTX_POLICY } from '../core/context-compact.ts';
 import { formatTokenCount } from '../core/model-catalog.ts';
@@ -41,6 +42,8 @@ export function ContextMeter(): React.JSX.Element {
   const storeOpen = useStore(app.store, (s) => s.contextMeterOpen);
   const orbRef = useRef<HTMLButtonElement>(null);
   const [drawerPos, setDrawerPos] = useState<{ left: number; bottom: number; width: number; maxHeight: number } | null>(null);
+  // 2C：上下文详情浮层纳入统一登记——Esc 只关栈顶，遮罩点击同源
+  const overlay = useOverlay(storeOpen, () => closeDrawer(), 'context-detail');
 
   const curMeta = sessions.find((s) => s.id === sessionId);
   const resolved = useMemo(
@@ -112,16 +115,11 @@ export function ContextMeter(): React.JSX.Element {
       const next = computePos();
       if (next) setDrawerPos(next);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeDrawer();
-    };
     window.addEventListener('resize', onResize);
-    window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('resize', onResize);
-      window.removeEventListener('keydown', onKey);
     };
-  }, [drawerPos, computePos, closeDrawer]);
+  }, [drawerPos, computePos]);
 
   const pctNum = Math.min(100, Math.max(0, Math.round(ctx.percent * 100)));
   const tone = ctx.percent >= 0.9 ? 'danger' : ctx.percent >= ctx.policy.threshold ? 'warn' : 'ok';
@@ -173,7 +171,7 @@ export function ContextMeter(): React.JSX.Element {
       {drawerPos &&
         createPortal(
           <>
-            <div className="pp-ctx-mask" onClick={closeDrawer} aria-hidden="true" />
+            <div className="pp-ctx-mask" onClick={() => overlay.requestClose()} aria-hidden="true" />
             <div
               className="pp-ctx-popover"
               role="dialog"

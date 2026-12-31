@@ -11,6 +11,7 @@ import { FloatingOrbs } from './FloatingOrbs.tsx';
 import { VoiceFlowOrb } from './VoiceFlowOrb.tsx';
 import { TranslateOverlay } from './TranslateOverlay.tsx';
 import { handleFullscreenPopstate } from './useFullscreenLayer.ts';
+import { consumeTopOverlayOnBack, useOverlay } from './useOverlay.ts';
 import { Button, Icon, relativeTime, Sheet } from './ui.tsx';
 
 const LazyPanelHub = lazy(() => import('./PanelHub.tsx').then((m) => ({ default: m.PanelHub })));
@@ -281,6 +282,9 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     const onPop = (): void => {
       if (handleFullscreenPopstate()) return;
+      // 2C：返回键优先关闭统一浮层登记栈顶（工作区菜单/上下文详情/确认框等局部浮层），
+      // 只消费顶层一层；没有登记浮层时走下面的整页路由链。
+      if (consumeTopOverlayOnBack()) return;
       if (app.state.quickTranslate) {
         app.closeQuickTranslate();
         return;
@@ -368,6 +372,8 @@ export function App(): React.JSX.Element {
 function SandboxDialog(): React.JSX.Element | null {
   const dlg = useStore(app.store, (s) => s.sandboxDialog);
   const [val, setVal] = useState('');
+  // 2C：确认/输入对话框纳入统一浮层登记——Esc/返回只关栈顶，关闭恢复焦点
+  const overlay = useOverlay(Boolean(dlg), () => app.resolveSandboxDialog(dlg?.kind === 'confirm' ? false : null), 'dialog');
 
   useEffect(() => {
     setVal('');
@@ -378,7 +384,7 @@ function SandboxDialog(): React.JSX.Element | null {
   const confirm = (): void => app.resolveSandboxDialog(dlg.kind === 'confirm' ? true : val);
 
   return (
-    <div className="pp-dialog-backdrop" role="presentation" onClick={cancel}>
+    <div className="pp-dialog-backdrop" role="presentation" onClick={overlay.requestClose}>
       <div className="pp-dialog-card" role="dialog" aria-modal="true" aria-label={dlg.title} onClick={(e) => e.stopPropagation()}>
         <div className="pp-dialog-title">{dlg.title}</div>
         {dlg.message && <div className="pp-dialog-msg">{dlg.message}</div>}

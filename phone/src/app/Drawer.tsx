@@ -1,7 +1,8 @@
 /** 左侧抽屉（v1.3 升级版）：时间分组（置顶/今天/昨天/近7天/更早）+ 后台流式与待办状态 + 快捷停止。 */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
+import { useOverlay } from './useOverlay.ts';
 import type { SessionMeta } from '../core/types.ts';
 import { Button, Icon, IconButton, relativeTime, Sheet } from './ui.tsx';
 
@@ -49,6 +50,17 @@ export function Drawer(): React.JSX.Element | null {
   const [renameFor, setRenameFor] = useState<{ id: string; title: string } | null>(null);
   const [deleteFor, setDeleteFor] = useState<SessionTitle | null>(null);
 
+  // 2C：抽屉纳入统一浮层登记——Esc/返回只关栈顶（内层子 Sheet 自行登记在上层），关闭恢复焦点
+  const drawerOverlay = useOverlay(open, () => close(), 'drawer');
+
+  useEffect(() => {
+    if (!open) {
+      setMenuFor(null);
+      setRenameFor(null);
+      setDeleteFor(null);
+    }
+  }, [open]);
+
   const close = (): void => {
     if (history.state?.ppOverlay) history.back();
     else app.setDrawer(false);
@@ -63,7 +75,7 @@ export function Drawer(): React.JSX.Element | null {
 
   if (!open) return null;
   return (
-    <div className="pp-drawer-backdrop" onClick={close} role="presentation">
+    <div className="pp-drawer-backdrop" onClick={() => drawerOverlay.requestClose()} role="presentation">
       <nav className="pp-drawer" aria-label="会话" onClick={(e) => e.stopPropagation()}>
         <div className="pp-drawer-head">
           <span className="pp-brand">

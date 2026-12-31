@@ -9,6 +9,7 @@ import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { HUB_BUILTIN_PANELS } from './panels/registry.ts';
 import { DEFAULT_ORBS, type OrbsConfig } from '../core/settings.ts';
+import { useOverlay } from './useOverlay.ts';
 import {
   CLICK_SLOP,
   ORB_SIZE,
@@ -152,6 +153,13 @@ export function FloatingOrbs(): React.JSX.Element | null {
   const pressFired = useRef(false);
   const actListRef = useRef<HTMLDivElement>(null);
 
+  // 2C：球面板纳入统一浮层登记——Esc 只关栈顶，先关内层子操作（会话菜单/重命名/置顶操作条）
+  const dirPanelOverlay = useOverlay(openKind === 'dir', () => setOpenKind(null), 'popover');
+  const actPanelOverlay = useOverlay(openKind === 'act', () => setOpenKind(null), 'popover');
+  const menuSessionOverlay = useOverlay(Boolean(menuSessionId), () => setMenuSessionId(null), 'popover');
+  const renameOverlay = useOverlay(Boolean(renameTarget), () => setRenameTarget(null), 'popover');
+  const actLongOverlay = useOverlay(Boolean(actLongId), () => setActLongId(null), 'popover');
+
   const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
   const defaults = useMemo(() => defaultOrbPositions(vw, vh), [vw, vh]);
@@ -201,19 +209,7 @@ export function FloatingOrbs(): React.JSX.Element | null {
     },
   });
 
-  useEffect(() => {
-    if (!openKind) return;
-    const onEsc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        setMenuSessionId(null);
-        setActLongId(null);
-        setRenameTarget(null);
-        setOpenKind(null);
-      }
-    };
-    window.addEventListener('keydown', onEsc);
-    return () => window.removeEventListener('keydown', onEsc);
-  }, [openKind]);
+  // 2C：球面板的 Esc 与遮罩收起全部走统一浮层登记（仅栈顶消费；内层子操作先于面板被关）
 
   // 所有功能入口：固定操作 + 内置工作台面板 + 第三方 UI 插件
   const allActs = useMemo<ActEntry[]>(() => {
@@ -244,7 +240,6 @@ export function FloatingOrbs(): React.JSX.Element | null {
           setOpenKind(null);
           if (window.innerWidth > window.innerHeight) {
             app.openWorkspaceSettings();
-            setOpenKind(null);
             return;
           }
           app.openSettings('home');
@@ -256,7 +251,9 @@ export function FloatingOrbs(): React.JSX.Element | null {
       label: p.shortTitle,
       run: () => {
         if (window.innerWidth > window.innerHeight) {
-          app.openWorkspacePanel(p.id);
+          // 2A：入口统一走工作区宿主，打不开的面板给出原因
+          const opened = app.openWorkspacePanel(p.id);
+          if (!opened.ok) app.toast(opened.reason ?? '面板不可用', 'error');
           setOpenKind(null);
           return;
         }
@@ -271,7 +268,8 @@ export function FloatingOrbs(): React.JSX.Element | null {
         label: `${p.emoji ? `${p.emoji} ` : ''}${p.name.slice(0, 6)}`,
         run: () => {
           if (window.innerWidth > window.innerHeight) {
-            app.openWorkspacePanel(`plugin:${p.id}`);
+            const opened = app.openWorkspacePanel(`plugin:${p.id}`);
+            if (!opened.ok) app.toast(opened.reason ?? '面板不可用', 'error');
             setOpenKind(null);
             return;
           }
@@ -363,9 +361,12 @@ export function FloatingOrbs(): React.JSX.Element | null {
         <div
           className="pp-forb-scrim"
           onClick={() => {
-            setMenuSessionId(null);
-            setActLongId(null);
-            setOpenKind(null);
+            // 2C：遮罩点击走统一登记（仅栈顶消费）：内层子操作在面板之上，先被关掉
+            if (menuSessionOverlay.open) menuSessionOverlay.requestClose();
+            else if (renameOverlay.open) renameOverlay.requestClose();
+            else if (actLongOverlay.open) actLongOverlay.requestClose();
+            else if (openKind === 'dir') dirPanelOverlay.requestClose();
+            else if (openKind === 'act') actPanelOverlay.requestClose();
           }}
         />
       )}

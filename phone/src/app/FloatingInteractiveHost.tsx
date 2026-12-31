@@ -18,6 +18,7 @@ import { BUILTIN_SIM_TEMPLATES } from '../core/study-presets.ts';
 import { ALL_BUILTIN_TEMPLATES } from '../core/panel-templates.ts';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
+import { useOverlay } from './useOverlay.ts';
 import { SandboxedAppFrame } from './SandboxedAppFrame.tsx';
 import { StudyPacksView } from './StudyPacksView.tsx';
 import { Icon, IconButton, Sheet } from './ui.tsx';
@@ -26,6 +27,14 @@ const FP_ORB_SIZE = 46;
 const FP_ORB_TUCK_MS = 2500;
 const FP_ORB_TUCK_RATIO = 0.35;
 const FP_ORB_POS_KEY = 'polaris-phone.fpanel-orb.pos.v1';
+/** 底部安全余量（导航手势区），与 FloatingWorkspaceHost 共用同一避让约定，替代 116px 硬编码 */
+const FP_BOTTOM_MARGIN = 12;
+
+/** 可视区域底部（软键盘弹出时随 visualViewport 收缩），统一两宿主的避让区域（2E） */
+function viewportBottom(): number {
+  if (typeof window === 'undefined') return 844;
+  return window.visualViewport ? window.visualViewport.offsetTop + window.visualViewport.height : window.innerHeight;
+}
 
 function getScreenBounds(): { left: number; right: number; top: number; bottom: number; width: number; height: number } {
   const el = typeof document !== 'undefined' ? document.querySelector('.pp-workspace-main') : null;
@@ -82,6 +91,9 @@ export function FloatingInteractiveHost(): React.JSX.Element | null {
   const [orbTucked, setOrbTucked] = useState(false);
   const [orbMenuOpen, setOrbMenuOpen] = useState(false);
 
+  // 折叠球长按菜单纳入统一浮层登记（2C/2E）：仅栈顶消费 Esc/返回键
+  const orbMenuOverlay = useOverlay(orbMenuOpen, () => setOrbMenuOpen(false), 'popover');
+
   const posRef = useRef(pos);
   posRef.current = pos;
   const sizeRef = useRef(size);
@@ -99,12 +111,13 @@ export function FloatingInteractiveHost(): React.JSX.Element | null {
       const b = getScreenBounds();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
+      const bottom = viewportBottom();
       const w = Math.max(220, Math.min(Math.round(b.width - 16), sizeRef.current.w));
-      const h = Math.max(200, Math.min(Math.round(b.height - 176), sizeRef.current.h));
+      const h = Math.max(200, Math.min(Math.round(bottom - b.top - 56), sizeRef.current.h));
       const minX = Math.round(b.left + 8);
       const maxX = Math.max(minX, Math.round(b.right - w - 8));
       const minY = Math.round(b.top + 56);
-      const maxY = Math.max(minY, Math.round(b.bottom - h - 116));
+      const maxY = Math.max(minY, Math.round(bottom - h - FP_BOTTOM_MARGIN));
       setSize({ w, h });
       setPos({
         x: Math.max(minX, Math.min(maxX, posRef.current.x)),
@@ -114,9 +127,11 @@ export function FloatingInteractiveHost(): React.JSX.Element | null {
     };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
     };
   }, []);
 
@@ -160,10 +175,11 @@ export function FloatingInteractiveHost(): React.JSX.Element | null {
     const d = dragRef.current;
     if (!d) return;
     const b = getScreenBounds();
+    const bottom = viewportBottom();
     const minX = Math.round(b.left + 8);
     const maxX = Math.max(minX, Math.round(b.right - d.w - 8));
     const minY = Math.round(b.top + 56);
-    const maxY = Math.max(minY, Math.round(b.bottom - d.h - 116));
+    const maxY = Math.max(minY, Math.round(bottom - d.h - FP_BOTTOM_MARGIN));
     const next = {
       x: Math.round(Math.max(minX, Math.min(maxX, e.clientX - d.dx))),
       y: Math.round(Math.max(minY, Math.min(maxY, e.clientY - d.dy))),
@@ -200,8 +216,9 @@ export function FloatingInteractiveHost(): React.JSX.Element | null {
     const r = resizeRef.current;
     if (!r) return;
     const b = getScreenBounds();
+    const bottom = viewportBottom();
     const maxW = Math.max(220, Math.round(b.right - r.left - 8));
-    const maxH = Math.max(200, Math.round(b.bottom - r.top - 116));
+    const maxH = Math.max(200, Math.round(bottom - r.top - FP_BOTTOM_MARGIN));
     const next = {
       w: Math.round(Math.max(220, Math.min(maxW, r.sw + (e.clientX - r.sx)))),
       h: Math.round(Math.max(200, Math.min(maxH, r.sh + (e.clientY - r.sy)))),
@@ -319,16 +336,16 @@ export function FloatingInteractiveHost(): React.JSX.Element | null {
           </button>
           {orbMenuOpen && (
             <div className={`pp-fold-orb-menu${orbOnRight ? ' is-left' : ' is-right'}`} data-testid="floating-panel-orb-menu">
-              <button type="button" className="pp-mini-btn on" onClick={() => { setOrbMenuOpen(false); app.toggleFloatingPanelCollapsed(false); }}>
+              <button type="button" className="pp-mini-btn on" onClick={() => { orbMenuOverlay.requestClose(); app.toggleFloatingPanelCollapsed(false); }}>
                 展开面板
               </button>
-              <button type="button" className="pp-mini-btn" onClick={() => { setOrbMenuOpen(false); void app.promoteFloatingToStudio(); }}>
+              <button type="button" className="pp-mini-btn" onClick={() => { orbMenuOverlay.requestClose(); void app.promoteFloatingToStudio(); }}>
                 进演播室
               </button>
-              <button type="button" className="pp-mini-btn" onClick={() => { setOrbMenuOpen(false); app.toggleFloatingPanelCollapsed(false); setFullscreen(true); }}>
+              <button type="button" className="pp-mini-btn" onClick={() => { orbMenuOverlay.requestClose(); app.toggleFloatingPanelCollapsed(false); setFullscreen(true); }}>
                 全屏
               </button>
-              <button type="button" className="pp-mini-btn danger" onClick={() => { setOrbMenuOpen(false); app.closeFloatingInteractivePanel(); }}>
+              <button type="button" className="pp-mini-btn danger" onClick={() => { orbMenuOverlay.requestClose(); app.closeFloatingInteractivePanel(); }}>
                 关闭
               </button>
             </div>

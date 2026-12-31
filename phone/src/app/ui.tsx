@@ -2,6 +2,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { useEffect, type ReactElement } from 'react';
 import { app } from './controller.ts';
+import { useOverlay } from './useOverlay.ts';
 
 export type IconName =
   | 'menu' | 'plus' | 'send' | 'stop' | 'settings' | 'copy' | 'check' | 'x' | 'chevron' | 'down'
@@ -174,20 +175,15 @@ export function Field({ label, hint, children }: { label?: string; hint?: string
   );
 }
 
-/** 底部弹出的面板（手机上比居中对话框更好用）。 */
+/** 底部弹出的面板（手机上比居中对话框更好用）。
+ *  2C：经 useOverlay 统一登记——Esc/遮罩点击仅栈顶消费，关闭还原焦点，多 Sheet 叠开不误关下层。 */
 export function Sheet({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const overlay = useOverlay(true, onClose, 'sheet');
   useEffect(() => {
     app.clearToast();
   }, []);
   return (
-    <div className="pp-sheet-backdrop" onClick={onClose} role="presentation">
+    <div className="pp-sheet-backdrop" onClick={() => overlay.requestClose()} role="presentation">
       <div className="pp-sheet" role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
         <div className="pp-sheet-handle" aria-hidden="true" />
         <div className="pp-sheet-head">
