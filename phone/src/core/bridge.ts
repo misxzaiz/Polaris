@@ -18,6 +18,10 @@ export interface DeviceInfo {
   actions?: string[];
   /** 原生进程的纪元，每次原生服务重启都会变（见 HostEvent）。 */
   epoch?: string;
+  /** 安装包类型：full=完整版（带终端）/ light=轻量版；网页宿主缺省。 */
+  variant?: 'full' | 'light' | '';
+  /** CPU 首选 ABI（如 arm64-v8a）；网页宿主缺省。 */
+  arch?: string;
 }
 
 export interface RelayRequest {

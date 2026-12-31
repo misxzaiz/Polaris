@@ -8,6 +8,7 @@
  * 本地服务只认 WebView 自己带的会话 Cookie，其它应用连不上（见 android/ 的 LocalServer）。
  */
 import { BridgeError, type DeviceInfo, type EventCursor, type HostEvent, type NativeBridge, type RelayRequest } from '../bridge.ts';
+import { diag } from '../diagnostics.ts';
 
 /** 本地服务自己出错时用的状态码（避开上游可能返回的常规值） */
 export const RELAY_ERROR_STATUS = 580;
@@ -35,6 +36,9 @@ export function createShellBridge(cached?: DeviceInfo): NativeBridge {
   let device: DeviceInfo | null = cached ?? null;
 
   async function native<T>(action: string, args?: Record<string, unknown>): Promise<T> {
+    // 诊断 0B：只记动作名与耗时（类别白名单里是固定枚举），不记参数与返回值；
+    // 未开启时 diag.time 只是取一次时间戳，stop 时一次布尔判断，无额外开销。
+    const diagTimer = diag.time('bridge.native');
     const timeoutMs = LONG_INTERACTION_NATIVE_ACTIONS.has(action)
       ? LONG_NATIVE_TIMEOUT_MS
       : DEFAULT_NATIVE_TIMEOUT_MS;
@@ -47,6 +51,7 @@ export function createShellBridge(cached?: DeviceInfo): NativeBridge {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
+      diagTimer.stop();
       if (isTimeoutError(err)) {
         const sec = Math.round(timeoutMs / 1000);
         console.warn(`[shell-bridge] native/${action} timed out after ${sec}s`);
@@ -57,6 +62,7 @@ export function createShellBridge(cached?: DeviceInfo): NativeBridge {
     }
     const j = (await r.json().catch(() => null)) as { ok?: boolean; data?: T; error?: string; message?: string } | null;
     if (!r.ok || !j?.ok) {
+      diagTimer.stop();
       // 开发/网页预览壳未实现部分硬件动作时，优雅回落到浏览器原生 API（如震动/电量/网络/分享）
       if (j?.error === 'unsupported' && typeof navigator !== 'undefined') {
         if (action === 'vibrate' && typeof navigator.vibrate === 'function') {
@@ -83,6 +89,7 @@ export function createShellBridge(cached?: DeviceInfo): NativeBridge {
       }
       throw new BridgeError(j?.error || 'failed', j?.message || `「${action}」执行失败`, j);
     }
+    diagTimer.stop();
     return j.data as T;
   }
 

@@ -22,6 +22,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.SparseArray;
 import android.util.TypedValue;
@@ -31,6 +32,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.Choreographer;
 import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.MimeTypeMap;
@@ -95,6 +97,18 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
     private boolean retried;
     /** 默认沉浸真全屏（隐藏状态栏与底部导航栏，边缘滑动临时呼出后自动收回） */
     private boolean fullscreenEnabled = true;
+
+    // ------------------------------------------------------------ 诊断探针（第 0 批 0B，可选）
+    // 默认完全关闭；只在页面通过 diag.on/off 动作打开时才挂监听。只测主线程帧间隔，
+    // 不采集触摸坐标、文本或其它内容。见 docs/phone-experience-repair-plan.md §3。
+    private boolean diagFrameProbeOn = false;
+    private Choreographer.FrameCallback diagFrameProbe;
+    private long diagLastFrameAt = 0;
+    private long diagLastReportAt = 0;
+    /** 超过这个间隔（毫秒）记一次「忙帧」：正常 60Hz 屏一帧约 16ms，阈值远高于正常抖动 */
+    private static final long DIAG_JANK_FRAME_MS = 500;
+    /** 报告给页面的节流：连续卡顿时最多每 2 秒报一次，避免探针本身刷事件 */
+    private static final long DIAG_REPORT_THROTTLE_MS = 2000;
 
     // ------------------------------------------------------------ 生命周期
 
@@ -226,6 +240,7 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
     @Override
     protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
+        diagFrameProbeSet(false);
         ProactiveAlarmReceiver.attachEvents(null);
         PolarisKeepAliveService.attachEvents(null);
         if (events != null) events.setListener(null);
@@ -305,6 +320,12 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
             applyFullscreenMode();
             if (root != null) root.requestApplyInsets();
         });
+    }
+
+    @Override
+    public void setDiagFrameProbe(boolean on) {
+        // 仅开/关主线程帧间隔探针，不改动其它行为（体验修复计划第 0 批 0B）
+        diagFrameProbeSet(on);
     }
 
     private int nextCode() {
@@ -564,6 +585,71 @@ public class MainActivity extends Activity implements NativeActions.Host, Events
 
     private int dp(int n) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, n, getResources().getDisplayMetrics()));
+    }
+
+    // ------------------------------------------------------------ 诊断探针（可选）
+
+    /**
+     * 开/关主线程帧间隔探针（体验修复计划第 0 批 0B）。默认关。
+     * 打开后用 Choreographer 量相邻帧间隔，超过 500ms 且过了节流窗口才向页面报一次
+     * 「主线程忙帧」；页面把它记进 diag 时间线（native.frame 类别）。除间隔毫秒外不上报任何内容。
+     */
+    private void diagFrameProbeSet(boolean on) {
+        if (on == diagFrameProbeOn) return;
+        diagFrameProbeOn = on;
+        if (on) {
+            diagLastFrameAt = 0;
+            diagLastReportAt = 0;
+            diagFrameProbe = new Choreographer.FrameCallback() {
+                @Override
+                public void doFrame(long frameTimeNanos) {
+                    long now = SystemClock.uptimeMillis();
+                    if (diagLastFrameAt > 0) {
+                        long gap = now - diagLastFrameAt;
+                        if (gap > DIAG_JANK_FRAME_MS && now - diagLastReportAt >= DIAG_REPORT_THROTTLE_MS) {
+                            diagLastReportAt = now;
+                            reportDiagFrameGap(gap);
+                        }
+                    }
+                    diagLastFrameAt = now;
+                    Choreographer choreographer = diagChoreographer;
+                    if (choreographer != null) choreographer.postFrameCallback(this);
+                }
+            };
+            // setDiagFrameProbe 可能从非主线程调进来（NativeActions 的 io 线程），Choreographer 只认主线程
+            main.post(() -> {
+                try {
+                    diagChoreographer = Choreographer.getInstance();
+                } catch (Exception e) {
+                    Log.w(TAG, "帧探针初始化失败", e);
+                    diagChoreographer = null;
+                    return;
+                }
+                if (diagFrameProbe != null) diagChoreographer.postFrameCallback(diagFrameProbe);
+            });
+        } else {
+            final Choreographer choreographer = diagChoreographer;
+            final Choreographer.FrameCallback probe = diagFrameProbe;
+            if (choreographer != null && probe != null) main.post(() -> choreographer.removeFrameCallback(probe));
+            diagFrameProbe = null;
+            diagChoreographer = null;
+            diagLastFrameAt = 0;
+        }
+    }
+
+    /** 探针在用的 Choreographer（仅主线程触碰）；探针关闭时置空 */
+    private Choreographer diagChoreographer;
+
+    /** 把一次忙帧间隔报给页面（仅毫秒数；页面端默认关闭时会把这条事件丢弃） */
+    private void reportDiagFrameGap(long gapMs) {
+        main.post(() -> {
+            if (web != null && diagFrameProbeOn) {
+                String js = String.format(Locale.US,
+                        "window.dispatchEvent(new CustomEvent('polaris:diag',{detail:{category:'native.frame',ms:%d}}))",
+                        Math.max(0L, gapMs));
+                web.evaluateJavascript(js, null);
+            }
+        });
     }
 
     // ------------------------------------------------------------ WebView

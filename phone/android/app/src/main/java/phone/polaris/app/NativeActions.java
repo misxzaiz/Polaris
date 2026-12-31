@@ -94,6 +94,9 @@ final class NativeActions {
         /** 切换粘性沉浸全屏（隐藏状态栏与导航栏，边缘滑动临时呼出） */
         void setFullscreen(boolean enabled);
 
+        /** 开/关主线程帧间隔探针（第 0 批 0B，默认关；见 MainActivity.setDiagFrameProbe） */
+        void setDiagFrameProbe(boolean on);
+
         /** 轻量直推语音音量振幅给前端波形（不经过 Events 100 条环形队列） */
         void dispatchVoiceLevel(float level, boolean speaking);
     }
@@ -121,7 +124,8 @@ final class NativeActions {
                 "proactive.sync_snapshot", "proactive.drain_inbox",
                 "plugin.save", "plugin.remove", "plugin.list",
                 "backup.save", "backup.list", "backup.read", "backup.delete",
-                "backup.asset_put", "backup.asset_list", "backup.asset_get"));
+                "backup.asset_put", "backup.asset_list", "backup.asset_get",
+                "diag.on", "diag.off"));
         list.addAll(java.util.Arrays.asList(AppUpdateActions.ACTIONS));
         list.addAll(PhoneControlActions.ACTIONS);
         list.addAll(BrowserEngine.ACTIONS);
@@ -210,6 +214,19 @@ final class NativeActions {
                 cb.ok(out);
                 break;
             }
+            case "diag.on":
+            case "diag.off": {
+                // 第 0 批 0B：页面诊断开关同步控制原生主线程帧间隔探针（默认关，不采集内容）
+                final boolean on = "diag.on".equals(action);
+                host.onMain(() -> host.setDiagFrameProbe(on));
+                JSONObject out = new JSONObject();
+                try {
+                    out.put("on", on);
+                } catch (JSONException ignored) {
+                }
+                cb.ok(out);
+                break;
+            }
             case "clipboard.read": host.onMain(() -> clipboardRead(cb)); break;
             case "clipboard.write": host.onMain(() -> clipboardWrite(args, cb)); break;
             case "notify": host.onMain(() -> notifyUser(args, cb)); break;
@@ -286,6 +303,9 @@ final class NativeActions {
                     "os", "Android " + Build.VERSION.RELEASE,
                     "app", version,
                     "actions", new JSONArray(supported),
+                    // 安装包类型（light=轻量版 / full=完整版）与 CPU 首选 ABI：关于页与终端环境展示用
+                    "variant", context.getResources().getBoolean(R.bool.phone_full) ? "full" : "light",
+                    "arch", Build.SUPPORTED_ABIS == null || Build.SUPPORTED_ABIS.length == 0 ? "" : Build.SUPPORTED_ABIS[0],
                     // 原生进程的纪元：页面凭它判断「上次留下的分享文件还在不在」
                     "epoch", events.epoch);
         });

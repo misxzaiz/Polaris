@@ -1,6 +1,7 @@
 /** 设置：数据（存储健康、本机自动安全快照、手动备份导入、AI 热改配置快照回滚、清空会话）与关于。 */
 import { useEffect, useRef, useState } from 'react';
 import { formatBytes } from '../../core/temp-files.ts';
+import { diag, type DiagEntry } from '../../core/diagnostics.ts';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { Button, Icon, relativeTime, Sheet, Toggle } from '../ui.tsx';
@@ -257,9 +258,12 @@ export function AboutPage(): React.JSX.Element {
   const bridgeKind = useStore(app.store, (s) => s.bridgeKind);
   const update = useStore(app.store, (s) => s.appUpdate);
   const busy = update.status === 'checking' || update.status === 'downloading' || update.status === 'installing';
+  const [diagOn, setDiagOn] = useState(false);
+  const [diagPreview, setDiagPreview] = useState<readonly DiagEntry[] | null>(null);
 
   useEffect(() => {
     void app.checkAppUpdate();
+    setDiagOn(diag.enabled);
   }, []);
 
   const downloadButton = (
@@ -294,11 +298,23 @@ export function AboutPage(): React.JSX.Element {
       </div>
       <h2 className="pp-about-name">Polaris Phone</h2>
       <p className="pp-muted pp-center">纯手机独立运行的自演化 AI 助手——多会话并发、实时交互应用、地图出行与 AI 热部署插件。</p>
-      <dl className="pp-kv pp-card">
+      <dl className="pp-kv pp-card" data-testid="about-device-info">
         <dt>版本</dt>
         <dd>{device?.app || '2.1.0'}</dd>
         <dt>运行环境</dt>
         <dd>{bridgeKind === 'shell' ? 'App（本地服务 + 原生能力 + 沙箱插件托管）' : '浏览器（能力以浏览器 API 为限）'}</dd>
+        <dt>安装类型</dt>
+        <dd data-testid="about-variant">
+          {bridgeKind !== 'shell'
+            ? '浏览器（无安装包）'
+            : device?.variant === 'full'
+              ? '完整版（内置 bash 工具箱与终端）'
+              : device?.variant === 'light'
+                ? '轻量版（无终端）'
+                : '未知'}
+        </dd>
+        <dt>架构</dt>
+        <dd data-testid="about-arch">{bridgeKind === 'shell' ? device?.arch || '未知' : '浏览器（不适用）'}</dd>
         <dt>设备</dt>
         <dd>
           {device ? [device.platform, device.brand, device.model, device.os].filter(Boolean).join(' · ') : '未知'}
@@ -306,6 +322,55 @@ export function AboutPage(): React.JSX.Element {
         <dt>数据</dt>
         <dd>会话、应用架、插件与配置均保存在本机</dd>
       </dl>
+      <div className="pp-card pp-stack" data-testid="about-diagnostics">
+        <div className="pp-row">
+          <div className="pp-grow">
+            <div className="pp-card-title">本地诊断</div>
+            <div className="pp-muted pp-small">
+              默认关闭。开启后仅在内存里记录操作耗时、帧间隔等脱敏指标（不记文字、网址、命令与密钥，不上传、不落盘），用于定位「点了没反应」这类问题；重启后自动清空。
+            </div>
+          </div>
+          <Toggle
+            label="本地诊断"
+            on={diagOn}
+            onChange={(v) => {
+              setDiagOn(v);
+              void app.setDiagnostics(v);
+              if (!v) setDiagPreview(null);
+            }}
+          />
+        </div>
+        {diagOn && (
+          <>
+            <Button
+              small
+              variant="soft"
+              onClick={() => {
+                setDiagPreview(app.diagnosticsTimeline().slice(-12).reverse());
+              }}
+            >
+              <Icon name="refresh" size={14} />
+              查看最近记录
+            </Button>
+            {diagPreview && (
+              <div className="pp-stack" data-testid="diag-timeline">
+                {diagPreview.length === 0 ? (
+                  <div className="pp-muted pp-small">暂无记录（试试切一次前后台再刷新）。</div>
+                ) : (
+                  diagPreview.map((e) => (
+                    <div key={e.seq} className="pp-muted pp-small">
+                      #{e.seq} · {e.category}
+                      {e.ms !== undefined ? ` · ${Math.round(e.ms)}ms` : ''}
+                      {e.size !== undefined ? ` · ${e.size}` : ''}
+                      {e.phase ? ` · ${e.phase}` : ''}
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
       <div className="pp-card pp-stack">
         <div className="pp-card-title">项目与反馈</div>
         <div className="pp-row pp-wrap-row">
