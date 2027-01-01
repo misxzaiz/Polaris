@@ -1445,6 +1445,8 @@ ${city ? `用户所在城市：${city}\n` : ''}用户长期记忆：${memories.l
         deep: true,
         onDelta: (d) => {
           accText += d;
+          // 无实时订阅不做预览解析（P2-3：解析次数为零，而非只省回调）
+          if (!opts.onLiveBubbles) return;
           const live = previewer.append(d).preview();
           if (live.length) opts.onLiveBubbles?.(live);
         },
@@ -2077,6 +2079,8 @@ ${deepInstruction}
     effortOverride: opts.effortOverride,
     onDelta: (delta) => {
       accText += delta;
+      // 无实时订阅不做预览解析（P2-3：解析次数为零，而非只省回调）
+      if (!opts.onLiveBubbles) return;
       const live = previewer.append(delta).preview();
       if (live.length) opts.onLiveBubbles?.(live);
     },

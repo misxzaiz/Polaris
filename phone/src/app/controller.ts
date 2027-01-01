@@ -3691,7 +3691,14 @@ export class AppController {
       };
     });
     if (this.state.sessionId === id) await this.selectSession(neighborId);
-    await this.syncList();
+    // review 修复（P1-1「已提交但列表刷新失败只重试刷新」）：落库成功后列表刷新失败
+    // 不再向上抛——数据已删，向上抛会让 UI 显示「请重试」并诱导用户重复执行整条删除路径
+    //（重复 backup/邻居选中）。刷新失败交给 syncList 对账与下次列表读取兜底。
+    try {
+      await this.syncList();
+    } catch (e) {
+      console.warn('[polaris-phone] 删除已提交但列表刷新失败', e);
+    }
     if (this.state.sessions.length === 0) {
       this.explicitSessionsCleared = true;
       markSessionsExplicitlyCleared(this.kv);
