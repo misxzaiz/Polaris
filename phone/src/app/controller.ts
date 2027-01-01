@@ -2855,15 +2855,38 @@ export class AppController {
         tokensAfter,
         summary: outcome.summary,
       };
-      doc.compact = {
-        summary: outcome.summary,
-        coveredUntilMsgId,
-        records: [...(doc.compact?.records ?? []), rec].slice(-8),
-        exhausted: false,
-        roundsSinceCompact: 0,
-      };
-      await this.repo.put(doc);
-      const nextInsight = this.computeSessionInsight(doc);
+      // P1-3：摘要跨网络等待期间会话可能已被改名/追加消息/编辑。
+      // 锁内重读最新文档，校验覆盖边界消息仍存在，只把摘要字段合并进最新版本，
+      // 不再用压缩前的旧整份文档整包覆盖（旧路径会把并发改名和新消息吞掉）。
+      const merged = await this.withSessionLock(sessionId, async () => {
+        const latest = await this.repo!.get(sessionId);
+        if (!latest) return null;
+        // 旧覆盖边界与切分边界必须仍在库中，且两者间距 == 本次切分条数：
+        // 覆盖范围内任何一条被删/被编辑掉，间距就会漂移，本次摘要按失效处理
+        const boundaryIdx = latest.messages.findIndex((m) => m.id === coveredUntilMsgId);
+        if (boundaryIdx < 0) return null;
+        if (startIdx > 0 && latest.messages[startIdx - 1]?.id !== doc.compact?.coveredUntilMsgId) return null;
+        if (boundaryIdx !== startIdx + cut - 1) return null;
+        return {
+          ...latest,
+          compact: {
+            summary: outcome.summary,
+            coveredUntilMsgId,
+            records: [...(latest.compact?.records ?? []), rec].slice(-8),
+            exhausted: false,
+            roundsSinceCompact: 0,
+          },
+        } as SessionDoc;
+      });
+      if (!merged) {
+        // 会话已删除或覆盖边界已变化：丢弃本次摘要，不改库、不报错（下次发送会重新评估）
+        this.store.set((s) => ({
+          ctxBySession: { ...s.ctxBySession, [sessionId]: { ...curInsight, compacting: false, compactFailed: undefined } },
+        }));
+        return { ok: false, error: '会话内容已变化，本次摘要未写入' };
+      }
+      await this.repo.put(merged);
+      const nextInsight = this.computeSessionInsight(merged);
       this.store.set((s) => ({
         ctxBySession: { ...s.ctxBySession, [sessionId]: { ...nextInsight, compacting: false, compactFailed: undefined } },
       }));
@@ -7198,7 +7221,8 @@ export class AppController {
               },
             });
             this.toast(`配对成功：${profile.name}`, 'info');
-            void this.refreshCaps();
+            // 探测所有权在 updateSettings：computerConnectionChanged 命中即已触发 refreshCaps，
+            // 这里不再叠加第二轮，避免一次配对把全部能力的 status() 各扫两遍
           })
           .catch((err) => {
             this.toast(`配对失败：${err instanceof Error ? err.message : String(err)}`, 'error');
@@ -7224,7 +7248,7 @@ export class AppController {
           computer: { ...cur, baseUrl, token: d.token, hosts, activeHostId: hostId },
         });
         this.toast('已从链接填入电脑地址和令牌，点「测试连接」确认', 'info');
-        void this.refreshCaps();
+        // 同上：updateSettings 对连接变更的 refreshCaps 是唯一刷新方
       }
     } else if (e.type === 'notice') {
       const d = (e.data ?? {}) as { text?: string };

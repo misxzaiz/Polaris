@@ -605,7 +605,9 @@ export function FloatingOrbs(): React.JSX.Element | null {
                   className="pp-mini-btn danger"
                   onClick={() => {
                     if (window.confirm(`确定删除会话「${target.title}」？`)) {
-                      void app.deleteSession(target.id);
+                      void app
+                        .deleteSession(target.id)
+                        .catch((e) => app.toast(`删除失败：${e instanceof Error ? e.message : String(e)}，请重试`, 'error'));
                     }
                     setMenuSessionId(null);
                   }}

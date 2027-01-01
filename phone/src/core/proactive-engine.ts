@@ -694,7 +694,6 @@ export class TaggedStreamPreviewer {
   private openTail = '';
   private inThink = false;
   private inCodeFence = false;
-  private reactEmoji: string | undefined;
   private bubbles: Array<{ persona: RoomPersona; lines: string[]; kind: 'text' | 'voice'; sources: RoomMessageSource[] }> = [];
   private jsonPossible: boolean | undefined;
   private jsonMode = false;
@@ -714,7 +713,6 @@ export class TaggedStreamPreviewer {
     this.openTail = '';
     this.inThink = false;
     this.inCodeFence = false;
-    this.reactEmoji = undefined;
     this.bubbles = [];
     this.jsonPossible = undefined;
     this.jsonMode = false;
@@ -878,9 +876,7 @@ export class TaggedStreamPreviewer {
     if (!this.inCodeFence) {
       const reactM = /^\[react\s*[:：]\s*([^\]]+)\]$/i.exec(trim);
       if (reactM) {
-        const em = reactM[1].trim();
-        if (ALLOWED_REACT_EMOJIS.has(em)) this.reactEmoji = em;
-        return;
+        return; // 表情反应由终态 parseTaggedOutput 权威解析；预览不消费
       }
       const srcM = /^\[source\s*[:：]\s*([^|\]]+)\|\s*(https?:\/\/[^\s\]]+)\s*\]$/i.exec(trim);
       if (srcM) {

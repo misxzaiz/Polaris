@@ -49,6 +49,8 @@ export function Drawer(): React.JSX.Element | null {
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [renameFor, setRenameFor] = useState<{ id: string; title: string } | null>(null);
   const [deleteFor, setDeleteFor] = useState<SessionTitle | null>(null);
+  // 删除提交期间防连点：只有底层确认后才关确认框，失败留在原地并提示重试
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   // 2C：抽屉纳入统一浮层登记——Esc/返回只关栈顶（内层子 Sheet 自行登记在上层），关闭恢复焦点
   const drawerOverlay = useOverlay(open, () => close(), 'drawer');
@@ -252,17 +254,24 @@ export function Drawer(): React.JSX.Element | null {
           onClose={() => setDeleteFor(null)}
           footer={
             <>
-              <Button variant="soft" onClick={() => setDeleteFor(null)}>
+              <Button variant="soft" onClick={() => setDeleteFor(null)} disabled={deleteBusy}>
                 取消
               </Button>
               <Button
                 variant="danger"
+                disabled={deleteBusy}
                 onClick={() => {
-                  void app.deleteSession(deleteFor.id);
-                  setDeleteFor(null);
+                  setDeleteBusy(true);
+                  app
+                    .deleteSession(deleteFor.id)
+                    .catch((e) => app.toast(`删除失败：${e instanceof Error ? e.message : String(e)}，请重试`, 'error'))
+                    .finally(() => {
+                      setDeleteBusy(false);
+                      setDeleteFor(null);
+                    });
                 }}
               >
-                删除
+                {deleteBusy ? '正在删除…' : '删除'}
               </Button>
             </>
           }

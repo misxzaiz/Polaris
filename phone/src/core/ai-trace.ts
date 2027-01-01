@@ -1,4 +1,3 @@
-import { diag } from './diagnostics.ts';
 import type { AiCallKind, AiCallTraceDoc, AiCallTraceSummary, AiToolTraceSummary, AiTraceModelResult, AiTurnTrace, StopReason, ToolStatus } from './types.ts';
 import type { ChatResult, ModelTraceRecorder } from './providers/openai.ts';
 
@@ -53,12 +52,11 @@ export class ModelDetailRecorder implements ModelTraceRecorder {
 
   doc(meta: Omit<AiCallTraceDoc, 'id' | 'request' | 'response' | 'execution'>): AiCallTraceDoc | null {
     if (!this.request || !this.normalized) return null;
-    // 默认脱敏：请求体只留首部（含地址与方法），完整原文仅诊断开启时保留
-    const keep = diag.enabled;
-    const request: AiCallTraceDoc['request'] = keep
-      ? this.request
-      : { ...this.request, bodyRaw: '', bodyRawLength: this.request.bodyRaw?.length ?? 0 };
-    const rawEvents = keep ? this.rawEvents : this.rawEvents.slice(0, 50).map((e) => ({ ...e, data: e.data.slice(0, 500) }));
+    // 默认脱敏：请求体只留首部（含地址与方法）。
+    // 注：原始详情保留量是追踪自身的脱敏策略，与本地性能诊断开关（diag.enabled）
+    // 完全解耦——性能诊断承诺不记任何内容，不得成为放开原文的通道。
+    const request: AiCallTraceDoc['request'] = { ...this.request, bodyRaw: '', bodyRawLength: this.request.bodyRaw?.length ?? 0 };
+    const rawEvents = this.rawEvents.slice(0, 50).map((e) => ({ ...e, data: e.data.slice(0, 500) }));
     return {
       ...meta,
       id: `${meta.messageId}\n${meta.callId}`,

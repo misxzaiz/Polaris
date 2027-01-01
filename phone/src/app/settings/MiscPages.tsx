@@ -230,18 +230,32 @@ export function DataPage(): React.JSX.Element {
           onClose={() => setConfirmClear(false)}
           footer={
             <>
-              <Button variant="soft" onClick={() => setConfirmClear(false)}>
+              <Button variant="soft" onClick={() => setConfirmClear(false)} disabled={busy}>
                 取消
               </Button>
               <Button
                 variant="danger"
+                disabled={busy}
                 onClick={() => {
-                  void app.clearAllSessions();
-                  setConfirmClear(false);
-                  setMessage(`已删除 ${sessions.length} 个会话`);
+                  const total = sessions.length;
+                  setBusy(true);
+                  setMessage(null);
+                  app
+                    .clearAllSessions()
+                    .then(() => {
+                      setMessage(`已删除 ${total} 个会话`);
+                    })
+                    .catch((e) => {
+                      // 只有底层真失败才停留提示；已提交但列表刷新失败的情况由 store 对账呈现
+                      setMessage(`删除失败：${app.errorText(e)}，请重试`);
+                    })
+                    .finally(() => {
+                      setBusy(false);
+                      setConfirmClear(false);
+                    });
                 }}
               >
-                全部删除
+                {busy ? '正在删除…' : '全部删除'}
               </Button>
             </>
           }
