@@ -27,6 +27,8 @@ export interface OverlayEntry {
   id: number;
   kind: OverlayKind;
   close: () => void;
+  /** 层级化返回（2C 补）：返回键时先问它——返回 true 表示已在浮层内回退一层（如工作台详情→工具列表），本次返回就此消费；false/缺省走 close 整层关闭 */
+  back?: () => boolean;
   /** 登记时保存的焦点元素，关闭时还原 */
   restoreFocus: HTMLElement | null;
 }
@@ -65,11 +67,12 @@ function notify(): void {
 }
 
 /** 程序化登记（供非 Hook 场景与测试使用）。 */
-export function registerOverlay(kind: OverlayKind, close: () => void): OverlayEntry {
+export function registerOverlay(kind: OverlayKind, close: () => void, back?: () => boolean): OverlayEntry {
   const entry: OverlayEntry = {
     id: nextId++,
     kind,
     close,
+    back,
     restoreFocus:
       typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null,
   };
@@ -110,7 +113,8 @@ export function consumeTopOverlay(id: number): boolean {
 /** 2C：系统返回键（popstate）消费栈顶浮层。
  *  只关一层；drawer / panelHub 等整页浮层由 App.tsx 的历史对账链处理，
  *  这里只接局部浮层（Sheet / 抽屉内子操作 / 上下文详情 / 工作区菜单 / 确认框 / 悬浮菜单），
- *  它们此前不在返回键链里，返回会直接穿透导致无法逐层退出。 */
+ *  它们此前不在返回键链里，返回会直接穿透导致无法逐层退出。
+ *  back 键优先问顶层 entry.back（层级化返回）：返回 true 表示浮层内已回退一层（如工作台详情→工具列表），不整层关闭。 */
 const BACK_CONSUMABLE: ReadonlySet<OverlayKind> = new Set([
   'sheet',
   'drawer-child',
@@ -123,6 +127,7 @@ const BACK_CONSUMABLE: ReadonlySet<OverlayKind> = new Set([
 export function consumeTopOverlayOnBack(): boolean {
   const top = topOverlay();
   if (!top || !BACK_CONSUMABLE.has(top.kind)) return false;
+  if (top.back?.() === true) return true;
   top.close();
   return true;
 }
@@ -160,12 +165,14 @@ export interface OverlayControl {
 
 /**
  * React Hook：open=true 时登记浮层，open=false 或卸载时撤销。
- * onClose 经 ref 转发，回调更新不重建登记。
+ * onClose 经 ref 转发，回调更新不重建登记；onBack 同理（可选层级化返回）。
  * 栈顶时自动监听 Escape（仅顶层消费；遮罩/返回键由调用方接 requestClose）。
  */
-export function useOverlay(open: boolean, onClose: () => void, kind: OverlayKind): OverlayControl {
+export function useOverlay(open: boolean, onClose: () => void, kind: OverlayKind, onBack?: () => boolean): OverlayControl {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
   const idRef = useRef<number | null>(null);
   // 登记版本作为渲染输入：任何浮层入栈/出栈都会让所有 useOverlay 实例重算 isTop
   const [version, bumpVersion] = useReducer((n: number) => n + 1, 0);
@@ -181,7 +188,7 @@ export function useOverlay(open: boolean, onClose: () => void, kind: OverlayKind
         /* ignore */
       }
       onCloseRef.current();
-    });
+    }, onBack ? () => onBackRef.current?.() === true : undefined);
     idRef.current = entry.id;
     bumpVersion();
     const off = onOverlayChange(() => bumpVersion());

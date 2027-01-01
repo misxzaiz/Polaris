@@ -46,6 +46,7 @@ import { resolveImageGenConfig } from '../../core/settings.ts';
 import type { EquippedPart, PetCharacterDoc, PetFaceKind, PetMotionClip, PetProportion } from '../../core/pet-types.ts';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
+import { usePanelVisible } from '../usePanelVisible.ts';
 import { Button, Toggle } from '../ui.tsx';
 
 type StudioTab = 'motion' | 'rig' | 'dress' | 'behavior';
@@ -165,7 +166,9 @@ function PetImageThumb({ src, alt = '', className }: { src: string; alt?: string
   return <img src={url} alt={alt} className={className} />;
 }
 
-export function PetStudioPanel(): React.JSX.Element {
+export function PetStudioPanel({ visible = true }: { visible?: boolean } = {}): React.JSX.Element {
+  // P4 可见性契约：隐藏时 rAF 预览停摆（省电），实例保留；恢复后从当前帧继续
+  const panelVisible = usePanelVisible(visible);
   const bundle = useStore(app.store, (s) => s.petBundle);
   const settings = useStore(app.store, (s) => s.settings);
   const [tab, setTab] = useState<StudioTab>('motion');
@@ -274,6 +277,12 @@ export function PetStudioPanel(): React.JSX.Element {
     let rafId = 0;
     let last = performance.now();
     const loop = (now: number) => {
+      // P4：不可见（收起/切后台/非活跃页签）停摆展示循环，恢复时用真实 dt 追平，不累积跳帧
+      if (!panelVisible) {
+        last = now;
+        rafId = requestAnimationFrame(loop);
+        return;
+      }
       rafId = requestAnimationFrame(loop);
       const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
       last = now;
@@ -323,7 +332,7 @@ export function PetStudioPanel(): React.JSX.Element {
     };
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [activeChar, activeRig, partsMap, motionsMap, bundle?.prefs.showSkeletonOverlay]);
+  }, [activeChar, activeRig, partsMap, motionsMap, bundle?.prefs.showSkeletonOverlay, panelVisible]);
 
   useEffect(() => {
     return () => {

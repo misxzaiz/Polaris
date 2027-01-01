@@ -19,6 +19,7 @@ import type { ActionMacro } from '../../core/macros.ts';
 import { newId } from '../../core/sessions.ts';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
+import { usePanelVisible } from '../usePanelVisible.ts';
 import { Button, Toggle } from '../ui.tsx';
 
 type TabId = 'remote' | 'sensors' | 'schedule' | 'auto' | 'notifs';
@@ -129,7 +130,9 @@ function CompassLevelCanvas({ azimuth = 0, pitch = 0, roll = 0 }: { azimuth?: nu
   return <canvas ref={ref} className="pp-pc-canvas" />;
 }
 
-export function PhoneControlPanel({ initialData }: { initialData?: Record<string, unknown> } = {}): React.JSX.Element {
+export function PhoneControlPanel({ initialData, visible = true }: { initialData?: Record<string, unknown>; visible?: boolean } = {}): React.JSX.Element {
+  // P4 可见性契约：隐藏（收起/切后台/非活跃页签）时 1.1s 传感器轮询停摆，恢复继续
+  const panelVisible = usePanelVisible(visible);
   const panelProps = useStore(app.store, (s) => s.panelProps);
   const effectiveProps = initialData ?? panelProps;
   const device = useStore(app.store, (s) => s.device);
@@ -328,7 +331,8 @@ export function PhoneControlPanel({ initialData }: { initialData?: Record<string
 
   // 实时传感器轮询（Android 原生优先，浏览器自动监听 DeviceOrientationEvent 回落）
   useEffect(() => {
-    if (tab !== 'sensors' || !sensorLive) return;
+    // P4：面板不可见（收起/切后台/非活跃页签）不轮询，恢复后立即读一次追平
+    if (tab !== 'sensors' || !sensorLive || !panelVisible) return;
     let alive = true;
     const onOrient = (e: DeviceOrientationEvent): void => {
       if (!alive) return;
@@ -351,7 +355,7 @@ export function PhoneControlPanel({ initialData }: { initialData?: Record<string
       window.removeEventListener('deviceorientation', onOrient);
       window.clearInterval(iv);
     };
-  }, [tab, sensorLive]);
+  }, [tab, sensorLive, panelVisible]);
 
   const sampleAudioNow = async (): Promise<void> => {
     setAudioBusy(true);

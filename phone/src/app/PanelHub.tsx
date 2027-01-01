@@ -29,6 +29,7 @@ const DOCK_POS_ITEMS: Array<{ pos: StageDockPos; label: string; galleryOnly?: bo
 export function PanelHub(): React.JSX.Element | null {
   const open = useStore(app.store, (s) => s.panelHubOpen);
   const view = useStore(app.store, (s) => s.panelHubView);
+  const direct = useStore(app.store, (s) => s.panelHubDirect);
   const activePanelId = useStore(app.store, (s) => s.activePanelId);
   const panelProps = useStore(app.store, (s) => s.panelProps);
   const plugins = useStore(app.store, (s) => s.plugins);
@@ -48,7 +49,21 @@ export function PanelHub(): React.JSX.Element | null {
   const stageRef = useRef<HTMLDivElement>(null);
   const fs = useFullscreenLayer(stageRef);
   // 2C：工作台上拉面板与停靠/管理菜单纳入统一浮层登记——Esc/遮罩只关栈顶
-  const hubOverlay = useOverlay(open, () => app.closePanelHub(), 'sheet');
+  // onBack（P4 返回键越级修复）：详情视图且非直达入口时，返回键先回工具列表主页而非整关工作台，
+  // 与 App.tsx 旧对账链的 panelHub 分支同语义（showPanelHubHome + 补一个历史位防下次返回直接退出 App）。
+  const hubOverlay = useOverlay(
+    open,
+    () => app.closePanelHub(),
+    'sheet',
+    () => {
+      if (view === 'panel' && !direct) {
+        app.showPanelHubHome();
+        history.pushState({ ppOverlay: true }, '');
+        return true;
+      }
+      return false;
+    },
+  );
   const dockBarOverlay = useOverlay(dockBarOpen, () => setDockBarOpen(false), 'popover');
   const manageOverlay = useOverlay(manageOpen, () => setManageOpen(false), 'popover');
 
