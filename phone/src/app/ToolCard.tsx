@@ -9,7 +9,7 @@ import { extractJsonStringField, HtmlPreviewCard } from './HtmlPreviewCard.tsx';
 import { ImageLightbox } from './ImageLightbox.tsx';
 import { InteractiveCard } from './InteractiveCard.tsx';
 import { MediaCard } from './MediaCard.tsx';
-import { InteractiveMapCanvas } from './panels/MapTransitPanel.tsx';
+import { InteractiveMapCanvas } from './panels/MapCanvas.tsx';
 import { Icon, Spinner, type IconName } from './ui.tsx';
 
 class CardErrorBoundary extends Component<{ children: React.ReactNode }, { err: string | null }> {

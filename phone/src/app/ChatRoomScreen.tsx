@@ -5,7 +5,7 @@
  * - 消息流直接复用 `<ToolCard />`（地图/画图/HTML预览/交互卡/媒体/插件卡全外露可交互）、`<WebBrowserDock />` 与 `<StageDock />`；
  * - 保留完整活人群聊体验（原生流式多角色短气泡、语音条朗读+转文字、微信文章分享卡直开轻浏览器、轻点气泡浮出表情反应、按月永久历史与全历史搜索）。
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { scrollHistoryTo } from './historyScroll.ts';
@@ -18,7 +18,8 @@ import { resolveActiveModel } from '../core/settings.ts';
 import { Composer, type ComposerAdapter } from './Composer.tsx';
 import { StageDock } from './StageDock.tsx';
 import { ToolCard } from './ToolCard.tsx';
-import { WebBrowserDock } from './panels/BrowserPanel.tsx';
+// P3：独立浏览器 Dock 按需加载，避免整组浏览器实现随聊天室首屏常驻
+const LazyWebBrowserDock = lazy(() => import('./panels/BrowserPanel.tsx').then((m) => ({ default: m.WebBrowserDock })));
 import { ChatRoomConfigSheet } from './ChatRoomConfigSheet.tsx';
 import { Button, Icon, IconButton, Spinner } from './ui.tsx';
 
@@ -789,7 +790,9 @@ export function ChatRoomScreen(): React.JSX.Element {
         </div>
       )}
 
-      <WebBrowserDock />
+      <Suspense fallback={null}>
+        <LazyWebBrowserDock />
+      </Suspense>
       <StageDock zone="top" />
 
       <div

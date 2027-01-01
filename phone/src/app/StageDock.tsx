@@ -12,7 +12,7 @@ import { useStore } from './store.ts';
 import type { StageDockPos } from '../core/settings.ts';
 import { HtmlPreviewCard } from './HtmlPreviewCard.tsx';
 import { ImageLightbox } from './ImageLightbox.tsx';
-import { InteractiveMapCanvas } from './panels/MapTransitPanel.tsx';
+import { InteractiveMapCanvas } from './panels/MapCanvas.tsx';
 import { PluginPanelView } from './PanelHub.tsx';
 import { Icon, Spinner } from './ui.tsx';
 

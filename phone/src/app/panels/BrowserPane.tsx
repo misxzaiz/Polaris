@@ -1,8 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useLayoutEffect, useRef, useState } from 'react';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { Icon, IconButton } from '../ui.tsx';
-import { BrowserPanel } from './BrowserPanel.tsx';
+
+// P3：BrowserPanel 本体按需加载，工作区只常驻轻量外壳（地址栏 + 原生视口槽）
+const LazyBrowserPanel = lazy(() => import('./BrowserPanel.tsx').then((m) => ({ default: m.BrowserPanel })));
 
 /** Android 网页是主 WebView 的兄弟视图。相对主视图测量，由原生补齐系统栏偏移。 */
 function NativeBrowserSlot({ active }: { active: boolean }): React.JSX.Element {
@@ -95,7 +97,9 @@ export function BrowserPane({ active }: { active: boolean }): React.JSX.Element 
           <button type="button" className="pp-mini-btn" onClick={() => navigate('ua')}>切换手机 / 电脑版</button>
           <button type="button" className="pp-mini-btn" onClick={() => { setHome(false); void app.translateActiveBrowserPage().catch(fail); }}>翻译网页</button>
         </div>}
-        <BrowserPanel embedded onOpened={() => { setHome(false); setDraft(null); }} />
+        <Suspense fallback={<div className="pp-muted pp-small" style={{ padding: 12 }}>正在加载浏览器…</div>}>
+          <LazyBrowserPanel embedded onOpened={() => { setHome(false); setDraft(null); }} />
+        </Suspense>
       </div>}
       {url && <div className="pp-browser-content" hidden={home}>
         {native ? <NativeBrowserSlot active={active && !home} /> : wb.kind === 'video' ? (

@@ -1,20 +1,26 @@
 /** 对话主屏（v12.3 多窗口重构版）：磨砂顶栏、跨会话待办提醒条、统一多窗口原生吸附轮播与并发流式渲染。 */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { Composer } from './Composer.tsx';
 import { useLandscape } from './useLandscape.ts';
 import { StageDock, NovelStatusBar } from './StageDock.tsx';
-import { StudyStudio } from './StudyStudio.tsx';
 import { FloatingInteractiveHost } from './FloatingInteractiveHost.tsx';
 import { FloatingWorkspaceHost } from './FloatingWorkspaceHost.tsx';
-import { WebBrowserDock } from './panels/BrowserPanel.tsx';
 import { SessionWindowCell, type SavedScrollPos } from './SessionWindowCell.tsx';
 import { resolveActiveModel } from '../core/settings.ts';
 import { extractCommandPrefix } from '../core/capabilities.ts';
 import { SUGGESTIONS_NS, loadSuggestionPool } from '../core/suggestions.ts';
 import { Button, Icon, IconButton, Sheet } from './ui.tsx';
 import type { ToolDef } from '../core/loop.ts';
+
+// P3：独立浏览器 Dock 按需加载——只有用户真的打开过浏览器后才进入内存，
+// 避免 BrowserPanel 整组（含完整面板实现）常驻首屏分块。
+const LazyWebBrowserDock = lazy(() => import('./panels/BrowserPanel.tsx').then((m) => ({ default: m.WebBrowserDock })));
+
+// P3：演播室按需加载——StudyStudio 静态依赖模板引擎链（study-presets/panel-templates 约 160KB），
+// 此前随 ChatScreen 静态进入首屏；带学模式激活时才拉取
+const LazyStudyStudio = lazy(() => import('./StudyStudio.tsx').then((m) => ({ default: m.StudyStudio })));
 
 const DRAFT_KEY = '__draft__';
 /** Pager 左内边距（与 .pp-pager padding-inline 保持一致，用于精确对齐格位） */
@@ -652,7 +658,13 @@ export function ChatScreen(): React.JSX.Element {
         </div>
       )}
 
-      {studyActive ? <StudyStudio /> : <StageDock zone="top" />}
+      {studyActive ? (
+        <Suspense fallback={<div className="pp-splash"><div className="pp-muted">正在进入演播室…</div></div>}>
+          <LazyStudyStudio />
+        </Suspense>
+      ) : (
+        <StageDock zone="top" />
+      )}
 
       <div
         className={`pp-workspace-split${workspaceRight ? ' is-open' : ''}`}
@@ -735,7 +747,9 @@ export function ChatScreen(): React.JSX.Element {
         {/* 同一挂载点切换定位，避免旋转或折叠时销毁网页与插件实例。 */}
         <FloatingWorkspaceHost />
       </div>
-      <WebBrowserDock />
+      <Suspense fallback={null}>
+        <LazyWebBrowserDock />
+      </Suspense>
       <FloatingInteractiveHost />
 
       {winManagerOpen && pagerMode && (

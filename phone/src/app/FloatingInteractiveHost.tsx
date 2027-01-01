@@ -5,7 +5,7 @@
  * - 复用 core/floating-orbs.ts 物理吸附引擎，默认右缘 y=36%（与轻浏览器 52%、语音球 68% 精准错开）；
  * - 完整承载演播室能力（主题包抽屉、15 套模板与 4 大仿真、双向遥测徽标），并支持一键无损切进演播室或全屏。
  */
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   CLICK_SLOP,
   EDGE_PAD,
@@ -14,13 +14,14 @@ import {
   snapPos,
   type OrbPt,
 } from '../core/floating-orbs.ts';
-import { BUILTIN_SIM_TEMPLATES } from '../core/study-presets.ts';
-import { ALL_BUILTIN_TEMPLATES } from '../core/panel-templates.ts';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { useOverlay } from './useOverlay.ts';
 import { SandboxedAppFrame } from './SandboxedAppFrame.tsx';
 import { StudyPacksView } from './StudyPacksView.tsx';
+
+// P3：模板选择 Sheet 按需加载——静态引用模板注册表会拉进约 160KB 渲染引擎链
+const LazyTemplatePickerSheet = lazy(() => import('./TemplatePickerSheet.tsx').then((m) => ({ default: m.TemplatePickerSheet })));
 import { Icon, IconButton, Sheet } from './ui.tsx';
 
 const FP_ORB_SIZE = 46;
@@ -468,52 +469,9 @@ export function FloatingInteractiveHost(): React.JSX.Element | null {
       )}
 
       {tplOpen && (
-        <Sheet title="实战仿真与交互模板（秒开悬浮）" onClose={() => setTplOpen(false)}>
-          <div className="pp-stack">
-            <div className="pp-ss-label">高仿真实战引擎（{BUILTIN_SIM_TEMPLATES.length} 套）</div>
-            {BUILTIN_SIM_TEMPLATES.map((t) => (
-              <div key={t.id} className="pp-card pp-row">
-                <div className="pp-grow">
-                  <div className="pp-small">
-                    <strong>{t.name}</strong> <span className="pp-muted pp-mono">({t.id})</span>
-                  </div>
-                  <div className="pp-muted pp-small">{t.desc}</div>
-                </div>
-                <button
-                  type="button"
-                  className="pp-mini-btn on"
-                  onClick={async () => {
-                    setTplOpen(false);
-                    await app.previewStudyTemplate(t.id, t.sampleTitle, t.sampleChallenge, t.sampleData, { target: 'floating' });
-                  }}
-                >
-                  秒开
-                </button>
-              </div>
-            ))}
-            <div className="pp-ss-label">全部内置模板（{ALL_BUILTIN_TEMPLATES.length} 套）</div>
-            {ALL_BUILTIN_TEMPLATES.filter((x) => !BUILTIN_SIM_TEMPLATES.some((s) => s.id === x.id)).map((t) => (
-              <div key={t.id} className="pp-card pp-row">
-                <div className="pp-grow">
-                  <div className="pp-small">
-                    <strong>{t.name}</strong> <span className="pp-muted pp-mono">({t.id})</span>
-                  </div>
-                  <div className="pp-muted pp-small">{t.desc}</div>
-                </div>
-                <button
-                  type="button"
-                  className="pp-mini-btn on"
-                  onClick={async () => {
-                    setTplOpen(false);
-                    await app.previewStudyTemplate(t.id, t.sampleTitle, t.sampleChallenge, t.sampleData, { target: 'floating' });
-                  }}
-                >
-                  秒开
-                </button>
-              </div>
-            ))}
-          </div>
-        </Sheet>
+        <Suspense fallback={null}>
+          <LazyTemplatePickerSheet onClose={() => setTplOpen(false)} />
+        </Suspense>
       )}
     </>
   );

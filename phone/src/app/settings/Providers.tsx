@@ -1,5 +1,5 @@
 /** 设置：模型服务（一供应商多模型 + 多 Key 池与响应码自动切换 + 三层手动开关 + 全受控表单防丢输入）。 */
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import {
@@ -31,8 +31,10 @@ import {
 } from '../../core/model-catalog.ts';
 import { chatUrl } from '../../core/providers/openai.ts';
 import type { ThinkingEffort } from '../../core/types.ts';
-import { TokenLedgerPanel } from '../panels/TokenLedgerPanel.tsx';
 import { Button, Field, IconButton, Icon, Sheet, Toggle } from '../ui.tsx';
+
+// P3：Token 台账面板按需加载（展开时才进入内存）
+const LazyTokenLedgerPanel = lazy(() => import('../panels/TokenLedgerPanel.tsx').then((m) => ({ default: m.TokenLedgerPanel })));
 
 const PRESET_FAILOVER_CODES: Array<{ code: number; label: string }> = [
   { code: 401, label: '未授权' },
@@ -405,7 +407,11 @@ export function ProvidersPage(): React.JSX.Element {
             {ledgerOpen ? '收起' : '查看用量'}
           </Button>
         </div>
-        {ledgerOpen && <TokenLedgerPanel />}
+        {ledgerOpen && (
+          <Suspense fallback={<div className="pp-card pp-muted">正在加载 Token 台账…</div>}>
+            <LazyTokenLedgerPanel />
+          </Suspense>
+        )}
       </div>
 
       {editing && (

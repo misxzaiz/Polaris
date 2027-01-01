@@ -1,13 +1,15 @@
 /** 设置：提示词、记忆与快捷语（系统提示词、提示词标签、长期记忆、快捷短语、开场建议池）。 */
-import { useState } from 'react';
+import { Suspense, lazy, useState } from 'react';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { DEFAULT_SYSTEM_PROMPT } from '../../core/settings.ts';
 import { newId } from '../../core/sessions.ts';
-import { SuggestionsPanel } from '../panels/SuggestionsPanel.tsx';
-import { MemoryCenterPanel } from '../panels/MemoryCenterPanel.tsx';
 import { GLOBAL_MEMORY_SCOPE } from '../../core/memory/types.ts';
 import { Button, Field, Icon, IconButton } from '../ui.tsx';
+
+// P3：两个管理面板按需加载（展开时才进入内存），不再静态回引进设置首屏分块
+const LazySuggestionsPanel = lazy(() => import('../panels/SuggestionsPanel.tsx').then((m) => ({ default: m.SuggestionsPanel })));
+const LazyMemoryCenterPanel = lazy(() => import('../panels/MemoryCenterPanel.tsx').then((m) => ({ default: m.MemoryCenterPanel })));
 
 export function PromptsPage(): React.JSX.Element {
   const settings = useStore(app.store, (s) => s.settings);
@@ -195,7 +197,11 @@ export function PromptsPage(): React.JSX.Element {
           </div>
         )}
 
-        {showMemoryCenter && <MemoryCenterPanel />}
+        {showMemoryCenter && (
+          <Suspense fallback={<div className="pp-card pp-muted">正在加载记忆中心…</div>}>
+            <LazyMemoryCenterPanel />
+          </Suspense>
+        )}
       </div>
 
       {/* 快捷短语 */}
@@ -255,7 +261,11 @@ export function PromptsPage(): React.JSX.Element {
             {showSuggestions ? '收起' : '管理'}
           </Button>
         </div>
-        {showSuggestions && <SuggestionsPanel />}
+        {showSuggestions && (
+          <Suspense fallback={<div className="pp-card pp-muted">正在加载建议池…</div>}>
+            <LazySuggestionsPanel />
+          </Suspense>
+        )}
       </div>
     </div>
   );
