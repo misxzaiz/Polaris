@@ -9,7 +9,7 @@ import type { CtxPolicy, ModelRef, ThinkingEffort } from './types.ts';
 import { inferModelCapabilities, normalizeModelConfig, type ModelConfig } from './model-catalog.ts';
 import { clampCtxPolicy, DEFAULT_CTX_POLICY } from './context-compact.ts';
 import { newId } from './sessions.ts';
-import { DEFAULT_STUDY_SETTINGS, type StudySettings, type StudyStyle } from './study.ts';
+import { DEFAULT_STUDY_SETTINGS, type StudySettings, type StudyStyle } from './study-settings.ts';
 import { DEFAULT_WEB_SEARCH, type WebSearchConfig, type WebSearchProvider } from './web-search.ts';
 import { clampMemoryConfig, DEFAULT_MEMORY_CONFIG, type MemoryConfig } from './memory/types.ts';
 import {

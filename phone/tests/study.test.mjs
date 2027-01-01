@@ -198,7 +198,7 @@ describe('study v2 shared manipulative studio', () => {
     }
   });
 
-  it('merges silent telemetry with deduplication/cap and injects it cleanly into anti-sycophancy system prompt', () => {
+  it('merges silent telemetry with deduplication/cap and injects it cleanly into anti-sycophancy system prompt', async () => {
     const settings = normalizeSettings({ study: { style: 'socratic', splitRatio: 0.62 } });
     assert.equal(settings.study.style, 'socratic');
     assert.equal(settings.study.splitRatio, 0.62);
@@ -222,13 +222,13 @@ describe('study v2 shared manipulative studio', () => {
     assert.equal(tel.actions[5], '将利率调至 8%');
 
     st = { ...st, telemetry: tel };
-    const pFull = buildStudySystemPrompt(st, settings.study, 'full');
+    const pFull = await buildStudySystemPrompt(st, settings.study, 'full');
     assert.ok(pFull.includes('复利直觉'));
     assert.ok(pFull.includes('将利率调至 8%'));
     assert.ok(pFull.includes('禁止讨好型夸赞'));
     assert.ok(!pFull.includes('XP') && !pFull.includes('study_plan'), '不应包含旧版假游戏化或废弃工具');
 
-    const pBare = buildStudySystemPrompt(st, settings.study, 'bare');
+    const pBare = await buildStudySystemPrompt(st, settings.study, 'bare');
     assert.ok(pBare.length < pFull.length);
     assert.ok(pBare.includes('将利率调至 8%'));
   });

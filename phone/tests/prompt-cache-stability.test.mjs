@@ -43,7 +43,7 @@ test('pet: 情绪内驱/最近互动变化时 static 逐字节不变', () => {
   assert.equal(buildPetSystemPrompt(mkBundle(60, 70, 50), ['摸了摸头']), [p1.static, p1.dynamic].join('\n'));
 });
 
-test('study: 演播台快照/幕次/操作轨迹变化时 static 逐字节不变', () => {
+test('study: 演播台快照/幕次/操作轨迹变化时 static 逐字节不变', async () => {
   const settings = normalizeSettings({});
   const mkState = (activeIndex, snapshot, actions) => ({
     sessionId: 's1',
@@ -58,8 +58,8 @@ test('study: 演播台快照/幕次/操作轨迹变化时 static 逐字节不变
     telemetry: { snapshot, actions },
     updatedAt: 1,
   });
-  const p1 = buildStudySystemPromptParts(mkState(0, { rate: 3 }, ['将利率调至 3%']), settings.study, 'full');
-  const p2 = buildStudySystemPromptParts(
+  const p1 = await buildStudySystemPromptParts(mkState(0, { rate: 3 }, ['将利率调至 3%']), settings.study, 'full');
+  const p2 = await buildStudySystemPromptParts(
     mkState(1, { rate: 8, extra: 'x'.repeat(40) }, ['将利率调至 3%', '将利率调至 8%']),
     settings.study,
     'full',
@@ -75,13 +75,13 @@ test('study: 演播台快照/幕次/操作轨迹变化时 static 逐字节不变
   // 旧签名等价
   const st1 = mkState(0, { rate: 3 }, ['将利率调至 3%']);
   assert.equal(
-    buildStudySystemPrompt(st1, settings.study, 'full'),
+    await buildStudySystemPrompt(st1, settings.study, 'full'),
     [p1.static, p1.dynamic].join('\n'),
   );
 
   // bare/compact 分支同样动静分离
-  const b1 = buildStudySystemPromptParts(st1, settings.study, 'compact');
-  const b2 = buildStudySystemPromptParts(
+  const b1 = await buildStudySystemPromptParts(st1, settings.study, 'compact');
+  const b2 = await buildStudySystemPromptParts(
     mkState(1, { rate: 9 }, ['操作A']),
     settings.study,
     'compact',

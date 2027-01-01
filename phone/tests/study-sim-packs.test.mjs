@@ -161,7 +161,7 @@ describe('study v3 simulation engines & configurable study packs', () => {
     const ctx = buildStudyPackPromptContext(reimport, 'u2');
     assert.ok(ctx.includes('通用运营与流程设计训练 v2'));
     assert.ok(ctx.includes('未查上游配置直接重启'));
-    const sys = buildStudySystemPrompt(createStudyState('s1', '排障', 'sim'), DEFAULT_STUDY_SETTINGS, 'full', [], reimport);
+    const sys = await buildStudySystemPrompt(createStudyState('s1', '排障', 'sim'), DEFAULT_STUDY_SETTINGS, 'full', [], reimport);
     assert.ok(sys.includes('blueprint_sim') && sys.includes('case_desk') && sys.includes('roleplay_arena'));
     assert.ok(sys.includes('study_pack'));
   });

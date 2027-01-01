@@ -15,13 +15,11 @@ import { formatDistance, formatDuration, g2w, w2g } from './map-engine.ts';
 import { panelRuntime } from './panel-runtime.ts';
 import type { ArtifactDoc, GalleryItemDoc, InteractiveCardPayload, InteractiveField, ModelRef, ThinkingEffort, ToolCardData } from './types.ts';
 import { buildMemoryTools, type MemoryToolsHost } from './memory/tools.ts';
-import {
-  ALL_BUILTIN_TEMPLATES,
-  BUILTIN_PANEL_TEMPLATES,
-  resolvePanelTemplate,
-  type PanelTemplateKv,
-} from './panel-templates.ts';
-import { loadStudyTemplates, removeStudyTemplate, upsertStudyTemplate } from './study.ts';
+import type { PanelTemplateKv } from './panel-templates.ts';
+
+// P3：模板引擎（panel-templates/study/study-presets 全链）按需动态加载。
+// 工具 description 用固定 brief 字符串（与 BUILTIN_PANEL_TEMPLATES 的 id/name 一致，
+// 由 panel-templates.test 的守恒用例锁住防漂移），不再静态拖入模板数据。
 
 export interface ConfigSnapshot {
   id: string;
@@ -840,7 +838,8 @@ export const POLARIS_SDK_DOC =
   `8) 直调内置宿主工具 polaris.callTool(name,args)：可直接调用本插件工具及宿主白名单工具——${SANDBOX_HOST_TOOLS_DOC}。` +
   '【沙箱硬约束（必守）】① 严禁直调 fetch/XMLHttpRequest/WebSocket（CSP connect-src "none"），所有联网/跨域接口一律用 polaris.net.http(...)；② 严禁 localStorage/sessionStorage/indexedDB/cookie（opaque origin 抛 SecurityError），一律用 polaris.storage；③ 严禁原生 alert/confirm/prompt（无 allow-modals），一律用 polaris.ui.confirm/prompt 或 polaris.host.toast；④ 严禁 eval/new Function（CSP 禁 unsafe-eval）；⑤ 必须单文件自包含 index.html（CSS/JS 全部内联，禁 <script src="app.js"> 相对路径），移动端 390px 友好，严禁 min-height:100vh。';
 
-const BUILTIN_TEMPLATE_BRIEF = BUILTIN_PANEL_TEMPLATES.map((t) => `${t.id}(${t.name})`).join(' / ');
+// 与 BUILTIN_PANEL_TEMPLATES.map(t => `${t.id}(${t.name})`).join(' / ') 逐字一致（守恒用例锁住）
+const BUILTIN_TEMPLATE_BRIEF = 'table(交互数据表) / checklist(持久化清单) / dashboard(指标看板) / timeline(行程与时间轴) / calc(多参数计算器)';
 
 export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
   const htmlPreview: Capability = {
@@ -893,6 +892,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
           let initialData: Record<string, unknown> | undefined;
 
           if (templateId) {
+            const { resolvePanelTemplate } = await import('./panel-templates.ts');
             const resolved = await resolvePanelTemplate(host.templateKv, templateId, title, dataObj, challenge);
             html = resolved.html;
             resolvedTemplateId = resolved.templateId;
@@ -964,8 +964,12 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         run: async (a): Promise<ToolOutput> => {
           const action = str(a, 'action') || 'list';
           const kv = host.templateKv;
+          const { loadStudyTemplates } = await import('./study.ts');
           if (action === 'list') {
-            const customs = kv ? await loadStudyTemplates({ get: (k) => kv.get(k), set: (k, v) => kv.set(k, v), keys: () => (kv.keys ? kv.keys() : Promise.resolve([])) }) : [];
+            const [{ ALL_BUILTIN_TEMPLATES }, customs] = await Promise.all([
+              import('./panel-templates.ts'),
+              kv ? loadStudyTemplates({ get: (k) => kv.get(k), set: (k, v) => kv.set(k, v), keys: () => (kv.keys ? kv.keys() : Promise.resolve([])) }) : Promise.resolve([]),
+            ]);
             const panelBuiltins = ALL_BUILTIN_TEMPLATES.filter((t) => t.category === 'panel').map(
               (t) => `- [内置·日常] ${t.id}（${t.name}）：${t.desc} | 能力：${t.capabilities.join(', ')} | data=${t.dataHint}`,
             );
@@ -996,6 +1000,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
             keys: () => (kv.keys ? kv.keys() : Promise.resolve([])),
           };
           if (action === 'register') {
+            const { upsertStudyTemplate } = await import('./study.ts');
             const saved = await upsertStudyTemplate(studyKvAdapter, {
               id: str(a, 'id'),
               name: str(a, 'name') || str(a, 'id'),
@@ -1013,6 +1018,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
           if (action === 'remove') {
             const id = str(a, 'id');
             if (!id) throw new Error('请指定要删除的模板 id');
+            const { removeStudyTemplate } = await import('./study.ts');
             const ok = await removeStudyTemplate(studyKvAdapter, id);
             return { text: ok ? `已删除自定义模板「${id}」。` : `未找到自定义模板「${id}」。` };
           }

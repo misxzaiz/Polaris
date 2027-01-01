@@ -17,7 +17,6 @@ import {
   type CapStatus,
 } from '../core/capabilities.ts';
 import { panelRuntime } from '../core/panel-runtime.ts';
-import { buildCustomTemplatesPromptHint, resolvePanelTemplate } from '../core/panel-templates.ts';
 import { buildTerminalCapability } from '../core/terminal-capability.ts';
 import { TerminalService } from '../core/terminal.ts';
 import { PHONE_FULL } from '../core/build-flags.ts';
@@ -856,6 +855,23 @@ const LOCAL_KV: Kv = {
 function computerConnectionChanged(a: { baseUrl: string; token: string }, b: { baseUrl: string; token: string }): boolean {
   return a.baseUrl !== b.baseUrl || a.token !== b.token;
 }
+
+/**
+ * 备份采集的内置 KV 命名空间单权威（P6 注册表化）：
+ * 之前在 exportData / runAutoBackupNow 两处各写一份字面量数组，已出现过漂移风险；
+ * 新增内置域 KV 时只改这里。temp-files 显式排除（内容大且可在文件系统重建，不进备份）。
+ */
+const BUILTIN_BACKUP_KV_NAMESPACES: readonly string[] = [
+  LEDGER_NS,
+  TOKEN_LEDGER_NS,
+  TRANSLATE_NS,
+  SUGGESTIONS_NS,
+  'personal-hub',
+  STUDY_NS,
+  PHONE_CTRL_NS,
+  PET_NS,
+  CHATROOM_NS,
+];
 
 export class AppController {
   readonly store: Store<AppState> = createStore<AppState>({
@@ -4456,11 +4472,12 @@ export class AppController {
       ]);
       const targetPackId = st?.packId || activePackId;
       const activePack = targetPackId ? packs.find((p) => p.id === targetPackId) ?? null : null;
-      const parts = buildStudySystemPromptParts(st, settings.study, settings.promptMode, customTemplates, activePack);
+      const parts = await buildStudySystemPromptParts(st, settings.study, settings.promptMode, customTemplates, activePack);
       studyStatic = parts.static;
       studyDynamic = parts.dynamic;
     } else if (workMode !== 'computer' && settings.promptMode === 'full' && capEnabled(settings, 'html_preview')) {
       const customTemplates = await loadStudyTemplates(this.studyKv()).catch(() => [] as StudyTemplate[]);
+      const { buildCustomTemplatesPromptHint } = await import('../core/panel-templates.ts');
       panelTemplatesHint = buildCustomTemplatesPromptHint(customTemplates);
     }
     let petStatic = '';
@@ -7547,7 +7564,7 @@ export class AppController {
     const plugins = this.loadPlugins();
     const artifacts = await this.listArtifacts();
     // 导出内置插件 KV 数据（记账账单/台账/翻译历史/开场建议/个人空间/互动带学/手机中枢/桌宠/聊天室，敏感密钥脱敏）
-    const builtinKvNamespaces = ['pocket-ledger', 'token-ledger', 'translate', 'starter-suggestions', 'personal-hub', STUDY_NS, PHONE_CTRL_NS, PET_NS, CHATROOM_NS];
+    const builtinKvNamespaces = BUILTIN_BACKUP_KV_NAMESPACES;
     const pluginKv: Record<string, Record<string, unknown>> = {};
     for (const ns of builtinKvNamespaces) {
       const keys = await this.pluginKvKeys(ns).catch(() => [] as string[]);
@@ -7815,7 +7832,7 @@ export class AppController {
       }
       diagRead.stop({ size: docs.length });
       const artifacts = await this.listArtifacts().catch(() => [] as ArtifactDoc[]);
-      const builtinKvNamespaces = ['pocket-ledger', 'token-ledger', 'translate', 'starter-suggestions', 'personal-hub', STUDY_NS, PHONE_CTRL_NS, PET_NS, CHATROOM_NS];
+      const builtinKvNamespaces = BUILTIN_BACKUP_KV_NAMESPACES;
       const pluginKv: Record<string, Record<string, unknown>> = {};
       for (const ns of builtinKvNamespaces) {
         const keys = await this.pluginKvKeys(ns).catch(() => [] as string[]);
@@ -10297,6 +10314,7 @@ export class AppController {
     data: Record<string, unknown>,
     opts: { challenge?: string; saveToShelf?: boolean } = {},
   ): Promise<{ html: string; templateId: string; initialData: Record<string, unknown>; artifact?: ArtifactDoc }> {
+    const { resolvePanelTemplate } = await import('../core/panel-templates.ts');
     const resolved = await resolvePanelTemplate(this.studyKv(), templateId, title, data, opts.challenge);
     if (opts.saveToShelf) {
       const artifact = await this.saveArtifact({

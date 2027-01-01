@@ -9,10 +9,18 @@ import { useEffect, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { extractJsonStringField } from '../core/htmltext.ts';
-import { isAnyBuiltinTemplateId } from '../core/panel-templates.ts';
 import { SandboxedAppFrame } from './SandboxedAppFrame.tsx';
 import { useFullscreenLayer } from './useFullscreenLayer.ts';
 import { Icon } from './ui.tsx';
+
+// P3：内置模板 ID 固定集合（与 panel-templates/study-presets 的注册表一致，
+// 由 panel-templates.test 守恒用例锁住），避免整条模板引擎链随卡片静态入首屏
+const BUILTIN_TEMPLATE_IDS = new Set([
+  'table', 'checklist', 'dashboard', 'timeline', 'calc',
+  'curve', 'stepper', 'sandbox', 'match', 'tree', 'audio_lab',
+  'blueprint_sim', 'case_desk', 'flow_sim', 'roleplay_arena',
+]);
+const isBuiltinTemplateId = (id: string): boolean => BUILTIN_TEMPLATE_IDS.has(id.trim().toLowerCase());
 
 export { extractJsonStringField };
 
@@ -115,7 +123,7 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
     window.dispatchEvent(new CustomEvent('polaris:ask', { detail: hint }));
   };
 
-  const canSaveAsTemplate = !streaming && !!html.trim() && (!templateId || !isAnyBuiltinTemplateId(templateId));
+  const canSaveAsTemplate = !streaming && !!html.trim() && (!templateId || !isBuiltinTemplateId(templateId));
 
   const saveAsTemplate = async (): Promise<void> => {
     const id = tplId.trim().toLowerCase() || `tpl_${Date.now().toString(36).slice(-5)}`;
