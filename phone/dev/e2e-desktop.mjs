@@ -163,7 +163,8 @@ try {
     // 代码块里的 code 不该套上行内代码的浅色底（浅底衬浅字会看不清）
     assert.equal(await P.evaluate(() => getComputedStyle(document.querySelector('.md-code code')).backgroundColor), 'rgba(0, 0, 0, 0)', '代码块内的 code 不应有自己的底色');
     assert.ok(a.html.includes('<strong>Mock 模型</strong>'), '粗体');
-    assert.ok(a.html.includes('<li>'), '列表');
+    // 1eddb887 起非流式整段渲染带块锚点，<li data-li="0"> 形态；断言改查 class 化的 md-list 与 li 元素本体
+    assert.ok(a.html.includes('<ul class="md-list"'), '列表');
     assert.ok(a.html.includes('&lt;b&gt;'), '模型输出里的原始 HTML 被转义');
     assert.ok(!a.html.includes('<b>'));
     assert.equal(await P.evaluate(() => document.querySelector('.pp-title').textContent), '你好，介绍一下你自己');
