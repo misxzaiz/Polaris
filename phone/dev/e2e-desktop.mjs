@@ -110,7 +110,8 @@ try {
     await P.waitFor(S.sheet);
     const t = await sheetText();
     assert.match(t, /^添加模型服务/, '新增时标题应该是「添加」');
-    assert.ok(!t.includes('删除'), '新增时不应该出现删除按钮');
+    // 12-20 起 ProviderSheet 正文含「保留配置不删除」提示文案，须查删除按钮本体而非全文匹配
+    assert.ok(!(await P.evaluate(() => !!document.querySelector('.pp-sheet-foot .pp-btn-danger'))), '新增时不应该出现删除按钮');
     assert.ok(!(await P.evaluate(() => !!document.querySelector('.pp-toast'))), '弹层打开后，之前的提示条应该让位');
     await flows.fillProvider(P, { name: 'Mock', url: modelUrl, key: 'mock-key', model: 'mock-small' });
     await shot('02-provider.png');
@@ -137,7 +138,8 @@ try {
       assert.ok(t.includes(name), `缺少能力卡片：${name}`);
     }
     assert.match(t, /已连接 E2E 测试机 · Windows/);
-    assert.match(t, /电脑只是其中一项/);
+    // f82965bb 起文案改为「电脑专注模式与演播台会话会自动临时直出对应专属工具」
+    assert.match(t, /电脑专注模式与演播台会话会自动临时直出对应专属工具/);
     await shot('03-capabilities.png');
   });
 
