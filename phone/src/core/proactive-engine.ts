@@ -682,17 +682,237 @@ export function parseTaggedOutput(raw: string, speakers: RoomPersona[], streamin
   };
 }
 
+/**
+ * 聊天室标签流的增量预览状态机（P2-3）：
+ * 每个已闭合的行只进一次状态机（与 parseTaggedOutput 同一套行规则，逐行为等价实现，由
+ * stream-preview-chatroom 差分用例在任意前缀上对拍），未闭合尾行单独做一次只读判定。
+ * 取代旧路径「每个分片 parseTaggedStream(累计全文)」的整段重扫——12 字分片的 6K 回复
+ * 旧路径累计解析约 149 万字符，本预览器把该项压回正文本身量级（见 processedChars）。
+ */
+export class TaggedStreamPreviewer {
+  private committedLines: string[] = [];
+  private openTail = '';
+  private inThink = false;
+  private inCodeFence = false;
+  private reactEmoji: string | undefined;
+  private bubbles: Array<{ persona: RoomPersona; lines: string[]; kind: 'text' | 'voice'; sources: RoomMessageSource[] }> = [];
+  private jsonPossible: boolean | undefined;
+  private jsonMode = false;
+  private jsonWindow = '';
+  private headBuf = '';
+  /** 诊断/测试用：累计送入行处理与尾行判定的字符量（与旧路径整段重扫可比的口径） */
+  processedChars = 0;
+
+  private readonly speakers: RoomPersona[];
+
+  constructor(speakers: RoomPersona[]) {
+    this.speakers = speakers;
+  }
+
+  reset(): void {
+    this.committedLines = [];
+    this.openTail = '';
+    this.inThink = false;
+    this.inCodeFence = false;
+    this.reactEmoji = undefined;
+    this.bubbles = [];
+    this.jsonPossible = undefined;
+    this.jsonMode = false;
+    this.jsonWindow = '';
+    this.headBuf = '';
+  }
+
+  append(delta: string): this {
+    if (!delta) return this;
+    // 64 > `"bubbles":`+余量，任意分片宽度下都不会把键滑出窗口
+    this.jsonWindow = (this.jsonWindow + delta).slice(-64);
+    if (!this.jsonMode && this.jsonPossible && /"bubbles"\s*:/.test(this.jsonWindow)) this.jsonMode = true;
+    let buf = this.openTail + delta;
+    for (;;) {
+      const nl = buf.indexOf('\n');
+      if (nl < 0) break;
+      let line = buf.slice(0, nl);
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      buf = buf.slice(nl + 1);
+      this.commitLine(line);
+    }
+    this.openTail = buf;
+    this.classifyHead();
+    return this;
+  }
+
+  preview(): StreamingBubble[] {
+    if (!this.speakers.length) return [];
+    if (this.jsonMode) {
+      const raw = this.committedLines.join('\n') + (this.committedLines.length ? '\n' : '') + this.openTail;
+      this.processedChars += raw.length; // 旧 JSON 兼容路径仍整段解析（罕见路径，保持口径可比）
+      return extractStreamingBubbles(raw, this.speakers);
+    }
+    const dec = this.tailDecision();
+    const out: Array<{ persona: RoomPersona; text: string; kind: 'text' | 'voice'; sources?: RoomMessageSource[] }> = [];
+    const last = this.bubbles.length - 1;
+    for (let i = 0; i <= last; i++) {
+      const b = this.bubbles[i];
+      if (i === last && this.openTail) {
+        if (dec.kind === 'content') out.push({ persona: b.persona, text: [...b.lines, dec.text].join('\n').trim(), kind: b.kind, ...(b.sources.length ? { sources: b.sources } : {}) });
+        else if (dec.kind === 'source') out.push({ persona: b.persona, text: b.lines.join('\n').trim(), kind: b.kind, sources: [...b.sources, dec.card] });
+        else out.push({ persona: b.persona, text: b.lines.join('\n').trim(), kind: b.kind, ...(b.sources.length ? { sources: b.sources } : {}) });
+      } else {
+        out.push({ persona: b.persona, text: b.lines.join('\n').trim(), kind: b.kind, ...(b.sources.length ? { sources: b.sources } : {}) });
+      }
+    }
+    if (!this.bubbles.length && this.openTail) {
+      if (dec.kind === 'content' && dec.text.trim()) out.push({ persona: this.speakers[0], text: dec.text.trim(), kind: 'text' });
+      else if (dec.kind === 'source') out.push({ persona: this.speakers[0], text: '', kind: 'text', sources: [dec.card] });
+    }
+    return out
+      .filter((b) => Boolean(b.text || b.sources?.length))
+      .slice(0, 6)
+      .map((b, idx, arr) => ({
+        personaId: b.persona.id,
+        senderName: b.persona.name,
+        text: b.text,
+        kind: b.kind,
+        done: idx < arr.length - 1,
+        ...(b.sources?.length ? { sources: b.sources } : {}),
+      }));
+  }
+
+  /** 未闭合尾行的只读判定：与 commitLine 的行规则一一对应，但不改动任何已提交状态 */
+  private tailDecision(): { kind: 'content'; text: string } | { kind: 'source'; card: RoomMessageSource } | { kind: 'speaker' } | { kind: 'drop' } {
+    if (!this.openTail) return { kind: 'drop' };
+    this.processedChars += this.openTail.length;
+    const tail = this.tailThinkFiltered();
+    const trim = tail.trim();
+    if (!tail) return { kind: 'drop' };
+    if (!this.inCodeFence) {
+      if (/^\[react\s*[:：]\s*[^\]]+\]$/i.test(trim)) return { kind: 'drop' };
+      const srcM = /^\[source\s*[:：]\s*([^|\]]+)\|\s*(https?:\/\/[^\s\]]+)\s*\]$/i.exec(trim);
+      if (srcM) return { kind: 'source', card: { title: clipText(srcM[1].trim(), 120), url: srcM[2].trim(), site: extractHost(srcM[2].trim()) } };
+      const spkM = /^\[([^\]|]{1,24})(?:\s*\|\s*(voice|text))?\]$/i.exec(trim);
+      if (spkM) {
+        const clean = spkM[1].trim();
+        const matched = this.speakers.find((p) => p.name === clean || p.id === clean) || this.speakers.find((p) => clean.includes(p.name));
+        if (matched) return { kind: 'speaker' };
+      }
+    }
+    if (!this.inCodeFence && /^\[(?:react|source|[^\]]{0,12})$/i.test(trim) && !trim.endsWith(']')) return { kind: 'drop' };
+    return { kind: 'content', text: tail };
+  }
+
+  /** 尾行内的思考标签按 stripThinkTags 同语义过滤（含跨已提交/尾行边界的开闭状态） */
+  private tailThinkFiltered(): string {
+    let tail = this.openTail;
+    if (this.inThink) {
+      const c = tail.search(/<\/think>/i);
+      return c >= 0 ? tail.slice(c + '</think>'.length) : '';
+    }
+    for (;;) {
+      const o = tail.search(/<think>/i);
+      if (o < 0) return tail;
+      const after = tail.slice(o + '<think>'.length);
+      const c = after.search(/<\/think>/i);
+      if (c >= 0) {
+        tail = tail.slice(0, o) + after.slice(c + '</think>'.length);
+        continue;
+      }
+      return tail.slice(0, o);
+    }
+  }
+
+  private commitLine(line: string): void {
+    // 思考标签过滤：与 stripThinkTags 的配对删除/开放截断语义一致，跨行携带状态
+    let rest = line;
+    while (rest) {
+      if (this.inThink) {
+        const c = rest.search(/<\/think>/i);
+        if (c < 0) return;
+        this.inThink = false;
+        rest = rest.slice(c + '</think>'.length);
+        continue;
+      }
+      const o = rest.search(/<think>/i);
+      if (o >= 0) {
+        const before = rest.slice(0, o);
+        if (before) this.feedLine(before);
+        this.inThink = true;
+        rest = rest.slice(o + '<think>'.length);
+        continue;
+      }
+      this.feedLine(rest);
+      return;
+    }
+  }
+
+  private feedLine(line: string): void {
+    // JSON 形态定型后留底；键出现前旧算法仍走标签路径，两者并行直至 "bubbles" 亮相
+    if (this.jsonPossible) this.committedLines.push(line);
+    if (!this.jsonMode) {
+      this.processedChars += line.length;
+      this.handleTaggedLine(line);
+    }
+  }
+
+  /** 开头形态判定：与 parseTaggedOutput 的 ```json 围栏 + '{"bubbles"' 整体判定对齐，未定型前不落结论 */
+  private classifyHead(): void {
+    if (this.jsonPossible !== undefined || this.inThink) return;
+    const s = this.headBuf + this.tailThinkFiltered();
+    let rest = s;
+    // 围栏或 `json` 标记本身还没写完（含被部分剥掉的情形）：继续等，不提前定型
+    if (/^\s*`{0,2}(?:```j(?:s(?:o(?:n)?)?)?)?\s*$/i.test(s)) return;
+    const m = /^\s*```(?:json)?\s*/i.exec(rest);
+    if (m) rest = rest.slice(m[0].length);
+    else rest = rest.replace(/^\s+/, '');
+    if (!rest) return;
+    this.jsonPossible = rest.startsWith('{');
+    // 大段一次喂入时 32 字符滑窗可能错过开头键位：定型瞬间对已见文本补一次完整扫描
+    if (this.jsonPossible && !this.jsonMode && /"bubbles"\s*:/.test(s)) this.jsonMode = true;
+  }
+
+  /** 与 parseTaggedOutput 行循环逐行为等价的已提交行处理（streaming 半截控制行过滤同源） */
+  private handleTaggedLine(line: string): void {
+    const fallback = this.speakers[0];
+    if (!fallback) return;
+    const trim = line.trim();
+    if (trim.startsWith('```')) this.inCodeFence = !this.inCodeFence;
+    if (!this.inCodeFence) {
+      const reactM = /^\[react\s*[:：]\s*([^\]]+)\]$/i.exec(trim);
+      if (reactM) {
+        const em = reactM[1].trim();
+        if (ALLOWED_REACT_EMOJIS.has(em)) this.reactEmoji = em;
+        return;
+      }
+      const srcM = /^\[source\s*[:：]\s*([^|\]]+)\|\s*(https?:\/\/[^\s\]]+)\s*\]$/i.exec(trim);
+      if (srcM) {
+        const cur = this.bubbles[this.bubbles.length - 1];
+        const card: RoomMessageSource = { title: clipText(srcM[1].trim(), 120), url: srcM[2].trim(), site: extractHost(srcM[2].trim()) };
+        if (cur) cur.sources.push(card);
+        else this.bubbles.push({ persona: fallback, lines: [], kind: 'text', sources: [card] });
+        return;
+      }
+      const spkM = /^\[([^\]|]{1,24})(?:\s*\|\s*(voice|text))?\]$/i.exec(trim);
+      if (spkM) {
+        const clean = spkM[1].trim();
+        const matched = this.speakers.find((p) => p.name === clean || p.id === clean) || this.speakers.find((p) => clean.includes(p.name));
+        if (matched) {
+          this.bubbles.push({ persona: matched, lines: [], kind: spkM[2]?.toLowerCase() === 'voice' ? 'voice' : 'text', sources: [] });
+          return;
+        }
+      }
+    }
+    if (!this.inCodeFence && /^\[(?:react|source|[^\]]{0,12})$/i.test(trim) && !trim.endsWith(']')) return;
+    if (!this.bubbles.length) {
+      if (!trim) return;
+      this.bubbles.push({ persona: fallback, lines: [line], kind: 'text', sources: [] });
+    } else {
+      this.bubbles[this.bubbles.length - 1].lines.push(line);
+    }
+  }
+}
+
 /** 统一实时流式气泡入口：优先走零转义原生标签流，自动兼容旧 JSON 流 */
 export function parseTaggedStream(raw: string, speakers: RoomPersona[]): StreamingBubble[] {
-  const parsed = parseTaggedOutput(raw, speakers, true);
-  return parsed.bubbles.map((b, idx) => ({
-    personaId: b.persona.id,
-    senderName: b.persona.name,
-    text: b.text,
-    kind: b.kind,
-    done: idx < parsed.bubbles.length - 1,
-    ...(b.sources ? { sources: b.sources } : {}),
-  }));
+  return new TaggedStreamPreviewer(speakers).append(raw).preview();
 }
 
 /** 从未闭合的 JSON 字符串字段中增量解码正文（支持 \n / \" / \\ / \uXXXX） */
@@ -1196,6 +1416,8 @@ ${city ? `用户所在城市：${city}\n` : ''}用户长期记忆：${memories.l
     let accReasoning = '';
     const toolSteps: RoomProcessToolStep[] = [];
     const toolTraces: ToolTrace[] = [];
+    // P2-3：实时预览改为增量状态机，不再每个分片重扫累计全文
+    const previewer = new TaggedStreamPreviewer(speakers);
     const emitProc = (): void => {
       opts.onProcessUpdate?.({
         mode: 'deep',
@@ -1219,7 +1441,7 @@ ${city ? `用户所在城市：${city}\n` : ''}用户长期记忆：${memories.l
         deep: true,
         onDelta: (d) => {
           accText += d;
-          const live = parseTaggedStream(accText, speakers);
+          const live = previewer.append(d).preview();
           if (live.length) opts.onLiveBubbles?.(live);
         },
         onReasoning: (r) => {
@@ -1232,6 +1454,7 @@ ${city ? `用户所在城市：${city}\n` : ''}用户长期记忆：${memories.l
           else toolSteps.push({ ...step });
           if (step.status === 'running') {
             accText = '';
+            previewer.reset();
             deps.onProgress?.(`正在${step.label}${step.summary ? `：${step.summary.slice(0, 18)}` : ''}…`);
           }
           emitProc();
@@ -1821,6 +2044,8 @@ ${deepInstruction}
   let accReasoning = '';
   const toolSteps: RoomProcessToolStep[] = [];
   const toolTraces: ToolTrace[] = [];
+  // P2-3：实时预览改为增量状态机，不再每个分片重扫累计全文
+  const previewer = new TaggedStreamPreviewer(speakers);
   const emitProcess = (): void => {
     opts.onProcessUpdate?.({
       mode: deep ? 'deep' : 'fast',
@@ -1848,7 +2073,7 @@ ${deepInstruction}
     effortOverride: opts.effortOverride,
     onDelta: (delta) => {
       accText += delta;
-      const live = parseTaggedStream(accText, speakers);
+      const live = previewer.append(delta).preview();
       if (live.length) opts.onLiveBubbles?.(live);
     },
     onReasoning: (delta) => {

@@ -289,23 +289,35 @@ export async function runAgentLoop(opts: {
   const consecutiveFails = new Map<string, number>();
   const loopStartedAt = Date.now();
 
+  // onBlocks 在控制器合批之前逐片触发。文本块按写入替换，已发布的块可一直复用，不能就地校正旧快照。
+  const snapshotBlocks = (): MsgBlock[] => blocks.map((b) => (b.type === 'tool' ? { type: 'tool', trace: { ...b.trace } } : b));
   const emitBlocks = (): void => {
-    hooks.onBlocks?.(blocks.map((b) => (b.type === 'tool' ? { type: 'tool', trace: { ...b.trace } } : { ...b })));
+    hooks.onBlocks?.(snapshotBlocks());
   };
 
   const appendBlockText = (kind: 'text' | 'thinking', chunk: string): void => {
     if (!chunk) return;
     const last = blocks[blocks.length - 1];
-    if (last && last.type === kind) last.text += chunk;
-    else blocks.push({ type: kind, text: chunk });
+    if (last?.type === kind) {
+      if (hooks.onBlocks) blocks[blocks.length - 1] = { type: kind, text: last.text + chunk };
+      else last.text += chunk;
+    } else blocks.push({ type: kind, text: chunk });
     emitBlocks();
+  };
+
+  const correctLastText = (value: string): void => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      if (blocks[i].type !== 'text') continue;
+      blocks[i] = { type: 'text', text: value };
+      break;
+    }
   };
 
   const finish = (stopped: StopReason, error?: string): LoopResult => ({
     text,
     reasoning,
     tools: traces,
-    blocks: blocks.map((b) => (b.type === 'tool' ? { type: 'tool', trace: { ...b.trace } } : { ...b })),
+    blocks: snapshotBlocks(),
     steps,
     stopped,
     ...(totalUsage ? { usage: totalUsage } : {}),
@@ -536,8 +548,7 @@ export async function runAgentLoop(opts: {
         hooks.onDelta?.(res.text);
       } else if (res.text) {
         text = text.slice(0, text.length - stepText.length) + res.text;
-        const lastText = [...blocks].reverse().find((b) => b.type === 'text');
-        if (lastText && lastText.type === 'text') lastText.text = res.text;
+        correctLastText(res.text);
       }
     }
     emitBlocks();
@@ -677,10 +688,7 @@ export async function runAgentLoop(opts: {
       if (res.text !== stepText) {
         text = text.slice(0, text.length - stepText.length) + res.text;
         if (!stepText && res.text) blocks.push({ type: 'text', text: res.text });
-        else if (res.text) {
-          const lastText = [...blocks].reverse().find((b) => b.type === 'text');
-          if (lastText && lastText.type === 'text') lastText.text = res.text;
-        }
+        else if (res.text) correctLastText(res.text);
       }
       emitBlocks();
       stepText = res.text;
