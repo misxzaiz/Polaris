@@ -21,10 +21,12 @@ import {
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { ChatProgressRail } from './ChatProgressRail.tsx';
+import { HistoryPages } from './HistoryPages.tsx';
 import { AssistantBlock, UserBubble } from './MessageItem.tsx';
 import { FollowupChips } from './FollowupChips.tsx';
 import { resolveActiveModel } from '../core/settings.ts';
 import { Icon } from './ui.tsx';
+import { findHistoryMessage, scrollHistoryTo } from './historyScroll.ts';
 import { resolveClickToSpeechAnchor } from './voiceHighlight.ts';
 import type { ToolDef } from '../core/loop.ts';
 import type { Msg } from '../core/types.ts';
@@ -32,6 +34,7 @@ import type { Msg } from '../core/types.ts';
 export interface SavedScrollPos {
   top: number;
   stick: boolean;
+  openedMessages?: Set<string>;
 }
 
 export interface SessionWindowCellProps {
@@ -59,9 +62,6 @@ export interface SessionWindowCellProps {
 
 const HEAD_LONG_PRESS_MS = 450;
 
-/** 非激活（背景）窗口最多渲染多少条消息；0 = 不减载 */
-const BG_WINDOW_MSG_LIMIT = 80;
-
 /**
  * 历史消息列表整体 memo（流式卡顿根因修复）：
  * 流式期间每 40ms 的 turn 更新都会重渲染 SessionWindowCell，此前 600 条历史消息
@@ -80,9 +80,8 @@ const HistoryList = memo(function HistoryList({
   onScrollToTop,
   onRegenerate,
   onContinue,
-  bgLimited,
-  hiddenCount,
-  onExpandBg,
+  listRef,
+  openedMessages,
 }: {
   messages: Msg[];
   sid: string;
@@ -94,13 +93,17 @@ const HistoryList = memo(function HistoryList({
   onScrollToTop: (el: HTMLElement) => void;
   onRegenerate?: () => void;
   onContinue?: (boostSteps?: boolean) => void;
-  bgLimited: boolean;
-  hiddenCount: number;
-  onExpandBg: () => void;
+  listRef: React.RefObject<HTMLDivElement>;
+  openedMessages: Set<string>;
 }): React.JSX.Element {
   return (
-    <>
-      {messages.map((m) =>
+    <HistoryPages
+      key={sid}
+      messages={messages}
+      listRef={listRef}
+      openedMessages={openedMessages}
+      estimatedHeight={160}
+      renderMessage={(m) =>
         m.role === 'user' ? (
           <UserBubble
             key={m.id}
@@ -119,19 +122,9 @@ const HistoryList = memo(function HistoryList({
             onRegenerate={m.id === lastAssistantId && !hasTurn ? onRegenerate : undefined}
             onContinue={m.id === lastAssistantId && !hasTurn && m.stopped === 'max_steps' ? onContinue : undefined}
           />
-        ),
-      )}
-      {bgLimited && (
-        <button
-          type="button"
-          className="pp-win-more"
-          data-testid="bg-window-expand"
-          onClick={onExpandBg}
-        >
-          加载更早的 {hiddenCount} 条消息
-        </button>
-      )}
-    </>
+        )
+      }
+    />
   );
 });
 
@@ -196,16 +189,16 @@ export const SessionWindowCell = memo(function SessionWindowCell({
   // ChatProgressRail 重建 ResizeObserver 并对全部历史消息执行强制同步回流（getBoundingClientRect）
   const turnAssistantId = turn?.assistantId ?? null;
   const hasTurn = turn !== null;
-  const allVisible = useMemo(() => {
+  const visibleMessages = useMemo(() => {
     const list = rawMsgs ?? [];
     return turnAssistantId ? list.filter((m) => m.id !== turnAssistantId) : list;
   }, [rawMsgs, turnAssistantId]);
 
-  // 第 5 批·远端窗口减载：非激活窗口只渲染最近的窗口（长会话数百条全量 map 是多窗口卡顿热点）。
-  // 激活窗口始终全量（阅读、定位、rail 锚点都以它为准）；非激活窗口仅作背景预览。
-  const [bgLimit, setBgLimit] = useState(BG_WINDOW_MSG_LIMIT);
-  const bgLimited = !isActive && !standalone && bgLimit > 0 && allVisible.length > bgLimit;
-  const visibleMessages = bgLimited ? allVisible.slice(allVisible.length - bgLimit) : allVisible;
+  // 单窗与多窗互切会重建列表，恢复同一批已读段才能复用保存的滚动坐标。
+  const openedMessages = useMemo(
+    () => (sid && scrollPositionsRef?.current.get(sid)?.openedMessages) || new Set<string>(),
+    [sid, scrollPositionsRef],
+  );
 
   const lastAssistantId = useMemo(() => {
     for (let i = visibleMessages.length - 1; i >= 0; i--) {
@@ -298,9 +291,9 @@ export const SessionWindowCell = memo(function SessionWindowCell({
     if (!el) return;
     stick.current = true;
     setShowToBottom(false);
-    if (sid) scrollPositionsRef?.current.set(sid, { top: el.scrollHeight, stick: true });
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [sid, scrollPositionsRef]);
+    if (sid) scrollPositionsRef?.current.set(sid, { top: el.scrollHeight, stick: true, openedMessages });
+    scrollHistoryTo(el, el.scrollHeight);
+  }, [sid, scrollPositionsRef, openedMessages]);
 
   const scrollToMessageEl = useCallback((target: HTMLElement, opts?: { flash?: boolean; onlyIfAbove?: boolean }): void => {
     const list = listRef.current;
@@ -309,7 +302,7 @@ export const SessionWindowCell = memo(function SessionWindowCell({
     const targetTop = Math.max(0, relTop - 10);
     if (opts?.onlyIfAbove && targetTop >= list.scrollTop - 4) return;
     stick.current = false;
-    list.scrollTo({ top: targetTop, behavior: 'smooth' });
+    scrollHistoryTo(list, targetTop);
     if (opts?.flash) {
       target.classList.remove('pp-msg-flash');
       void target.offsetWidth;
@@ -332,12 +325,8 @@ export const SessionWindowCell = memo(function SessionWindowCell({
     (msgId: string): void => {
       const list = listRef.current;
       if (!list) return;
-      for (const el of list.querySelectorAll<HTMLElement>('[data-msg-id]')) {
-        if (el.dataset.msgId === msgId) {
-          scrollToMessageEl(el, { flash: true });
-          break;
-        }
-      }
+      const el = findHistoryMessage(list, msgId);
+      if (el) scrollToMessageEl(el, { flash: true });
     },
     [scrollToMessageEl],
   );
@@ -353,10 +342,6 @@ export const SessionWindowCell = memo(function SessionWindowCell({
     [sid],
   );
 
-  const expandBg = useCallback((): void => {
-    setBgLimit(0);
-  }, []);
-
   const listWrap = (
     <div
       className="pp-list-wrap"
@@ -364,6 +349,7 @@ export const SessionWindowCell = memo(function SessionWindowCell({
     >
       <div
         className="pp-list"
+        data-session-id={sid}
         ref={listRef}
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -371,7 +357,7 @@ export const SessionWindowCell = memo(function SessionWindowCell({
           stick.current = dist < stickyPx;
           setShowToBottom(dist > 220);
           if (sid) {
-            scrollPositionsRef?.current.set(sid, { top: el.scrollTop, stick: stick.current });
+            scrollPositionsRef?.current.set(sid, { top: el.scrollTop, stick: stick.current, openedMessages });
           }
         }}
       >
@@ -427,9 +413,8 @@ export const SessionWindowCell = memo(function SessionWindowCell({
               onScrollToTop={scrollToAssistantTop}
               onRegenerate={sid ? handleRegenerate : undefined}
               onContinue={sid ? handleContinue : undefined}
-              bgLimited={bgLimited}
-              hiddenCount={allVisible.length - visibleMessages.length}
-              onExpandBg={expandBg}
+              listRef={listRef}
+              openedMessages={openedMessages}
             />
             {turn && (
               <AssistantBlock

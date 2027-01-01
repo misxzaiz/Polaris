@@ -4362,21 +4362,6 @@ h6.md-h {
   font-size: 13px;
   padding: 28px 0;
 }
-/* 背景窗口减载后的「加载更早」入口（第 5 批）：不参与贴底与滚动跟随，独立块 */
-.pp-win-more {
-  display: block;
-  width: 100%;
-  padding: 10px 0 6px;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: center;
-  cursor: pointer;
-}
-.pp-win-more:active {
-  color: var(--text);
-}
 .pp-win-approval {
   flex: none;
   display: flex;

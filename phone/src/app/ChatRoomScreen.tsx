@@ -8,6 +8,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
+import { scrollHistoryTo } from './historyScroll.ts';
+import { HistoryPages } from './HistoryPages.tsx';
 import { isArtifactTool } from '../core/blocks.ts';
 import type { ReplyQuote, RoomMessage, RoomPersona, RoomProcessTrace } from '../core/chatroom.ts';
 import type { ToolDef } from '../core/loop.ts';
@@ -505,7 +507,7 @@ export function ChatRoomScreen(): React.JSX.Element {
     if (!el) return;
     stickRef.current = true;
     setShowToBottom(false);
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    scrollHistoryTo(el, el.scrollHeight);
   };
 
   const insertMention = useCallback((name: string): void => {
@@ -547,6 +549,40 @@ export function ChatRoomScreen(): React.JSX.Element {
     void app.rememberFromChatRoom(text);
     setActiveActionMsgId(null);
   }, []);
+
+  // 同一月可能有数千条消息，实时气泡更新时连历史段的遍历也要跳过。
+  const history = useMemo(() => (
+    <HistoryPages
+      key={activeRoom?.id}
+      listRef={listRef}
+      messages={messages}
+      estimatedHeight={110}
+      renderMessage={(m, idx) => (
+        <RoomMessageRow
+          key={m.id}
+          m={m}
+          prev={idx > 0 ? messages[idx - 1] : null}
+          persona={!m.senderId || m.senderId === 'user' ? undefined : personaMap.get(m.senderId)}
+          roomMode={activeRoom?.mode || 'group'}
+          toolMap={toolMap}
+          actionOpen={activeActionMsgId === m.id}
+          voiceExpanded={Boolean(expandedVoiceIds[m.id])}
+          playing={playingVoiceId === m.id}
+          onToggleAction={onToggleAction}
+          onToggleVoice={onToggleVoice}
+          onPlayVoice={onPlayVoice}
+          onMention={insertMention}
+          onQuote={onQuote}
+          onReact={onReact}
+          onDelete={onDelete}
+          onRemember={onRemember}
+        />
+      )}
+    />
+  ), [
+    activeRoom, messages, personaMap, toolMap, activeActionMsgId, expandedVoiceIds, playingVoiceId,
+    onToggleAction, onToggleVoice, onPlayVoice, insertMention, onQuote, onReact, onDelete, onRemember,
+  ]);
 
   const runHistorySearch = async (q: string): Promise<void> => {
     setSearchQuery(q);
@@ -827,27 +863,7 @@ export function ChatRoomScreen(): React.JSX.Element {
             </div>
           ) : (
             <div className="pp-cr-thread">
-              {messages.map((m, idx) => (
-                <RoomMessageRow
-                  key={m.id}
-                  m={m}
-                  prev={idx > 0 ? messages[idx - 1] : null}
-                  persona={!m.senderId || m.senderId === 'user' ? undefined : personaMap.get(m.senderId)}
-                  roomMode={activeRoom?.mode || 'group'}
-                  toolMap={toolMap}
-                  actionOpen={activeActionMsgId === m.id}
-                  voiceExpanded={Boolean(expandedVoiceIds[m.id])}
-                  playing={playingVoiceId === m.id}
-                  onToggleAction={onToggleAction}
-                  onToggleVoice={onToggleVoice}
-                  onPlayVoice={onPlayVoice}
-                  onMention={insertMention}
-                  onQuote={onQuote}
-                  onReact={onReact}
-                  onDelete={onDelete}
-                  onRemember={onRemember}
-                />
-              ))}
+              {history}
 
               {/* 实时过程条（思考流 + 全量工具调用步骤） */}
               {(sending || proactiveRunning) && liveProcess && (

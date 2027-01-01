@@ -2,21 +2,21 @@
  * 极窄侧边对话进度条（ChatProgressRail）：
  * - 按「对话轮次（用户提问）」建锚点，叠加在 .pp-list-wrap 右缘内侧，零挤压正文宽度；
  * - 静默态 1.6s 后自动淡化为极细微点，滚动或触碰瞬间唤醒；
- * - 支持轻点直跳与纵向拖拽扫览（左侧磨砂预览浮签显示轮次序号、时间与提问摘录），松手平滑跳转并脉冲高亮目标消息；
+ * - 支持轻点直跳与纵向拖拽扫览（左侧磨砂预览浮签显示轮次序号、时间与提问摘录），松手跳转并脉冲高亮目标消息；
  * - 避让 Android 全面屏右缘侧滑返回手势，不遮挡顶栏与底部「回到底部」胶囊。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { contentToText } from '../core/sessions.ts';
 import type { Msg } from '../core/types.ts';
 
 interface TurnNode {
   id: string;
   at: number;
+  index: number;
   preview: string;
 }
 
 interface AnchorMetric {
-  id: string;
   top: number;
   ratio: number;
 }
@@ -41,7 +41,7 @@ function summarizeUserMsg(m: Msg): string {
   return '（消息）';
 }
 
-export function ChatProgressRail({
+export const ChatProgressRail = memo(function ChatProgressRail({
   listRef,
   messages,
   disabled = false,
@@ -53,10 +53,9 @@ export function ChatProgressRail({
   onJumpToMessage: (msgId: string) => void;
 }): React.JSX.Element | null {
   const turns = useMemo<TurnNode[]>(
-    () =>
-      messages
-        .filter((m) => m.role === 'user')
-        .map((m) => ({ id: m.id, at: m.at, preview: summarizeUserMsg(m) })),
+    () => messages.flatMap((m, index) => m.role === 'user'
+      ? [{ id: m.id, at: m.at, index, preview: summarizeUserMsg(m) }]
+      : []),
     [messages],
   );
 
@@ -64,15 +63,6 @@ export function ChatProgressRail({
   const metricsRef = useRef<AnchorMetric[]>([]);
   const ratiosRef = useRef<number[]>([]);
   const scrollableRef = useRef(false);
-  /** 增量锚点：msgId → DOM 节点（含 null 结果，表示已确认卸载），turns 变化时轮换 */
-  const domCacheRef = useRef<Map<string, HTMLElement | null>>(new Map());
-  // turns 增删（新轮次落地 / 消息删除）时轮换缓存：只保留仍在场的 id，防止 Map 无限增长
-  useEffect(() => {
-    const cache = domCacheRef.current;
-    if (!cache.size) return;
-    const live = new Set(turns.map((t) => t.id));
-    for (const id of cache.keys()) if (!live.has(id)) cache.delete(id);
-  }, [turns]);
   const wakeTimer = useRef<number | undefined>(undefined);
   const scrollRaf = useRef(0);
 
@@ -139,33 +129,30 @@ export function ChatProgressRail({
     }
     const listTop = el.getBoundingClientRect().top;
     const denom = Math.max(1, el.scrollHeight - 40);
-    // 第 5 批：增量锚点测量。整表 getBoundingClientRect 是 O(N) 强制回流，
-    // 长会话（数百轮）流式期间反复全量测量是卡顿热点。改为：
-    // - DOM 节点 Map 只建一次（id → node），增量轮换（新增的用户轮次才查询节点）；
-    // - 已测锚点直接复用上次的 top（消息一旦落位，其文档流位置只有后续内容追加才会变，
-    //   而追加只影响其后的锚点——用「新 top 不小于旧 top」的单调性兜底）；
-    // - 只有找不到 DOM（消息被虚拟化/卸载）或新增轮次才走估算路径。
-    const prev = metricsRef.current;
-    const prevById = prev.length ? new Map(prev.map((m) => [m.id, m])) : null;
-    const domQuery = (id: string): HTMLElement | null => {
-      const hit = domCacheRef.current.get(id);
-      if (hit !== undefined) return hit;
-      const node = el.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(id)}"][data-role="user"]`);
-      domCacheRef.current.set(id, node);
-      return node;
-    };
+    // 只遍历已挂载的用户节点与占位段。未读段内按消息顺序插值，页面展开后
+    // 自动换成实测位置，避免为每条未挂载消息扫描整棵 DOM 或缓存过期空节点。
+    const offset = el.scrollTop - listTop;
+    const positions = new Map<string, number>();
+    const pages = [];
+    for (const node of el.querySelectorAll<HTMLElement>('[data-history-start], [data-role="user"][data-msg-id]')) {
+      const rect = node.getBoundingClientRect();
+      if (node.dataset.historyStart !== undefined) {
+        pages.push({ start: Number(node.dataset.historyStart), end: Number(node.dataset.historyEnd), rect });
+      } else if (node.dataset.msgId) {
+        positions.set(node.dataset.msgId, rect.top);
+      }
+    }
     const raw: AnchorMetric[] = [];
-    for (let i = 0; i < turns.length; i++) {
-      const t = turns[i];
-      const old = prevById?.get(t.id);
-      const dom = domQuery(t.id);
-      const top = dom
-        ? Math.max(0, Math.round(dom.getBoundingClientRect().top - listTop + el.scrollTop))
-        : old
-          ? old.top // 节点被卸载：沿用上次实测位置（流式追加只影响其后锚点，误差有界）
-          : Math.round((i / Math.max(1, turns.length - 1)) * maxScroll);
+    let pageIndex = 0;
+    for (const t of turns) {
+      while (pageIndex < pages.length && pages[pageIndex].end <= t.index) pageIndex++;
+      const page = pages[pageIndex];
+      const y = page && page.start <= t.index
+        ? page.rect.top + page.rect.height * (t.index - page.start) / (page.end - page.start)
+        : positions.get(t.id) ?? listTop;
+      const top = Math.max(0, Math.round(y + offset));
       const ratio = Math.max(0, Math.min(1, top / denom));
-      raw.push({ id: t.id, top, ratio });
+      raw.push({ top, ratio });
     }
     // 保证最小视觉间隔防刻度粘连，同时尽量忠实反映各轮高度占比
     const n = raw.length;
@@ -368,4 +355,4 @@ export function ChatProgressRail({
       )}
     </div>
   );
-}
+});

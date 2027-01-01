@@ -6,6 +6,7 @@
  * - 旧 WebView 或「段落高亮」模式平滑降级为 .pp-tts-block 柔和底色；
  * - 滚动遵循 18%~56% 舒适带策略；用户一碰 .pp-list 滑动即让出滚动权，不抢用户滚动条。
  */
+import { findHistoryMessage, scrollHistoryTo } from './historyScroll.ts';
 import type { SpeechUnit } from '../core/speech-units.ts';
 import type { TtsHighlightMode } from '../core/tts.ts';
 
@@ -67,7 +68,7 @@ export class PhoneVoiceHighlighter {
   }
 
   private bindList(): HTMLElement | null {
-    const el = document.querySelector<HTMLElement>('.pp-list');
+    const el = this.activeMsgEl?.closest<HTMLElement>('.pp-list') ?? null;
     if (el === this.listEl) return el;
     this.unbindList();
     if (!el) return null;
@@ -87,8 +88,8 @@ export class PhoneVoiceHighlighter {
   }
 
   private findUnitElements(unit: SpeechUnit): { msgEl: HTMLElement | null; blockEl: HTMLElement | null } {
-    const escId = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(unit.messageId) : unit.messageId;
-    const msgEl = document.querySelector<HTMLElement>(`[data-msg-id="${escId}"]`);
+    const list = document.querySelector<HTMLElement>(`.pp-list[data-session-id="${CSS.escape(unit.sessionId)}"]`);
+    const msgEl = list && findHistoryMessage(list, unit.messageId);
     if (!msgEl) return { msgEl: null, blockEl: null };
     const tbEl = msgEl.querySelector<HTMLElement>(`[data-tb="${unit.textBlockIdx}"]`) ?? msgEl;
     let blockEl = tbEl.querySelector<HTMLElement>(`[data-mb="${unit.mdBlockIdx}"]`);
@@ -237,7 +238,7 @@ export class PhoneVoiceHighlighter {
 
     const targetTop = Math.max(0, list.scrollTop + (relTop - lRect.height * 0.30));
     this.programmaticUntil = Date.now() + 650;
-    list.scrollTo({ top: targetTop, behavior: 'smooth' });
+    scrollHistoryTo(list, targetTop);
   }
 }
 
