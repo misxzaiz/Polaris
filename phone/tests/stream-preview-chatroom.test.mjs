@@ -66,6 +66,16 @@ test('旧 JSON 兼容路径：增量与整段等价', () => {
   assert.equal(one[0]?.text, '你好');
 });
 
+test('旧 JSON 兼容路径：首个大分片一次含完整行也不丢行（review 修复回归锁）', () => {
+  // 行在 classifyHead 定型 jsonPossible 之前被提交的场景：一次喂入含完整 JSON 行，
+  // 此前条件留底会丢掉已提交行，重组出残缺文档
+  const raw = '```json\n{"bubbles":[{"persona":"甲","text":"第一行内容","kind":"text"},\n{"persona":"乙","text":"第二行","kind":"text"}]}';
+  const one = new TaggedStreamPreviewer(speakers).append(raw).preview();
+  assert.equal(one.length, 2, '两个气泡都应解析出来');
+  assert.equal(one[0]?.text, '第一行内容');
+  assert.equal(one[1]?.text, '第二行');
+});
+
 test('跨分片标签流：控制行、代码围栏、思考标签与来源', () => {
   const raw = [
     '﻿﻿<think>分析</think>',

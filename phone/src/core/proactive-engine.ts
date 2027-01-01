@@ -698,7 +698,6 @@ export class TaggedStreamPreviewer {
   private jsonPossible: boolean | undefined;
   private jsonMode = false;
   private jsonWindow = '';
-  private headBuf = '';
   /** 诊断/测试用：累计送入行处理与尾行判定的字符量（与旧路径整段重扫可比的口径） */
   processedChars = 0;
 
@@ -717,7 +716,6 @@ export class TaggedStreamPreviewer {
     this.jsonPossible = undefined;
     this.jsonMode = false;
     this.jsonWindow = '';
-    this.headBuf = '';
   }
 
   append(delta: string): this {
@@ -843,8 +841,10 @@ export class TaggedStreamPreviewer {
   }
 
   private feedLine(line: string): void {
-    // JSON 形态定型后留底；键出现前旧算法仍走标签路径，两者并行直至 "bubbles" 亮相
-    if (this.jsonPossible) this.committedLines.push(line);
+    // 行留底改为无条件（review 修复）：首个大分片一次含完整行时，行会在 classifyHead
+    // 定型 jsonPossible 之前被提交，条件留底会丢行、致 JSON 兼容路径重组残缺文档。
+    // 标签路径只读 bubbles/状态机，不受多留底影响；内存随行数线性、终态由实例生命周期界定。
+    this.committedLines.push(line);
     if (!this.jsonMode) {
       this.processedChars += line.length;
       this.handleTaggedLine(line);
@@ -854,7 +854,9 @@ export class TaggedStreamPreviewer {
   /** 开头形态判定：与 parseTaggedOutput 的 ```json 围栏 + '{"bubbles"' 整体判定对齐，未定型前不落结论 */
   private classifyHead(): void {
     if (this.jsonPossible !== undefined || this.inThink) return;
-    const s = this.headBuf + this.tailThinkFiltered();
+    // review 修复：首个大分片一次含完整行时，头几行已进 committedLines、openTail 只剩尾段甚至为空，
+    // 只看尾段会漏判 ```json/{ 开头导致 jsonPossible 永不定型；须从已见文本的头部判起
+    const s = this.headSeenText();
     let rest = s;
     // 围栏或 `json` 标记本身还没写完（含被部分剥掉的情形）：继续等，不提前定型
     if (/^\s*`{0,2}(?:```j(?:s(?:o(?:n)?)?)?)?\s*$/i.test(s)) return;
@@ -865,6 +867,12 @@ export class TaggedStreamPreviewer {
     this.jsonPossible = rest.startsWith('{');
     // 大段一次喂入时 32 字符滑窗可能错过开头键位：定型瞬间对已见文本补一次完整扫描
     if (this.jsonPossible && !this.jsonMode && /"bubbles"\s*:/.test(s)) this.jsonMode = true;
+  }
+
+  /** 已见文本的头部（已提交行 + 尾行），供 classifyHead 判定开头形态；思考标签在行提交时已剥离 */
+  private headSeenText(): string {
+    const head = this.committedLines.slice(0, 2).join('\n') + (this.committedLines.length ? '\n' : '');
+    return head + this.openTail;
   }
 
   /** 与 parseTaggedOutput 行循环逐行为等价的已提交行处理（streaming 半截控制行过滤同源） */
