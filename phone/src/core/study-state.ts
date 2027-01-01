@@ -4,6 +4,10 @@
  * controller 启动路径只 import 这里；提示词与工具层在 study.ts（模板引擎动态加载）。
  */
 import type { StudyPresetSpec } from './study-presets.ts';
+// 唯一权威：StudyStyle/StudySettings/DEFAULT_STUDY_SETTINGS 定义在 study-settings.ts（settings.ts 轻量路径专用），
+// 这里纯重导出避免两处重复定义漂移
+export { DEFAULT_STUDY_SETTINGS, type StudySettings, type StudyStyle } from './study-settings.ts';
+import type { StudySettings, StudyStyle } from './study-settings.ts';
 
 export const STUDY_NS = 'study';
 export const STUDY_PANEL_ID = 'study:stage';
@@ -55,19 +59,6 @@ export function deriveBadgeFromTelemetry(snapshot?: Record<string, unknown> | nu
   }
   return null;
 }
-
-export type StudyStyle = 'sim' | 'explore' | 'socratic' | 'story';
-
-export interface StudySettings {
-  style: StudyStyle;
-  /** 上半区演播台默认占屏比例（0.35 ~ 0.75，默认 0.56） */
-  splitRatio: number;
-}
-
-export const DEFAULT_STUDY_SETTINGS: StudySettings = {
-  style: 'explore',
-  splitRatio: 0.56,
-};
 
 export const STUDY_STYLE_META: Record<StudyStyle, { label: string; desc: string }> = {
   sim: { label: '实战仿真', desc: '直接拉起高压蓝图压测、突发故障现场、动态粒子流或多角色对戏，真做真错再复盘' },
