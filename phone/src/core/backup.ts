@@ -326,18 +326,25 @@ export function serializeBackupWithSizeGuard(
     return count;
   };
 
+  // P5-2：超限裁剪不再每会话整包重编码。按“该会话降级前后的局部 JSON 字节差”扣减预算
+  //（base64 为 ASCII，局部差与整包差的偏差远小于一个附件本身，只会让预算略保守即多裁一个，
+  // 不会漏裁），循环结束后只做最终一次整包编码并回读真实字节数。
   for (let i = 0; i < order.length; i++) {
     const keepRecentPass = i < Math.max(0, order.length - 3);
     if (!keepRecentPass && bytes <= maxBytes) break;
-    const stripped = stripSessionLargeBinaries(clonedSessions[order[i].idx]);
+    const doc = clonedSessions[order[i].idx];
+    const before = utf8Len(JSON.stringify(doc));
+    const stripped = stripSessionLargeBinaries(doc);
     if (stripped > 0) {
+      const after = utf8Len(JSON.stringify(doc));
       trimmedAttachments += stripped;
-      json = JSON.stringify({ ...payload, sessions: clonedSessions });
-      bytes = utf8Len(json);
+      bytes -= before - after;
       if (bytes <= maxBytes) break;
     }
   }
 
+  json = JSON.stringify({ ...payload, sessions: clonedSessions });
+  bytes = utf8Len(json);
   return { json, bytes, trimmedAttachments };
 }
 
