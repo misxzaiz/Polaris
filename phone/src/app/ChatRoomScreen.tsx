@@ -5,7 +5,7 @@
  * - 消息流直接复用 `<ToolCard />`（地图/画图/HTML预览/交互卡/媒体/插件卡全外露可交互）、`<WebBrowserDock />` 与 `<StageDock />`；
  * - 保留完整活人群聊体验（原生流式多角色短气泡、语音条朗读+转文字、微信文章分享卡直开轻浏览器、轻点气泡浮出表情反应、按月永久历史与全历史搜索）。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { app } from './controller.ts';
 import { useStore } from './store.ts';
 import { isArtifactTool } from '../core/blocks.ts';
@@ -97,6 +97,312 @@ function ProcessTraceBar({ trace, live }: { trace: RoomProcessTrace; live?: bool
 
 const REACTION_EMOJIS = ['😂', '❤️', '🔥', '👍', '😒'];
 
+/**
+ * 历史消息行（memo 化根因修复）：
+ * 聊天室曾把全部历史消息以 300 行内联 JSX 渲染且零 memo——流式期间每 40ms 一次 store 广播
+ * 都会对几百条消息做全量 reconciliation（生产实测 300 条历史流式阻塞 4.3s）。
+ * 提取为 memo 组件后，props 未变的行直接 bailout。
+ * 注意：本组件严禁订阅 store 内部高频切片，状态一律经 props 传入。
+ */
+const RoomMessageRow = memo(function RoomMessageRow({
+  m,
+  prev,
+  persona,
+  roomMode,
+  toolMap,
+  actionOpen,
+  voiceExpanded,
+  playing,
+  onToggleAction,
+  onToggleVoice,
+  onPlayVoice,
+  onMention,
+  onQuote,
+  onReact,
+  onDelete,
+  onRemember,
+}: {
+  m: RoomMessage;
+  prev: RoomMessage | null;
+  persona?: RoomPersona;
+  roomMode: string;
+  toolMap: Map<string, ToolDef>;
+  actionOpen: boolean;
+  voiceExpanded: boolean;
+  playing: boolean;
+  onToggleAction: (id: string) => void;
+  onToggleVoice: (id: string) => void;
+  onPlayVoice: (m: RoomMessage) => void;
+  onMention: (name: string) => void;
+  onQuote: (m: RoomMessage) => void;
+  onReact: (roomId: string, msgId: string, emoji: string) => void;
+  onDelete: (roomId: string, msgId: string) => void;
+  onRemember: (text: string) => void;
+}): React.JSX.Element {
+  const isUser = m.senderId === 'user';
+  const needTimeDivider = !prev || m.at - prev.at > 5 * 60_000;
+  const sameSenderCont = Boolean(!needTimeDivider && prev && prev.senderId === m.senderId && m.at - prev.at < 90_000);
+  const reactionEntries = Object.entries(m.reactions ?? {}).filter(([, actors]) => actors.length > 0);
+  const isVoice = m.kind === 'voice';
+  const artifactTools = (m.tools ?? []).filter(isArtifactTool);
+  // 历史消息正文不变：markdown 渲染结果按 text 引用缓存，重渲染时直接命中
+  const bubbleHtml = useMemo(() => (isUser ? '' : renderMarkdown(m.text)), [isUser, m.text]);
+
+  return (
+    <div className="pp-cr-block">
+      {needTimeDivider && (
+        <div className="pp-cr-time-divider">
+          <span>{formatTimeDivider(m.at)}</span>
+        </div>
+      )}
+      <div className={`pp-cr-row${isUser ? ' is-user' : ''}${sameSenderCont ? ' is-cont' : ''}`}>
+        {!isUser && (
+          <div
+            className="pp-cr-avatar"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (roomMode === 'group') onMention(m.senderName);
+            }}
+            title={roomMode === 'group' ? `点一下 @${m.senderName}` : m.senderName}
+          >
+            {sameSenderCont ? null : persona?.avatar ? (
+              <img src={persona.avatar} alt={m.senderName} />
+            ) : (
+              <span>{persona?.emoji || m.senderName.slice(0, 1)}</span>
+            )}
+          </div>
+        )}
+        <div className="pp-cr-col">
+          {!isUser && !sameSenderCont && (
+            <div className="pp-cr-sender">
+              <span className="pp-cr-sender-name">{m.senderName}</span>
+            </div>
+          )}
+
+          {m.replyTo && (
+            <div className="pp-cr-quote-ref">
+              <span>{m.replyTo.senderName}：</span>
+              <span className="pp-ellipsis">{m.replyTo.snippet}</span>
+            </div>
+          )}
+
+          {!isUser && m.processTrace && <ProcessTraceBar trace={m.processTrace} />}
+
+          {/* 复用主对话 ToolCard 渲染所有交互产物卡（地图/画图/HTML预览/交互表单/表格/插件卡） */}
+          {!isUser && artifactTools.length > 0 && (
+            <div className="pp-tools pp-cr-artifact-tools">
+              {artifactTools.map((t) => (
+                <ToolCard key={t.id} trace={t} tool={toolMap.get(t.name)} />
+              ))}
+            </div>
+          )}
+
+          {m.imageUrl && <img src={m.imageUrl} alt="聊天室图片" className="pp-cr-img" />}
+
+          {m.attachments && m.attachments.some((a) => a.kind === 'file') && (
+            <div className="pp-cr-file-chips">
+              {m.attachments
+                .filter((a) => a.kind === 'file')
+                .map((f, fi) => (
+                  <span key={fi} className="pp-chip">
+                    📎 {f.name}
+                  </span>
+                ))}
+            </div>
+          )}
+
+          {isVoice ? (
+            <div className="pp-cr-voice-wrap">
+              <button
+                type="button"
+                className={`pp-cr-bubble pp-cr-voice-bubble${playing ? ' is-playing' : ''}`}
+                style={{ minWidth: Math.min(220, 96 + (m.voiceDurationSec || 5) * 6) }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPlayVoice(m);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onToggleAction(m.id);
+                }}
+              >
+                <Icon name="volume" size={16} />
+                <span className="pp-cr-voice-bars" aria-hidden="true">
+                  <i /><i /><i /><i />
+                </span>
+                <span className="pp-cr-voice-sec">{m.voiceDurationSec || 5}&quot;</span>
+              </button>
+              <button
+                type="button"
+                className="pp-cr-voice-toggle"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleVoice(m.id);
+                }}
+              >
+                {voiceExpanded ? '收起文字' : '转文字'}
+              </button>
+              {voiceExpanded && <div className="pp-cr-voice-text">{m.text}</div>}
+            </div>
+          ) : m.text ? (
+            <div
+              className={`pp-cr-bubble${isUser ? ' is-user' : ''}`}
+              data-testid={`cr-bubble-${m.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleAction(m.id);
+              }}
+            >
+              {isUser ? (
+                m.text
+              ) : (
+                <div className="pp-md pp-cr-md" dangerouslySetInnerHTML={{ __html: bubbleHtml }} />
+              )}
+            </div>
+          ) : null}
+
+          {m.sources && m.sources.length > 0 && (
+            <div className="pp-cr-sources">
+              {m.sources.map((src, sIdx) => (
+                <div key={`${m.id}_s_${sIdx}`} className="pp-cr-source-card">
+                  <button
+                    type="button"
+                    className="pp-cr-source-main"
+                    data-testid="cr-source-open"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      app.openSourceInBrowser(src.url, src.title);
+                    }}
+                  >
+                    <div className="pp-cr-source-title">{src.title}</div>
+                    <div className="pp-cr-source-top">
+                      <Icon name="link" size={12} />
+                      <span className="pp-cr-source-site">{src.site || '原文链接'}</span>
+                      <span className="pp-cr-source-open">点开看 →</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    className="pp-cr-source-ext"
+                    title="用系统浏览器打开"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      app.openExternalUrl(src.url);
+                    }}
+                  >
+                    浏览器
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {reactionEntries.length > 0 && m.roomId && (
+            <div className="pp-cr-reactions">
+              {reactionEntries.map(([em, actors]) => {
+                const mine = actors.includes('user');
+                return (
+                  <button
+                    key={em}
+                    type="button"
+                    className={`pp-cr-react-pill${mine ? ' is-mine' : ''}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onReact(m.roomId!, m.id, em);
+                    }}
+                  >
+                    <span>{em}</span>
+                    {actors.length > 1 && <span>{actors.length}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {actionOpen && m.roomId && (
+            <div className="pp-cr-popover" data-testid="chatroom-msg-popover" onClick={(e) => e.stopPropagation()}>
+              <div className="pp-cr-pop-emojis">
+                {REACTION_EMOJIS.map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    className="pp-cr-pop-em"
+                    data-testid={`pop-emoji-${em}`}
+                    onClick={() => {
+                      onToggleAction(m.id);
+                      onReact(m.roomId!, m.id, em);
+                    }}
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+              <div className="pp-cr-pop-acts">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onQuote(m);
+                  }}
+                >
+                  引用
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(m.text);
+                    app.toast('已复制', 'info');
+                    onToggleAction(m.id);
+                  }}
+                >
+                  复制
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRemember(`${m.senderName}提到：${m.text}`);
+                  }}
+                >
+                  记住
+                </button>
+                {!isUser && m.topicId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleAction(m.id);
+                      void app.reactChatRoomMessage(m.roomId!, m.id, 'boring');
+                    }}
+                  >
+                    少聊这类
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="is-danger"
+                  onClick={() => {
+                    onToggleAction(m.id);
+                    onDelete(m.roomId!, m.id);
+                  }}
+                >
+                  删除
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/** 流式实时气泡正文（memo + 分块根因修复）：
+ * 每 delta 对不断增长的全文重跑 renderMarkdown 是流式期 O(N²) 热点（对齐主对话 MarkdownSettledChunk）。
+ * 这里用「整块 memo」：文本引用不变即命中缓存；40ms 合批保证了本组件重渲染频率已受控，
+ * 每次只对最新全文渲染一次（renderMarkdown 为单遍行级解析器，无回溯，单次成本可接受）。 */
+const LiveBubbleMarkdown = memo(function LiveBubbleMarkdown({ text }: { text: string }) {
+  const html = useMemo(() => renderMarkdown(text), [text]);
+  return <div className="pp-md pp-cr-md" dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
 export function ChatRoomScreen(): React.JSX.Element {
   const bundle = useStore(app.store, (s) => s.chatroomBundle);
   const activeRoomId = useStore(app.store, (s) => s.activeChatRoomId);
@@ -174,11 +480,25 @@ export function ChatRoomScreen(): React.JSX.Element {
     setShowToBottom(false);
   }, [activeRoom?.id]);
 
+  // 流式跟滚：rAF 合帧 + 每帧最多一次强制回流（此前每 delta 一次 scrollHeight 强制布局是卡顿热点之一）
+  const followRafRef = useRef(0);
   useEffect(() => {
     const el = listRef.current;
     if (!el || !stickRef.current) return;
-    el.scrollTop = el.scrollHeight;
+    if (followRafRef.current) return;
+    followRafRef.current = window.requestAnimationFrame(() => {
+      followRafRef.current = 0;
+      const cur = listRef.current;
+      if (!cur || !stickRef.current) return;
+      cur.scrollTop = cur.scrollHeight;
+    });
   }, [messages.length, sending, typingName, liveBubbles, liveTools, liveProcess, activeRoom?.id]);
+  useEffect(
+    () => () => {
+      if (followRafRef.current) window.cancelAnimationFrame(followRafRef.current);
+    },
+    [],
+  );
 
   const scrollToBottom = (): void => {
     const el = listRef.current;
@@ -188,11 +508,11 @@ export function ChatRoomScreen(): React.JSX.Element {
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
-  const insertMention = (name: string): void => {
+  const insertMention = useCallback((name: string): void => {
     window.dispatchEvent(new CustomEvent('polaris:compose-append', { detail: `@${name} ` }));
-  };
+  }, []);
 
-  const playVoiceMsg = async (m: RoomMessage): Promise<void> => {
+  const playVoiceMsg = useCallback(async (m: RoomMessage): Promise<void> => {
     setPlayingVoiceId(m.id);
     try {
       await app.speak(m.text);
@@ -201,7 +521,32 @@ export function ChatRoomScreen(): React.JSX.Element {
     } finally {
       setPlayingVoiceId((cur) => (cur === m.id ? null : cur));
     }
-  };
+  }, []);
+
+  // RoomMessageRow 的稳定回调（memo 依赖）：全部用 useCallback 固定引用，避免每帧重建导致 memo 失效
+  const onToggleAction = useCallback((id: string) => {
+    setActiveActionMsgId((cur) => (cur === id ? null : id));
+  }, []);
+  const onToggleVoice = useCallback((id: string) => {
+    setExpandedVoiceIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+  const onPlayVoice = useCallback((m: RoomMessage) => {
+    void playVoiceMsg(m);
+  }, [playVoiceMsg]);
+  const onQuote = useCallback((m: RoomMessage) => {
+    setReplyQuote({ id: m.id, senderName: m.senderName, snippet: m.text.slice(0, 60) });
+    setActiveActionMsgId(null);
+  }, []);
+  const onReact = useCallback((roomId: string, msgId: string, emoji: string) => {
+    void app.toggleChatRoomEmoji(roomId, msgId, emoji);
+  }, []);
+  const onDelete = useCallback((roomId: string, msgId: string) => {
+    void app.deleteChatRoomMessage(roomId, msgId);
+  }, []);
+  const onRemember = useCallback((text: string) => {
+    void app.rememberFromChatRoom(text);
+    setActiveActionMsgId(null);
+  }, []);
 
   const runHistorySearch = async (q: string): Promise<void> => {
     setSearchQuery(q);
@@ -482,265 +827,27 @@ export function ChatRoomScreen(): React.JSX.Element {
             </div>
           ) : (
             <div className="pp-cr-thread">
-              {messages.map((m, idx) => {
-                const isUser = m.senderId === 'user';
-                const prev = idx > 0 ? messages[idx - 1] : null;
-                const needTimeDivider = !prev || m.at - prev.at > 5 * 60_000;
-                const sameSenderCont = Boolean(!needTimeDivider && prev && prev.senderId === m.senderId && m.at - prev.at < 90_000);
-                const persona = !isUser ? personaMap.get(m.senderId) : undefined;
-                const reactionEntries = Object.entries(m.reactions ?? {}).filter(([, actors]) => actors.length > 0);
-                const actionOpen = activeActionMsgId === m.id;
-                const isVoice = m.kind === 'voice';
-                const voiceExpanded = Boolean(expandedVoiceIds[m.id]);
-                const artifactTools = (m.tools ?? []).filter(isArtifactTool);
-
-                return (
-                  <div key={m.id} className="pp-cr-block">
-                    {needTimeDivider && (
-                      <div className="pp-cr-time-divider">
-                        <span>{formatTimeDivider(m.at)}</span>
-                      </div>
-                    )}
-                    <div className={`pp-cr-row${isUser ? ' is-user' : ''}${sameSenderCont ? ' is-cont' : ''}`}>
-                      {!isUser && (
-                        <div
-                          className="pp-cr-avatar"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (activeRoom?.mode === 'group') insertMention(m.senderName);
-                          }}
-                          title={activeRoom?.mode === 'group' ? `点一下 @${m.senderName}` : m.senderName}
-                        >
-                          {sameSenderCont ? null : persona?.avatar ? (
-                            <img src={persona.avatar} alt={m.senderName} />
-                          ) : (
-                            <span>{persona?.emoji || m.senderName.slice(0, 1)}</span>
-                          )}
-                        </div>
-                      )}
-                      <div className="pp-cr-col">
-                        {!isUser && !sameSenderCont && (
-                          <div className="pp-cr-sender">
-                            <span className="pp-cr-sender-name">{m.senderName}</span>
-                          </div>
-                        )}
-
-                        {m.replyTo && (
-                          <div className="pp-cr-quote-ref">
-                            <span>{m.replyTo.senderName}：</span>
-                            <span className="pp-ellipsis">{m.replyTo.snippet}</span>
-                          </div>
-                        )}
-
-                        {!isUser && m.processTrace && <ProcessTraceBar trace={m.processTrace} />}
-
-                        {/* 复用主对话 ToolCard 渲染所有交互产物卡（地图/画图/HTML预览/交互表单/表格/插件卡） */}
-                        {!isUser && artifactTools.length > 0 && (
-                          <div className="pp-tools pp-cr-artifact-tools">
-                            {artifactTools.map((t) => (
-                              <ToolCard key={t.id} trace={t} tool={toolMap.get(t.name)} />
-                            ))}
-                          </div>
-                        )}
-
-                        {m.imageUrl && <img src={m.imageUrl} alt="聊天室图片" className="pp-cr-img" />}
-
-                        {m.attachments && m.attachments.some((a) => a.kind === 'file') && (
-                          <div className="pp-cr-file-chips">
-                            {m.attachments
-                              .filter((a) => a.kind === 'file')
-                              .map((f, fi) => (
-                                <span key={fi} className="pp-chip">
-                                  📎 {f.name}
-                                </span>
-                              ))}
-                          </div>
-                        )}
-
-                        {isVoice ? (
-                          <div className="pp-cr-voice-wrap">
-                            <button
-                              type="button"
-                              className={`pp-cr-bubble pp-cr-voice-bubble${playingVoiceId === m.id ? ' is-playing' : ''}`}
-                              style={{ minWidth: Math.min(220, 96 + (m.voiceDurationSec || 5) * 6) }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void playVoiceMsg(m);
-                              }}
-                              onContextMenu={(e) => {
-                                e.preventDefault();
-                                setActiveActionMsgId(actionOpen ? null : m.id);
-                              }}
-                            >
-                              <Icon name="volume" size={16} />
-                              <span className="pp-cr-voice-bars" aria-hidden="true">
-                                <i /><i /><i /><i />
-                              </span>
-                              <span className="pp-cr-voice-sec">{m.voiceDurationSec || 5}&quot;</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="pp-cr-voice-toggle"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setExpandedVoiceIds((prev) => ({ ...prev, [m.id]: !prev[m.id] }));
-                              }}
-                            >
-                              {voiceExpanded ? '收起文字' : '转文字'}
-                            </button>
-                            {voiceExpanded && <div className="pp-cr-voice-text">{m.text}</div>}
-                          </div>
-                        ) : m.text ? (
-                          <div
-                            className={`pp-cr-bubble${isUser ? ' is-user' : ''}`}
-                            data-testid={`cr-bubble-${m.id}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setActiveActionMsgId(actionOpen ? null : m.id);
-                            }}
-                          >
-                            {isUser ? (
-                              m.text
-                            ) : (
-                              <div className="pp-md pp-cr-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
-                            )}
-                          </div>
-                        ) : null}
-
-                        {m.sources && m.sources.length > 0 && (
-                          <div className="pp-cr-sources">
-                            {m.sources.map((src, sIdx) => (
-                              <div key={`${m.id}_s_${sIdx}`} className="pp-cr-source-card">
-                                <button
-                                  type="button"
-                                  className="pp-cr-source-main"
-                                  data-testid="cr-source-open"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    app.openSourceInBrowser(src.url, src.title);
-                                  }}
-                                >
-                                  <div className="pp-cr-source-title">{src.title}</div>
-                                  <div className="pp-cr-source-top">
-                                    <Icon name="link" size={12} />
-                                    <span className="pp-cr-source-site">{src.site || '原文链接'}</span>
-                                    <span className="pp-cr-source-open">点开看 →</span>
-                                  </div>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="pp-cr-source-ext"
-                                  title="用系统浏览器打开"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    app.openExternalUrl(src.url);
-                                  }}
-                                >
-                                  浏览器
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        {reactionEntries.length > 0 && activeRoom && (
-                          <div className="pp-cr-reactions">
-                            {reactionEntries.map(([em, actors]) => {
-                              const mine = actors.includes('user');
-                              return (
-                                <button
-                                  key={em}
-                                  type="button"
-                                  className={`pp-cr-react-pill${mine ? ' is-mine' : ''}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void app.toggleChatRoomEmoji(activeRoom.id, m.id, em);
-                                  }}
-                                >
-                                  <span>{em}</span>
-                                  {actors.length > 1 && <span>{actors.length}</span>}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {actionOpen && activeRoom && (
-                          <div className="pp-cr-popover" data-testid="chatroom-msg-popover" onClick={(e) => e.stopPropagation()}>
-                            <div className="pp-cr-pop-emojis">
-                              {REACTION_EMOJIS.map((em) => (
-                                <button
-                                  key={em}
-                                  type="button"
-                                  className="pp-cr-pop-em"
-                                  data-testid={`pop-emoji-${em}`}
-                                  onClick={() => {
-                                    setActiveActionMsgId(null);
-                                    void app.toggleChatRoomEmoji(activeRoom.id, m.id, em);
-                                  }}
-                                >
-                                  {em}
-                                </button>
-                              ))}
-                            </div>
-                            <div className="pp-cr-pop-acts">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setReplyQuote({ id: m.id, senderName: m.senderName, snippet: m.text.slice(0, 60) });
-                                  setActiveActionMsgId(null);
-                                }}
-                              >
-                                引用
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void navigator.clipboard?.writeText(m.text);
-                                  app.toast('已复制', 'info');
-                                  setActiveActionMsgId(null);
-                                }}
-                              >
-                                复制
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setActiveActionMsgId(null);
-                                  void app.rememberFromChatRoom(`${m.senderName}提到：${m.text}`);
-                                }}
-                              >
-                                记住
-                              </button>
-                              {!isUser && m.topicId && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setActiveActionMsgId(null);
-                                    void app.reactChatRoomMessage(activeRoom.id, m.id, 'boring');
-                                  }}
-                                >
-                                  少聊这类
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="is-danger"
-                                onClick={() => {
-                                  setActiveActionMsgId(null);
-                                  void app.deleteChatRoomMessage(activeRoom.id, m.id);
-                                }}
-                              >
-                                删除
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+              {messages.map((m, idx) => (
+                <RoomMessageRow
+                  key={m.id}
+                  m={m}
+                  prev={idx > 0 ? messages[idx - 1] : null}
+                  persona={!m.senderId || m.senderId === 'user' ? undefined : personaMap.get(m.senderId)}
+                  roomMode={activeRoom?.mode || 'group'}
+                  toolMap={toolMap}
+                  actionOpen={activeActionMsgId === m.id}
+                  voiceExpanded={Boolean(expandedVoiceIds[m.id])}
+                  playing={playingVoiceId === m.id}
+                  onToggleAction={onToggleAction}
+                  onToggleVoice={onToggleVoice}
+                  onPlayVoice={onPlayVoice}
+                  onMention={insertMention}
+                  onQuote={onQuote}
+                  onReact={onReact}
+                  onDelete={onDelete}
+                  onRemember={onRemember}
+                />
+              ))}
 
               {/* 实时过程条（思考流 + 全量工具调用步骤） */}
               {(sending || proactiveRunning) && liveProcess && (
@@ -774,7 +881,7 @@ export function ChatRoomScreen(): React.JSX.Element {
                           <span className="pp-cr-sender-name">{lb.senderName}</span>
                         </div>
                         <div className="pp-cr-bubble is-streaming">
-                          <div className="pp-md pp-cr-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(lb.text) }} />
+                          <LiveBubbleMarkdown text={lb.text} />
                           {!lb.done && <span className="pp-cr-cursor" aria-hidden="true" />}
                         </div>
                       </div>

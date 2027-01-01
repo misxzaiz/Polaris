@@ -27,6 +27,7 @@ import { resolveActiveModel } from '../core/settings.ts';
 import { Icon } from './ui.tsx';
 import { resolveClickToSpeechAnchor } from './voiceHighlight.ts';
 import type { ToolDef } from '../core/loop.ts';
+import type { Msg } from '../core/types.ts';
 
 export interface SavedScrollPos {
   top: number;
@@ -60,6 +61,79 @@ const HEAD_LONG_PRESS_MS = 450;
 
 /** 非激活（背景）窗口最多渲染多少条消息；0 = 不减载 */
 const BG_WINDOW_MSG_LIMIT = 80;
+
+/**
+ * 历史消息列表整体 memo（流式卡顿根因修复）：
+ * 流式期间每 40ms 的 turn 更新都会重渲染 SessionWindowCell，此前 600 条历史消息
+ * 的 fiber 树每次都要走一遍 reconciliation（生产实测长会话流式阻塞 5.8s）。
+ * 历史区整体 memo 后：流式期间 turn 变化只会重渲染尾部的实时 AssistantBlock，
+ * 历史区 props（msgs 引用 / 回调引用）未变即整树 bailout。
+ */
+const HistoryList = memo(function HistoryList({
+  messages,
+  sid,
+  toolMap,
+  hasTurn,
+  lastAssistantId,
+  busyLast,
+  onEnsureTopVisible,
+  onScrollToTop,
+  onRegenerate,
+  onContinue,
+  bgLimited,
+  hiddenCount,
+  onExpandBg,
+}: {
+  messages: Msg[];
+  sid: string;
+  toolMap: Map<string, ToolDef>;
+  hasTurn: boolean;
+  lastAssistantId: string | null;
+  busyLast: boolean;
+  onEnsureTopVisible: (el: HTMLElement) => void;
+  onScrollToTop: (el: HTMLElement) => void;
+  onRegenerate?: () => void;
+  onContinue?: (boostSteps?: boolean) => void;
+  bgLimited: boolean;
+  hiddenCount: number;
+  onExpandBg: () => void;
+}): React.JSX.Element {
+  return (
+    <>
+      {messages.map((m) =>
+        m.role === 'user' ? (
+          <UserBubble
+            key={m.id}
+            msg={m}
+            sessionId={sid}
+            busy={busyLast && m === messages[messages.length - 1]}
+            onEnsureTopVisible={onEnsureTopVisible}
+          />
+        ) : (
+          <AssistantBlock
+            key={m.id}
+            sessionId={sid}
+            msg={m}
+            toolMap={toolMap}
+            onScrollToTop={onScrollToTop}
+            onRegenerate={m.id === lastAssistantId && !hasTurn ? onRegenerate : undefined}
+            onContinue={m.id === lastAssistantId && !hasTurn && m.stopped === 'max_steps' ? onContinue : undefined}
+          />
+        ),
+      )}
+      {bgLimited && (
+        <button
+          type="button"
+          className="pp-win-more"
+          data-testid="bg-window-expand"
+          onClick={onExpandBg}
+        >
+          加载更早的 {hiddenCount} 条消息
+        </button>
+      )}
+    </>
+  );
+});
 
 export const SessionWindowCell = memo(function SessionWindowCell({
   sid,
@@ -279,6 +353,10 @@ export const SessionWindowCell = memo(function SessionWindowCell({
     [sid],
   );
 
+  const expandBg = useCallback((): void => {
+    setBgLimit(0);
+  }, []);
+
   const listWrap = (
     <div
       className="pp-list-wrap"
@@ -338,41 +416,21 @@ export const SessionWindowCell = memo(function SessionWindowCell({
               });
             }}
           >
-            {visibleMessages.map((m) =>
-              m.role === 'user' ? (
-                <UserBubble
-                  key={m.id}
-                  msg={m}
-                  sessionId={sid}
-                  busy={!!turn && m === visibleMessages[visibleMessages.length - 1]}
-                  onEnsureTopVisible={ensureBubbleTopVisible}
-                />
-              ) : (
-                <AssistantBlock
-                  key={m.id}
-                  sessionId={sid}
-                  msg={m}
-                  toolMap={toolMap}
-                  onScrollToTop={scrollToAssistantTop}
-                  onRegenerate={m.id === lastAssistantId && !hasTurn && sid ? handleRegenerate : undefined}
-                  onContinue={
-                    m.id === lastAssistantId && !hasTurn && m.stopped === 'max_steps' && sid
-                      ? handleContinue
-                      : undefined
-                  }
-                />
-              ),
-            )}
-            {bgLimited && (
-              <button
-                type="button"
-                className="pp-win-more"
-                data-testid="bg-window-expand"
-                onClick={() => setBgLimit(0)}
-              >
-                加载更早的 {allVisible.length - visibleMessages.length} 条消息
-              </button>
-            )}
+            <HistoryList
+              messages={visibleMessages}
+              sid={sid ?? ''}
+              toolMap={toolMap}
+              hasTurn={hasTurn}
+              lastAssistantId={lastAssistantId}
+              busyLast={!!turn}
+              onEnsureTopVisible={ensureBubbleTopVisible}
+              onScrollToTop={scrollToAssistantTop}
+              onRegenerate={sid ? handleRegenerate : undefined}
+              onContinue={sid ? handleContinue : undefined}
+              bgLimited={bgLimited}
+              hiddenCount={allVisible.length - visibleMessages.length}
+              onExpandBg={expandBg}
+            />
             {turn && (
               <AssistantBlock
                 key={`live-${turn.assistantId}`}

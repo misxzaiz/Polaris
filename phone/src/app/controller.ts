@@ -978,6 +978,46 @@ export class AppController {
   private chatroomPlayCancel: (() => void) | null = null;
   private chatroomApprovalResolve: ((allow: boolean) => void) | null = null;
   private cachedChatroomKv: ChatroomKv | null = null;
+  // 聊天室流式合批（对齐主对话 pendingBuffers 的 40ms 合批根因修复）：
+  // onLiveBubbles / onLiveTools / onProcessUpdate 每个 SSE delta 一次裸 store.set 会把
+  // 整页（零 memo 的 ChatRoomScreen + 全量历史消息）按 token 频率反复重渲染，手机上直接卡死。
+  private chatroomLivePending: { bubbles?: StreamingBubble[]; tools?: ToolTrace[]; process?: RoomProcessTrace; typingName?: string } | null = null;
+  private chatroomLiveFlushTimer: number | undefined;
+
+  /** 聊天室流式回调合批入口：攒 40ms 一次性提交 store，避免逐 delta 全局广播 */
+  private scheduleChatroomLiveFlush(patch: { bubbles?: StreamingBubble[]; tools?: ToolTrace[]; process?: RoomProcessTrace; typingName?: string }): void {
+    this.chatroomLivePending = { ...this.chatroomLivePending, ...patch };
+    if (this.chatroomLiveFlushTimer !== undefined) return;
+    this.chatroomLiveFlushTimer = window.setTimeout(() => {
+      this.chatroomLiveFlushTimer = undefined;
+      const pending = this.chatroomLivePending;
+      this.chatroomLivePending = null;
+      if (!pending) return;
+      this.store.set({
+        ...(pending.bubbles ? { chatroomLiveBubbles: pending.bubbles } : {}),
+        ...(pending.tools ? { chatroomLiveTools: pending.tools } : {}),
+        ...(pending.process ? { chatroomLiveProcess: pending.process } : {}),
+        ...(pending.typingName !== undefined ? { chatroomTypingName: pending.typingName } : {}),
+      });
+    }, 40);
+  }
+
+  /** 流式回合结束：立即冲刷残余合批并取消定时器（终态不能等 40ms） */
+  private flushChatroomLiveNow(): void {
+    if (this.chatroomLiveFlushTimer !== undefined) {
+      window.clearTimeout(this.chatroomLiveFlushTimer);
+      this.chatroomLiveFlushTimer = undefined;
+    }
+    const pending = this.chatroomLivePending;
+    this.chatroomLivePending = null;
+    if (!pending) return;
+    this.store.set({
+      ...(pending.bubbles ? { chatroomLiveBubbles: pending.bubbles } : {}),
+      ...(pending.tools ? { chatroomLiveTools: pending.tools } : {}),
+      ...(pending.process ? { chatroomLiveProcess: pending.process } : {}),
+      ...(pending.typingName !== undefined ? { chatroomTypingName: pending.typingName } : {}),
+    });
+  }
 
   private repo: SessionRepo | null = null;
   private kv: Kv = LOCAL_KV;
@@ -12943,6 +12983,12 @@ export class AppController {
     if (this.proactiveInFlight) return this.proactiveInFlight;
     if (!this.bridge) return { status: 'error', mode: 'news', messages: [], note: '应用尚未就绪' };
     const isDeepScout = opts.mode === 'deep_scout';
+    // 残留合批定时器先清（防旧值污染本轮已重置的 live 状态）
+    if (this.chatroomLiveFlushTimer !== undefined) {
+      window.clearTimeout(this.chatroomLiveFlushTimer);
+      this.chatroomLiveFlushTimer = undefined;
+      this.chatroomLivePending = null;
+    }
     this.store.set({
       chatroomProactiveRunning: true,
       chatroomProactiveStatus: isDeepScout ? '自主深度调研启动中…' : '群友刷手机中…',
@@ -12976,8 +13022,9 @@ export class AppController {
             ...opts,
             ...(isDeepScout
               ? {
-                  onLiveBubbles: (live) => this.store.set({ chatroomLiveBubbles: live }),
-                  onProcessUpdate: (trace) => this.store.set({ chatroomLiveProcess: trace }),
+                  // 合批根因修复：deep_scout 直播回调同样按 40ms 合批，避免逐 delta 广播整页重渲染
+                  onLiveBubbles: (live) => this.scheduleChatroomLiveFlush({ bubbles: live }),
+                  onProcessUpdate: (trace) => this.scheduleChatroomLiveFlush({ process: trace }),
                 }
               : {}),
             deliverBubbles: (room, msgs) =>
@@ -12998,6 +13045,8 @@ export class AppController {
         return { status: 'error', mode: 'news', messages: [], note };
       } finally {
         this.proactiveInFlight = null;
+        // 冲刷残余合批（先于清空执行，防止 40ms 定时器随后把旧值写回）
+        this.flushChatroomLiveNow();
         this.store.set({
           chatroomProactiveRunning: false,
           chatroomProactiveStatus: '',
@@ -13146,6 +13195,12 @@ export class AppController {
     const effortOverride = this.state.chatroomEffort ?? (useDeep ? 'high' : 'off');
     const ac = new AbortController();
     this.chatroomSendAbort = ac;
+    // 上一回合若残留未冲刷的合批定时器，先清掉（其 40ms 后写回会把新回合已清空的 live 状态污染成旧值）
+    if (this.chatroomLiveFlushTimer !== undefined) {
+      window.clearTimeout(this.chatroomLiveFlushTimer);
+      this.chatroomLiveFlushTimer = undefined;
+      this.chatroomLivePending = null;
+    }
     this.store.set({
       chatroomSending: true,
       chatroomProactiveStatus: useDeep ? '深度思考分析中…' : '',
@@ -13178,18 +13233,20 @@ export class AppController {
             void this.refreshChatroomState(targetId);
           },
           onStatus: (st) => this.store.set({ chatroomProactiveStatus: st }),
+          // 合批根因修复：live 回调每个 delta 一次裸 store.set 会按 token 频率重渲染整页，
+          // 统一走 40ms 合批（对齐主对话 pendingBuffers 机制）
           onLiveBubbles: (live) => {
             const cur = live[live.length - 1];
-            this.store.set({
-              chatroomLiveBubbles: live,
-              ...(cur ? { chatroomTypingName: cur.senderName } : {}),
+            this.scheduleChatroomLiveFlush({
+              bubbles: live,
+              ...(cur ? { typingName: cur.senderName } : {}),
             });
           },
           onLiveTools: (liveTools) => {
-            this.store.set({ chatroomLiveTools: liveTools });
+            this.scheduleChatroomLiveFlush({ tools: liveTools });
           },
           onProcessUpdate: (trace) => {
-            this.store.set({ chatroomLiveProcess: trace });
+            this.scheduleChatroomLiveFlush({ process: trace });
           },
           deliverBubbles: (room, msgs) => this.deliverRoomBubblesWithCadence(room, msgs, { markUnread: false }),
         },
@@ -13212,6 +13269,8 @@ export class AppController {
       await this.refreshChatroomState(targetId);
     } finally {
       if (this.chatroomSendAbort === ac) this.chatroomSendAbort = null;
+      // 冲刷残余合批（避免 finally 清空后 40ms 定时器又把旧值写回 store）
+      this.flushChatroomLiveNow();
       this.store.set({
         chatroomSending: false,
         chatroomProactiveStatus: '',

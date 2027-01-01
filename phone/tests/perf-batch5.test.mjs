@@ -28,6 +28,10 @@ test('SessionWindowCell：背景窗口减载——非激活窗口只渲染最近
   // 有「加载更早」入口，点开恢复全量
   assert.match(src, /setBgLimit\(0\)/);
   assert.match(src, /加载更早/);
-  // UserBubble busy 只在最后一条为真（旧版全列表 busy=!!turn，一条 turn 状态翻转全列表重渲染）
-  assert.match(src, /busy=\{!!turn && m === visibleMessages\[visibleMessages\.length - 1\]\}/);
+  // UserBubble busy 只在最后一条为真（旧版全列表 busy=!!turn，一条 turn 状态翻转全列表重渲染）；
+  // 提取 HistoryList 整体 memo 后由 busyLast prop 承载同一语义
+  assert.match(src, /busyLast=\{!!turn\}/, 'HistoryList busyLast 应只在有 turn 时为真');
+  assert.match(src, /busy=\{busyLast && m === messages\[messages\.length - 1\]\}/, 'busy 只作用于最后一条消息');
+  // 历史列表整体 memo：流式期间 turn 变化不重渲染历史区（长会话流式卡顿根因修复）
+  assert.match(src, /const HistoryList = memo/, '历史列表应整体 memo 化');
 });
