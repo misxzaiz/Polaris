@@ -10,6 +10,17 @@ import type { ToolDef, ToolOutput } from './loop.ts';
 export type BrowserTargetKind = 'bilibili' | 'video' | 'web';
 export type BrowserViewMode = 'floating' | 'top' | 'full' | 'collapsed' | 'hide';
 
+/** 浏览器域持久化命名空间（pluginKv）：浏览历史 history / B 站搜索词 biliSearchHist（v4 起随整机备份） */
+export const BROWSER_KV_NS = 'browser';
+
+export interface BrowserHistoryEntry {
+  url: string;
+  title: string;
+  kind: BrowserTargetKind;
+  bvid?: string;
+  at: number;
+}
+
 export function normalizeBrowserMode(raw: unknown, fallback: BrowserViewMode = 'floating'): BrowserViewMode {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (s === 'split') return 'top';
@@ -41,7 +52,7 @@ export interface WebBrowserState {
   statusNote?: string;
   /** Android 原生置顶/折叠轻浏览器在顶栏下方占用的高度(dp)，供对话列表顶部动态留白 */
   nativeReserveTopDp?: number;
-  history: Array<{ url: string; title: string; kind: BrowserTargetKind; bvid?: string; at: number }>;
+  history: BrowserHistoryEntry[];
 }
 
 export const EMPTY_WEB_BROWSER: WebBrowserState = {
@@ -319,7 +330,7 @@ export function buildBrowserTools(host: BrowserToolHost): ToolDef[] {
       capability: 'browser',
       label: '操控浏览器与网页任意操作',
       description:
-        '操控内置轻浏览器执行任意网页/视频/标签操作（支持折叠后台离屏静默执行）：网页交互(click/dblclick/hover/tap_at 原生坐标点击/type/select/check/press/scroll/wait/wait_for 等待选择器或文字/find 站内搜索/extract 分页提取全文或链接/batch 单轮多步连招/eval 任意JS)、导航(back/forward/reload)、标签(tabs: list/new/switch/close)、视频(play/pause/seek/rate/mute/fullscreen)、形态与UA(mode/ua)。定位元素用 ref/selector/targetText；type 输入文字用 text（不再与定位词冲突）。',
+        '操控内置轻浏览器执行任意网页/视频/标签操作（支持折叠后台离屏静默执行）：网页交互(click/dblclick/hover/tap_at 原生坐标点击/type/select/check/press/scroll/wait/wait_for 等待选择器或文字/find 站内搜索/extract 分页提取全文或链接/batch 单轮多步连招/eval 任意JS)、导航(back/forward/reload)、标签(tabs: list/new/switch/close)、视频(play/pause/seek/rate/mute/fullscreen)、缩放(zoom: textZoom 50~200 文字缩放跨刷新保持)、形态与UA(mode/ua)。定位元素用 ref/selector/targetText；type 输入文字用 text（不再与定位词冲突）。',
       mutating: true,
       risk: 'safe-write',
       parameters: {
@@ -331,7 +342,7 @@ export function buildBrowserTools(host: BrowserToolHost): ToolDef[] {
               'click', 'dblclick', 'hover', 'tap_at', 'type', 'select', 'check', 'press',
               'scroll', 'wait', 'wait_for', 'find', 'extract', 'batch', 'eval',
               'back', 'forward', 'reload', 'tabs', 'mode', 'ua',
-              'play', 'pause', 'seek', 'rate', 'mute', 'fullscreen',
+              'play', 'pause', 'seek', 'rate', 'mute', 'fullscreen', 'zoom',
             ],
           },
           ref: { type: 'number', description: '元素编号（如 3）' },
@@ -363,6 +374,7 @@ export function buildBrowserTools(host: BrowserToolHost): ToolDef[] {
           tabIndex: { type: 'number', description: 'tabs switch/close 的标签索引（从 0 开始）' },
           url: { type: 'string', description: 'tabs new 时可选初始网址' },
           rate: { type: 'number', description: '视频倍速 0.25~4.0' },
+          textZoom: { type: 'number', description: 'zoom 动作的文字缩放百分比（50~200，100 为默认）' },
           muted: { type: 'boolean' },
           mode: { type: 'string', enum: ['floating', 'top', 'full', 'collapsed', 'hide'] },
           ua: { type: 'string', enum: ['desktop', 'mobile'] },
@@ -381,6 +393,15 @@ export function buildBrowserTools(host: BrowserToolHost): ToolDef[] {
           }
           const r = host.controlWebVideo(act, args);
           return { text: r.text };
+        }
+        if (act === 'zoom') {
+          const r = await nativeCall<Record<string, unknown>>('browser.act', {
+            op: 'zoom',
+            ...(args.textZoom !== undefined ? { textZoom: Math.round(Number(args.textZoom)) } : {}),
+          });
+          if (r.ok === false) throw new Error(String(r.error || '缩放失败'));
+          const zoom = typeof r.textZoom === 'number' ? r.textZoom : 100;
+          return { text: `已设置文字缩放 ${zoom}%（${zoom > 100 ? '放大' : zoom < 100 ? '缩小' : '默认'}，跨刷新保持）。` };
         }
         if (['play', 'pause', 'seek', 'rate', 'mute', 'fullscreen'].includes(act)) {
           const r = await nativeCall<Record<string, unknown>>('browser.video', {

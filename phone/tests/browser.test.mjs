@@ -199,4 +199,37 @@ describe('built-in light browser engine v3.2', () => {
     const shotOut = await byName.get('browser_inspect').run({ mode: 'screenshot' });
     assert.equal(shotOut.image?.data, 'QUJD');
   });
+
+  it('v4 zoom action: forwards textZoom to native browser.act and formats the reply', async () => {
+    const calls = [];
+    const bridge = {
+      kind: 'shell',
+      async device() { return { platform: 'android', actions: ['browser.open'] }; },
+      async relay() { throw new Error('unused'); },
+      async events() { return []; },
+      async native(action, args) {
+        calls.push({ action, args });
+        if (action === 'browser.act' && args.op === 'zoom') {
+          return { ok: true, textZoom: args.textZoom };
+        }
+        return { ok: true };
+      },
+    };
+    const tools = buildBrowserTools({
+      bridge: () => bridge,
+      supportsNativeBrowser: () => true,
+      openWebBrowser: () => {},
+      setWebBrowserMode: () => {},
+      closeWebBrowser: () => {},
+      controlWebVideo: () => ({ ok: true, text: 'ok' }),
+      getWebBrowserState: () => EMPTY_WEB_BROWSER,
+    });
+    const zoomTool = tools.find((t) => t.name === 'browser_act');
+
+    const out = await zoomTool.run({ action: 'zoom', textZoom: 140 });
+    assert.equal(calls[0].args.op, 'zoom');
+    assert.equal(calls[0].args.textZoom, 140);
+    assert.ok(out.text.includes('140%'));
+    assert.ok(out.text.includes('放大'));
+  });
 });

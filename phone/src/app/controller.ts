@@ -133,9 +133,11 @@ import {
 } from '../core/followup.ts';
 import { BUILTIN_PANELS } from './panels/registry.ts';
 import {
+  BROWSER_KV_NS,
   EMPTY_WEB_BROWSER,
   buildBrowserTools,
   normalizeBrowserTarget,
+  type BrowserHistoryEntry,
   type BrowserViewMode,
   type ParsedBrowserTarget,
   type WebBrowserState,
@@ -857,6 +859,28 @@ function computerConnectionChanged(a: { baseUrl: string; token: string }, b: { b
 }
 
 /**
+ * personal-hub 条目新增的唯一构造/落盘路径（v4 抽取）：
+ * panelRuntime 的 add 动作与浏览器「收藏此页」共用，保证条目形状（id/kind/title/url/at、上限 300）只有一份。
+ * 只构造条目并返回新列表；落盘由调用方完成。返回 null 表示参数不合法（无 title）。
+ */
+function buildPersonalHubItem(
+  params: { kind?: unknown; title?: unknown; url?: unknown; content?: unknown },
+): Record<string, unknown> | null {
+  const kind = params.kind === 'link' || params.kind === 'note' ? params.kind : 'todo';
+  const title = String(params.title || '').trim();
+  if (!title) return null;
+  return {
+    id: newId('hub'),
+    kind,
+    title,
+    ...(kind === 'link' ? { url: String(params.url || '').trim() } : {}),
+    ...(kind === 'note' ? { content: String(params.content || '') } : {}),
+    ...(kind === 'todo' ? { done: false } : {}),
+    at: Date.now(),
+  };
+}
+
+/**
  * 备份采集的内置 KV 命名空间单权威（P6 注册表化）：
  * 之前在 exportData / runAutoBackupNow 两处各写一份字面量数组，已出现过漂移风险；
  * 新增内置域 KV 时只改这里。temp-files 显式排除（内容大且可在文件系统重建，不进备份）。
@@ -871,6 +895,7 @@ const BUILTIN_BACKUP_KV_NAMESPACES: readonly string[] = [
   PHONE_CTRL_NS,
   PET_NS,
   CHATROOM_NS,
+  BROWSER_KV_NS,
 ];
 
 export class AppController {
@@ -1221,6 +1246,8 @@ export class AppController {
         return this.bridge.relay(req);
       },
     );
+    // 浏览器域持久化数据灌回（历史记录），失败不阻塞启动
+    void this.hydrateBrowserHistory().catch(() => {});
     this.store.set({ settings, memory: syncedMemory, memorySnapshot, snapshots, bridgeKind: this.bridge.kind });
     const plugins = this.loadPlugins();
     const caps = this.assembleCapabilities(plugins);
@@ -1683,18 +1710,8 @@ export class AppController {
           return kind ? items.filter((x) => x.kind === kind) : items;
         }
         if (action === 'add') {
-          const kind = params.kind === 'link' || params.kind === 'note' ? params.kind : 'todo';
-          const title = String(params.title || '').trim();
-          if (!title) throw new Error('add 需要 title');
-          const row = {
-            id: newId('hub'),
-            kind,
-            title,
-            ...(kind === 'link' ? { url: String(params.url || '').trim() } : {}),
-            ...(kind === 'note' ? { content: String(params.content || '') } : {}),
-            ...(kind === 'todo' ? { done: false } : {}),
-            at: Date.now(),
-          };
+          const row = buildPersonalHubItem(params);
+          if (!row) throw new Error('add 需要 title');
           const next = [row, ...items].slice(0, 300);
           await this.pluginKvSet('personal-hub', 'items', next);
           return { ok: true, item: row };
@@ -7397,6 +7414,9 @@ export class AppController {
           mode: d.mode === 'replace' ? 'replace' : this.state.settings.translate.pageMode,
         });
       }
+    } else if (e.type === 'browser-bookmark') {
+      // 原生 moreBar「收藏」chip 的唯一信令：无 payload，直接收藏 store 里当前页面
+      void this.bookmarkBrowserPage().catch((err) => this.toast(`收藏失败：${this.errorText(err)}`, 'error'));
     } else if (e.type === 'screen-record') {
       const d = (e.data ?? {}) as Partial<RecorderLiveState> & { event?: string; item?: RecordingItem };
       this.store.set((s) => ({
@@ -11030,19 +11050,74 @@ export class AppController {
     await this.bridge.native('browser.viewport', { op });
   }
 
+  /** 浏览历史的唯一写路径（v4：store 更新 + pluginKv 异步落盘，重启后由 hydrateBrowserHistory 恢复） */
   private recordBrowserHistory(target: ParsedBrowserTarget): void {
+    const entry: BrowserHistoryEntry = { url: target.url, title: target.title || target.url, kind: target.kind, bvid: target.bvid, at: Date.now() };
+    let next: BrowserHistoryEntry[] = [];
     this.store.set((s) => {
-      const entry = { url: target.url, title: target.title || target.url, kind: target.kind, bvid: target.bvid, at: Date.now() };
-      const hist = [entry, ...s.webBrowser.history.filter((x) => x.url !== target.url)].slice(0, 20);
-      return { webBrowser: { ...s.webBrowser, history: hist } };
+      next = [entry, ...s.webBrowser.history.filter((x) => x.url !== target.url)].slice(0, 20);
+      return { webBrowser: { ...s.webBrowser, history: next } };
     });
+    void this.pluginKvSet(BROWSER_KV_NS, 'history', next).catch(() => { /* 落盘失败不阻塞打开页面 */ });
+  }
+
+  /** 启动时把落盘的浏览历史灌回 store（损坏数据直接弃用，不阻塞启动） */
+  private async hydrateBrowserHistory(): Promise<void> {
+    try {
+      const raw = await this.pluginKvGet(BROWSER_KV_NS, 'history');
+      const hist = Array.isArray(raw) ? (raw as BrowserHistoryEntry[]).filter((x) => x && typeof x.url === 'string') : [];
+      if (!hist.length) return;
+      this.store.set((s) => ({ webBrowser: { ...s.webBrowser, history: hist.slice(0, 20) } }));
+    } catch { /* ignore */ }
+  }
+
+  /** 清空浏览历史（「最近打开」列表清空按钮） */
+  async clearBrowserHistory(): Promise<void> {
+    this.store.set((s) => ({ webBrowser: { ...s.webBrowser, history: [] } }));
+    await this.pluginKvSet(BROWSER_KV_NS, 'history', []).catch(() => {});
+  }
+
+  /** B 站搜索历史（去重前插，上限 20）：BrowserPanel 搜索框历史 chips 的读写单权威 */
+  async recordBiliSearchTerm(term: string): Promise<void> {
+    const q = term.trim();
+    if (!q) return;
+    const raw = await this.pluginKvGet(BROWSER_KV_NS, 'biliSearchHist').catch(() => null);
+    const list = Array.isArray(raw) ? (raw as string[]).filter((x) => typeof x === 'string') : [];
+    const next = [q, ...list.filter((x) => x !== q)].slice(0, 20);
+    await this.pluginKvSet(BROWSER_KV_NS, 'biliSearchHist', next).catch(() => {});
+  }
+
+  async getBiliSearchHistory(): Promise<string[]> {
+    const raw = await this.pluginKvGet(BROWSER_KV_NS, 'biliSearchHist').catch(() => null);
+    return Array.isArray(raw) ? (raw as string[]).filter((x) => typeof x === 'string').slice(0, 20) : [];
+  }
+
+  async clearBiliSearchHistory(): Promise<void> {
+    await this.pluginKvSet(BROWSER_KV_NS, 'biliSearchHist', []).catch(() => {});
+  }
+
+  /** 浏览器「收藏此页」：把当前 webBrowser 页面写入个人空间书签（原生收藏按钮与 H5 星标共用） */
+  async bookmarkBrowserPage(): Promise<void> {
+    const wb = this.state.webBrowser;
+    if (!wb.url) {
+      this.toast('当前没有打开的网页', 'info');
+      return;
+    }
+    const row = buildPersonalHubItem({ kind: 'link', title: wb.title || wb.url, url: wb.url });
+    if (!row) {
+      this.toast('收藏失败：页面缺少标题', 'error');
+      return;
+    }
+    const raw = await this.pluginKvGet('personal-hub', 'items');
+    const items = Array.isArray(raw) ? (raw as Array<Record<string, unknown>>) : [];
+    await this.pluginKvSet('personal-hub', 'items', [row, ...items].slice(0, 300));
+    this.toast('已收藏到个人空间', 'info');
   }
 
   openWebBrowserTarget(target: ParsedBrowserTarget, mode?: BrowserViewMode, forceMode = false): void {
     if (this.prepareWorkspaceBrowser(target, mode)) return;
+    this.recordBrowserHistory(target);
     this.store.set((s) => {
-      const entry = { url: target.url, title: target.title || target.url, kind: target.kind, bvid: target.bvid, at: Date.now() };
-      const hist = [entry, ...s.webBrowser.history.filter((x) => x.url !== target.url)].slice(0, 20);
       // 状态锁定：如果浏览器已处于打开或用户手动折叠态，非 forceMode 时保持用户当前形态不乱跳！
       const nextMode: BrowserViewMode =
         s.webBrowser.visible && !forceMode
@@ -11060,7 +11135,6 @@ export class AppController {
           embedUrl: target.embedUrl,
           bvid: target.bvid,
           title: target.title || target.url,
-          history: hist,
         },
       };
     });

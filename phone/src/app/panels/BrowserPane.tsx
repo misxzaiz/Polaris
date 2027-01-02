@@ -2,6 +2,7 @@ import { Suspense, lazy, useLayoutEffect, useRef, useState } from 'react';
 import { app } from '../controller.ts';
 import { useStore } from '../store.ts';
 import { Icon, IconButton } from '../ui.tsx';
+import { BrowserStage } from './BrowserPanel.tsx';
 
 // P3：BrowserPanel 本体按需加载，工作区只常驻轻量外壳（地址栏 + 原生视口槽）
 const LazyBrowserPanel = lazy(() => import('./BrowserPanel.tsx').then((m) => ({ default: m.BrowserPanel })));
@@ -88,6 +89,7 @@ export function BrowserPane({ active }: { active: boolean }): React.JSX.Element 
         {draft !== null || !url ? <IconButton label="打开网址" type="submit" disabled={!address.trim()}><Icon name="chevron" size={18} /></IconButton>
           : <IconButton label="刷新网页" onClick={() => navigate('reload')}><Icon name="refresh" size={16} /></IconButton>}
         {url && <IconButton label={home ? '返回网页' : '网址与历史'} aria-expanded={home} onClick={() => setHome(!home)}><Icon name={home ? 'x' : 'clock'} size={17} /></IconButton>}
+        {url && <IconButton label="收藏此页到个人空间" onClick={() => { void app.bookmarkBrowserPage().catch((e) => setError(app.errorText(e))); }}><Icon name="star" size={17} /></IconButton>}
       </form>
       {error && <div role="alert" className="pp-small pp-browser-error">{error}</div>}
       {(!url || home) && <div className="pp-browser-home">
@@ -102,11 +104,8 @@ export function BrowserPane({ active }: { active: boolean }): React.JSX.Element 
         </Suspense>
       </div>}
       {url && <div className="pp-browser-content" hidden={home}>
-        {native ? <NativeBrowserSlot active={active && !home} /> : wb.kind === 'video' ? (
-          <video key={revision} className="pp-webb-video" src={url} controls autoPlay playsInline />
-        ) : (
-          <iframe key={revision} className="pp-webb-iframe" src={wb.embedUrl || url} title={wb.title || '网页'}
-            allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowFullScreen referrerPolicy="no-referrer" />
+        {native ? <NativeBrowserSlot active={active && !home} /> : (
+          <BrowserStage kind={wb.kind} url={url} embedUrl={wb.embedUrl} title={wb.title || '网页'} revisionKey={revision} />
         )}
       </div>}
     </div>

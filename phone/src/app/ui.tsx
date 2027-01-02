@@ -10,7 +10,7 @@ export type IconName =
   | 'alert' | 'download' | 'upload' | 'spark' | 'eye' | 'eyeOff' | 'message' | 'clipboard' | 'bell'
   | 'pin' | 'volume' | 'globe' | 'clock' | 'phone' | 'cpu' | 'back' | 'folder' | 'file' | 'camera'
   | 'apps' | 'map' | 'code' | 'maximize' | 'minimize' | 'newChat' | 'sliders' | 'play' | 'toTop'
-  | 'grid';
+  | 'grid' | 'star';
 
 const P: Record<IconName, ReactElement> = {
   menu: <path d="M4 6h16M4 12h16M4 18h16" />,
@@ -120,6 +120,7 @@ const P: Record<IconName, ReactElement> = {
   minimize: <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />,
   newChat: <path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M18 3v6M15 6h6" />,
   play: <path d="M7 5l12 7-12 7z" fill="currentColor" stroke="none" />,
+  star: <path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1.1 5.8L12 16.8l-5.3 2.8 1.1-5.8-4.3-4.1 5.9-.8z" />,
 };
 
 export function Icon({ name, size = 20, className }: { name: IconName; size?: number; className?: string }) {

@@ -78,6 +78,28 @@ const QUICK_SITES = [
   { label: 'GitHub', url: 'https://github.com', ua: 'mobile' as const },
 ];
 
+/**
+ * v4 抽取的网页/视频嵌入渲染单实现：WebBrowserDock 与 BrowserPane 共用，
+ * 避免同款 iframe/video 属性（autoplay/fullscreen/encrypted-media/picture-in-picture）两处漂移。
+ */
+export function BrowserStage(props: { kind: string; url: string; embedUrl?: string; title: string; revisionKey?: string | number }): React.JSX.Element {
+  const frameSrc = props.kind === 'bilibili' ? (props.embedUrl || props.url) : props.url;
+  if (props.kind === 'video') {
+    return <video key={props.revisionKey} className="pp-webb-video" src={props.url} controls autoPlay playsInline />;
+  }
+  return (
+    <iframe
+      key={props.revisionKey ?? frameSrc}
+      className="pp-webb-iframe"
+      src={frameSrc}
+      title={props.title || '网页'}
+      allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+      allowFullScreen
+      referrerPolicy="no-referrer"
+    />
+  );
+}
+
 function getScreenBounds(): { left: number; right: number; top: number; bottom: number; width: number; height: number } {
   const el = typeof document !== 'undefined' ? document.querySelector('.pp-screen') : null;
   const r = el?.getBoundingClientRect();
@@ -92,6 +114,9 @@ function getScreenBounds(): { left: number; right: number; top: number; bottom: 
 /** 同屏轻浏览器与无沙箱视频播控容器（对齐画廊视觉，支持自由缩放与横屏自动全屏） */
 export function WebBrowserDock(): React.JSX.Element | null {
   const wb = useStore(app.store, (s) => s.webBrowser);
+  // v4 轻整合：Android 原生引擎自带完整顶条/moreBar/折叠球 UI，H5 外壳在此模式下是纯重复——早返回不渲染。
+  // PWA/浏览器环境（无 browser.open 桥）仍走本组件的 iframe/video 四形态，行为不变。
+  const nativeEngine = app.supports('browser.open');
   const [moreOpen, setMoreOpen] = useState(false);
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     const g = loadWebbFloatGeom() ?? webbFloatDefaults();
@@ -172,13 +197,12 @@ export function WebBrowserDock(): React.JSX.Element | null {
     return () => window.clearTimeout(orbTuckTimerRef.current);
   }, [wb.visible, wb.mode, orbMenuOpen, orbPos]);
 
-  if (wb.workspace || !wb.visible || !wb.url) return null;
+  if (nativeEngine || wb.workspace || !wb.visible || !wb.url) return null;
 
   const isFloating = wb.mode === 'floating';
   const isFull = wb.mode === 'full';
   const isCollapsed = wb.mode === 'collapsed';
   const isTop = wb.mode === 'top';
-  const frameSrc = wb.kind === 'bilibili' ? (wb.embedUrl || wb.url) : wb.url;
 
   const onBarPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (!isFloating || (e.target as HTMLElement).closest('button, a')) return;
@@ -496,19 +520,7 @@ export function WebBrowserDock(): React.JSX.Element | null {
 
       {/* 折叠态仅用 CSS 压缩高度不卸载节点，确保音频不断流且切回展开不重载视频 */}
       <div className="pp-webb-stage">
-        {wb.kind === 'video' ? (
-          <video className="pp-webb-video" src={wb.url} controls autoPlay playsInline />
-        ) : (
-          <iframe
-            key={frameSrc}
-            className="pp-webb-iframe"
-            src={frameSrc}
-            title={wb.title || '轻浏览器'}
-            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-            allowFullScreen
-            referrerPolicy="no-referrer"
-          />
-        )}
+        <BrowserStage kind={wb.kind} url={wb.url} embedUrl={wb.embedUrl} title={wb.title || '轻浏览器'} />
         {isFloating && (
           <div
             className="pp-webb-resize"
@@ -561,7 +573,13 @@ export function BrowserPanel({ embedded = false, onOpened }: { embedded?: boolea
   const [openMode, setOpenMode] = useState<BrowserViewMode>(wb.preferredMode || 'floating');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<BiliSearchItem[]>([]);
+  // v4：B 站搜索历史（持久化在 pluginKv 'browser' ns，与 MapTransitPanel 同款 UI 模式）
+  const [searchHist, setSearchHist] = useState<string[]>([]);
   const wbVisible = wb.visible && !!wb.url;
+
+  useEffect(() => {
+    void app.getBiliSearchHistory().then(setSearchHist).catch(() => {});
+  }, []);
 
   const go = async (opts: { url?: string; bvid?: string; title?: string; ua?: 'mobile' | 'desktop'; mode?: BrowserViewMode }): Promise<void> => {
     try {
@@ -573,11 +591,16 @@ export function BrowserPanel({ embedded = false, onOpened }: { embedded?: boolea
     }
   };
 
-  const searchBili = async (): Promise<void> => {
-    const q = kw.trim();
+  const searchBili = async (q0?: string): Promise<void> => {
+    const q = (q0 ?? kw).trim();
     if (!q) return;
+    setKw(q);
     setSearching(true);
     try {
+      // 命中即记入持久化搜索历史（失败不影响搜索）
+      void app.recordBiliSearchTerm(q).then(() =>
+        app.getBiliSearchHistory().then(setSearchHist).catch(() => {}),
+      ).catch(() => {});
       const resp = await app.relay({
         url: `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(q)}&page=1`,
         method: 'GET',
@@ -701,13 +724,47 @@ export function BrowserPanel({ embedded = false, onOpened }: { embedded?: boolea
             })}
           </div>
         )}
+        {searchHist.length > 0 && (
+          <div className="pp-row pp-wrap-row">
+            <span className="pp-small pp-muted pp-grow" style={{ alignSelf: 'center' }}>搜索历史</span>
+            <button
+              type="button"
+              className="pp-mini-btn"
+              onClick={() => {
+                setSearchHist([]);
+                void app.clearBiliSearchHistory().catch(() => {});
+              }}
+            >
+              清空
+            </button>
+            {searchHist.slice(0, 8).map((h) => (
+              <button
+                key={h}
+                type="button"
+                className="pp-mini-btn"
+                onClick={() => void searchBili(h)}
+              >
+                {h}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       </details>
       {/* 播放与浏览历史 */}
       {wb.history.length > 0 && (
         <div className="pp-card pp-stack">
-          <div className="pp-card-title">最近打开</div>
+          <div className="pp-row">
+            <div className="pp-card-title pp-grow">最近打开</div>
+            <button
+              type="button"
+              className="pp-mini-btn"
+              onClick={() => void app.clearBrowserHistory()}
+            >
+              清空
+            </button>
+          </div>
           {wb.history.slice(0, 8).map((h) => (
             <div key={h.url} className="pp-row pp-pc-rowitem">
               <div className="pp-grow pp-ellipsis pp-small">{h.title}</div>

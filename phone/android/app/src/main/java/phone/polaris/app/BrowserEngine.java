@@ -199,6 +199,8 @@ final class BrowserEngine {
     private final TextView landItemBtn;
     private final TextView fullItemBtn;
     private final TextView trModeBtn;
+    private final TextView zoomItemBtn;
+    private final TextView zoomOutBtn;
     private final View resizeCorner;
     private final View topSplitter;
     private final String mobileUa;
@@ -224,6 +226,8 @@ final class BrowserEngine {
     private boolean isLandscape = false;
     private boolean moreOpen = false;
     private boolean desktopUa = true; // 默认 PC 电脑模式
+    // v4 文字缩放：WebSettings.setTextZoom 跨 reload 原生保持，无需额外持久化
+    private int textZoom = 100;
     private boolean translateActive = false;
     private boolean translateBusy = false;
     private String translateMode = "bilingual"; // bilingual | replace
@@ -239,6 +243,9 @@ final class BrowserEngine {
     // 悬浮窗几何持久化：进程重启后恢复用户上次拖出的窗口大小与位置（参照 MainActivity webview-cache 的用法）
     private static final String PREF_GEOM = "browser-geometry";
     private final SharedPreferences geomPrefs;
+    // v4 标签会话持久化：重启后恢复上次打开的标签页（url/title 列表 + 活跃索引 + UA 模式）
+    private static final String PREF_SESSION = "browser-session";
+    private final SharedPreferences sessionPrefs;
     private Runnable pageReadyCallback = null;
     private View customVideoView;
     private WebChromeClient.CustomViewCallback customVideoCallback;
@@ -251,6 +258,7 @@ final class BrowserEngine {
         this.fullscreenLayer = fullscreenLayer;
         this.events = events;
         this.geomPrefs = activity.getSharedPreferences(PREF_GEOM, Context.MODE_PRIVATE);
+        this.sessionPrefs = activity.getSharedPreferences(PREF_SESSION, Context.MODE_PRIVATE);
         restoreFloatGeometry();
 
         // 离屏 1280x800 渲染容器（折叠后台态下把活跃 WebView 移到这里，懒加载与截图完全正常）
@@ -352,6 +360,22 @@ final class BrowserEngine {
                 clearWebTranslation(null);
             }
         });
+        // v4 收藏：无 payload 信令，页面侧读 store 当前页写入个人空间书签
+        TextView bookmarkBtn = makeChipBtn("收藏", v -> {
+            setMoreOpen(false);
+            try {
+                events.emit(Events.BROWSER_BOOKMARK, new JSONObject());
+            } catch (Exception ignored) {}
+        });
+        // v4 缩放：文字缩放 50~200，跨 reload 由 WebSettings 原生保持
+        zoomItemBtn = makeChipBtn("字+", v -> {
+            int next = Math.min(200, textZoom + 10);
+            applyTextZoom(next);
+        });
+        zoomOutBtn = makeChipBtn("字-", v -> {
+            int next = Math.max(50, textZoom - 10);
+            applyTextZoom(next);
+        });
 
         moreBar.addView(backBtn);
         moreBar.addView(reloadBtn);
@@ -361,6 +385,9 @@ final class BrowserEngine {
         moreBar.addView(uaItemBtn);
         moreBar.addView(tabItemBtn);
         moreBar.addView(trModeBtn);
+        moreBar.addView(bookmarkBtn);
+        moreBar.addView(zoomOutBtn);
+        moreBar.addView(zoomItemBtn);
 
         webHolder = new FrameLayout(activity);
         webHolder.setBackgroundColor(Color.BLACK);
@@ -450,6 +477,9 @@ final class BrowserEngine {
         overlayParent.addView(backgroundHost, idx, new FrameLayout.LayoutParams(OFFSCREEN_W, OFFSCREEN_H));
         overlayParent.addView(shell, idx + 1, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
         overlayParent.addView(collapsedOrb, idx + 2, new FrameLayout.LayoutParams(dp(46), dp(46)));
+
+        // v4 标签会话恢复：所有 UI 与首标签就绪后回放上次快照（mode 保持 hide 不弹窗）
+        restoreSessionSnapshot();
     }
 
     private TabEntry activeTab() {
@@ -523,6 +553,8 @@ final class BrowserEngine {
                     if ("workspace".equals(mode)) emitLayoutReserve(0);
                 }
                 view.evaluateJavascript(DESKTOP_VIEWPORT_JS + "(" + desktopUa + ");", null);
+                // v4 标签会话快照：url/title 在此最终确定，逐标签触发即逐次落盘
+                saveSessionSnapshot();
                 // 1C-2 后台巡检标签就绪：非活跃标签自己的 readyCallback（每标签独立结算一次）
                 if (tab != activeTab() && tab.readyCallback != null) {
                     Runnable tabReady = tab.readyCallback;
@@ -1278,6 +1310,89 @@ final class BrowserEngine {
         }
     }
 
+    /** v4 文字缩放：对所有标签生效（WebSettings 级别，跨 reload/reload UA 均保持），并同步按钮文案。 */
+    private void applyTextZoom(int zoom) {
+        textZoom = Math.max(50, Math.min(200, zoom));
+        for (TabEntry t : tabs) {
+            t.web.getSettings().setTextZoom(textZoom);
+        }
+        zoomItemBtn.setText(textZoom >= 200 ? "字大" : "字+");
+        zoomOutBtn.setText(textZoom <= 50 ? "字小" : "字-");
+        refreshBarTitle();
+    }
+
+    /**
+     * v4 标签会话快照：把当前标签（url/title）+ 活跃索引 + UA 模式写入 SharedPreferences。
+     * 写入时机：onPageFinished（逐标签最终确定 url/title）与 applyMode("hide")（关闭时最终落盘）。
+     */
+    private void saveSessionSnapshot() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (TabEntry t : tabs) {
+                String url = t.url == null ? "" : t.url;
+                if (url.isEmpty() || "about:blank".equals(url)) continue;
+                Uri u = Uri.parse(url);
+                if (!"http".equals(u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT))
+                        && !"https".equals(u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT))) continue;
+                if (isLoopbackHost(u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT))) continue;
+                arr.put(new JSONObject().put("url", url).put("title", t.title == null ? url : t.title));
+            }
+            sessionPrefs.edit()
+                    .putString("tabs", arr.toString())
+                    .putInt("active", activeTabIndex)
+                    .putBoolean("desktopUa", desktopUa)
+                    .putInt("textZoom", textZoom)
+                    .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * v4 标签会话恢复：构造完成后回放上次快照。首个空白标签直接复用，其余 createNewTab。
+     * 恢复只 loadUrl 不弹 UI（mode 保持 hide），用户下次打开看到的就是上次的标签。
+     */
+    private void restoreSessionSnapshot() {
+        try {
+            String raw = sessionPrefs.getString("tabs", null);
+            if (raw == null || raw.isEmpty()) return;
+            JSONArray arr = new JSONArray(raw);
+            if (arr.length() == 0) return;
+            desktopUa = sessionPrefs.getBoolean("desktopUa", true);
+            int savedZoom = sessionPrefs.getInt("textZoom", 100);
+            TabEntry first = tabs.isEmpty() ? null : tabs.get(0);
+            // 首个标签在构造早期已按默认 UA 配置，恢复的 UA 偏好需补应用；后续 createNewTab 走 configureTabWebView 自动生效
+            if (first != null && !desktopUa) {
+                first.web.getSettings().setUserAgentString(mobileUa);
+            }
+            int restoreCount = 0;
+            for (int i = 0; i < arr.length() && restoreCount < MAX_TABS; i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String url = o.optString("url", "");
+                String title = o.optString("title", url);
+                if (url.isEmpty()) continue;
+                if (restoreCount == 0 && first != null) {
+                    first.url = url;
+                    first.title = title;
+                    first.web.loadUrl(url);
+                } else {
+                    TabEntry nt = createNewTab(url, false);
+                    nt.title = title;
+                }
+                restoreCount++;
+            }
+            int active = sessionPrefs.getInt("active", 0);
+            if (restoreCount > 1 && active > 0 && active < tabs.size()) {
+                activeTabIndex = Math.min(active, tabs.size() - 1);
+            }
+            if (savedZoom != 100 && first != null) {
+                // 延迟到首个标签 onPageFinished 后再统一应用（applyTextZoom 遍历所有标签）
+                main.post(() -> applyTextZoom(savedZoom));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void applyCardBorder(boolean rounded, boolean elevated) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#181B22"));
@@ -1387,6 +1502,8 @@ final class BrowserEngine {
             setMoreOpen(false);
             // 1C-1 关闭浏览器：未决网页对话框按取消各结算一次
             settleAllDialogsExcept(null);
+            // v4 标签会话快照：关闭时最终落盘一次（覆盖关闭前最后一次导航）
+            saveSessionSnapshot();
             shell.setVisibility(View.GONE);
             collapsedOrb.setVisibility(View.GONE);
             WebView w = activeWeb();
@@ -2047,6 +2164,17 @@ final class BrowserEngine {
             return;
         }
         String op = args.optString("op", "").trim();
+        if ("zoom".equals(op)) {
+            // v4 文字缩放：不进 JS eval 管线，直接走 WebSettings（对所有标签生效）
+            int zoom = Math.max(50, Math.min(200, args.optInt("textZoom", textZoom)));
+            applyTextZoom(zoom);
+            try {
+                cb.ok(new JSONObject().put("ok", true).put("textZoom", textZoom));
+            } catch (Exception e) {
+                cb.fail(NativeActions.FAILED, e.getMessage());
+            }
+            return;
+        }
         if ("wait".equals(op)) {
             int ms = Math.max(150, Math.min(8000, args.optInt("ms", 1000)));
             setAiStatus("等待页面响应…");

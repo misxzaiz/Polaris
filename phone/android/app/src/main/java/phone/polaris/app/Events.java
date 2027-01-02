@@ -28,6 +28,7 @@ final class Events {
     static final String OVERLAY_ACTION = "overlay-action";
     static final String BROWSER_LAYOUT = "browser-layout";
     static final String BROWSER_TRANSLATE = "browser-translate";
+    static final String BROWSER_BOOKMARK = "browser-bookmark";
     static final String SCREEN_RECORD = "screen-record";
     static final String SPEECH_PARTIAL = "speech-partial";
     static final String A11Y_USER_AWAY = "a11y-user-away";
