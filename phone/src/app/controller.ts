@@ -10437,6 +10437,69 @@ export class AppController {
     this.store.set({ floatingPanel: { ...cur, collapsed: next } });
   }
 
+  /**
+   * inline 模式的交互面板秒开：不入演播室也不弹悬浮窗，把解析好的模板画布
+   * 以 html 卡片形式追加到当前会话消息流（与 render_html 的内嵌路径同构，复用 HtmlPreviewCard 渲染）。
+   * 唯一写入口走 setSessionMessages，与回退/编辑消息共用同一会话锁纪律。
+   */
+  private async openInlineInteractiveCard(spec: {
+    title: string;
+    html: string;
+    templateId?: string;
+    presetKind?: StudyPresetKind;
+    initialData?: Record<string, unknown>;
+  }): Promise<void> {
+    // 应用架登记一份（与 render_html 的 saveAsApp 默认行为一致，方便回访）
+    const saved = await this.saveArtifact({
+      title: spec.title,
+      html: spec.html,
+      pinned: true,
+      sessionId: this.state.sessionId ?? undefined,
+      templateId: spec.templateId,
+      templateData: spec.templateId ? spec.initialData : undefined,
+    }).catch(() => null);
+    const sid = this.state.sessionId;
+    if (!sid || !this.repo) {
+      this.toast(saved ? `「${spec.title}」已保存到应用架` : `「${spec.title}」已生成`, 'info');
+      return;
+    }
+    const msg: Msg = {
+      id: newId('m'),
+      role: 'assistant',
+      at: Date.now(),
+      content: `已内嵌打开交互面板「${spec.title}」。`,
+      tools: [
+        {
+          id: newId('t'),
+          name: 'render_html',
+          status: 'done',
+          durationMs: 0,
+          args: { title: spec.title, ...(spec.templateId ? { templateId: spec.templateId } : {}) },
+          card: {
+            kind: 'html',
+            title: spec.title,
+            data: {
+              html: spec.html,
+              appId: saved?.id,
+              saved: true,
+              ...(spec.templateId ? { templateId: spec.templateId } : {}),
+              ...(spec.initialData ? { initialData: spec.initialData } : {}),
+            },
+          },
+        },
+      ],
+    };
+    await this.withSessionLock(sid, async () => {
+      const doc = await this.repo!.get(sid);
+      if (!doc) return;
+      doc.messages.push(msg);
+      doc.updatedAt = Date.now();
+      await this.repo!.put(doc);
+      this.setSessionMessages(sid, doc.messages);
+    });
+    this.scheduleAutoBackup('inline-panel');
+  }
+
   closeFloatingInteractivePanel(): void {
     if (!this.state.floatingPanel) return;
     panelRuntime.unregister(FLOATING_PANEL_ID);
@@ -10534,7 +10597,7 @@ export class AppController {
     }
   }
 
-  /** 零延迟直接用模板 + 纯数据打开画布（演播室中打开则留在演播室，否则按 interactivePanelMode 默认走悬浮交互面板） */
+  /** 零延迟直接用模板 + 纯数据打开画布（演播室中打开则留在演播室；否则按 interactivePanelMode：floating=悬浮面板，inline=消息流内嵌卡，studio=进演播室） */
   async previewStudyTemplate(
     templateId: string,
     title: string,
@@ -10545,10 +10608,22 @@ export class AppController {
     const kv = this.studyKv();
     const resolved = await resolveTemplateStage(kv, templateId, title, challenge, data);
     const target = opts.target ?? 'auto';
+    const mode = this.state.settings.ui.interactivePanelMode;
     const openInStudio =
-      target === 'studio' ||
-      (target === 'auto' && (this.state.studyActive || this.state.settings.ui.interactivePanelMode === 'studio'));
+      target === 'studio' || (target === 'auto' && (this.state.studyActive || mode === 'studio'));
+    // inline 偏好（且非演播室上下文/显式悬浮）时走消息流内嵌卡，不弹悬浮窗
+    const openInline = !openInStudio && target === 'auto' && mode === 'inline';
 
+    if (openInline) {
+      await this.openInlineInteractiveCard({
+        title,
+        html: resolved.html,
+        templateId,
+        presetKind: resolved.presetKind,
+        initialData: resolved.stageData,
+      });
+      return;
+    }
     if (!openInStudio) {
       await this.openFloatingInteractivePanel({
         title,
@@ -10633,7 +10708,7 @@ export class AppController {
     if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('polaris:study-packs-updated'));
   }
 
-  /** 启动主题包中的某个知识单元：默认按用户偏好以悬浮交互面板秒开（若当前已在演播室则留在演播室） */
+  /** 启动主题包中的某个知识单元：按用户偏好选择形态（floating=悬浮交互面板 / inline=消息流内嵌卡 / studio=演播室；若当前已在演播室则留在演播室） */
   async launchStudyUnit(
     pack: StudyPack,
     unit: StudyUnit,
@@ -10645,9 +10720,10 @@ export class AppController {
     const simKind = overrideSim ?? unit.recommendedSim ?? 'blueprint_sim';
     const usePresetNow = !overrideSim && !!unit.simPresetData && !!unit.recommendedSim;
     const target = opts.target ?? 'auto';
+    const mode = this.state.settings.ui.interactivePanelMode;
     const openInStudio =
-      target === 'studio' ||
-      (target === 'auto' && (this.state.studyActive || this.state.settings.ui.interactivePanelMode === 'studio'));
+      target === 'studio' || (target === 'auto' && (this.state.studyActive || mode === 'studio'));
+    const openInline = !openInStudio && target === 'auto' && mode === 'inline';
 
     if (usePresetNow && unit.recommendedSim && unit.simPresetData) {
       const resolved = await resolveTemplateStage(
@@ -10657,6 +10733,16 @@ export class AppController {
         unit.summary || undefined,
         unit.simPresetData,
       );
+      if (openInline) {
+        await this.openInlineInteractiveCard({
+          title: unit.title,
+          html: resolved.html,
+          templateId: unit.recommendedSim,
+          presetKind: resolved.presetKind,
+          initialData: resolved.stageData,
+        });
+        return;
+      }
       if (!openInStudio) {
         await this.openFloatingInteractivePanel({
           title: unit.title,

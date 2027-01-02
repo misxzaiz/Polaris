@@ -851,7 +851,7 @@ export function buildExtendedCapabilities(host: SelfOpsHost): Capability[] {
         name: 'render_html',
         label: '渲染交互页面',
         description:
-          `在交互面板中实时渲染可交互页面（默认悬浮可折叠球弹出，不挤占聊天区，与热部署插件共享全部宿主内置能力）。支持两种模式（templateId 与 html 二选一）：` +
+          `在交互面板中实时渲染可交互页面（默认按用户设置的呈现形态打开：悬浮可折叠球/消息流内嵌/演播室，不挤占聊天区，与热部署插件共享全部宿主内置能力）。支持两种模式（templateId 与 html 二选一）：` +
           `【极速模板模式】传 templateId + 纯 JSON data 即可毫秒级渲染！内置日常模板：${BUILTIN_TEMPLATE_BRIEF}；内置 4 套实战仿真模板（blueprint_sim/case_desk/flow_sim/roleplay_arena）与 6 套可视化模板（curve/stepper/sandbox/match/tree/audio_lab）及所有通过 panel_template/study_template 注册的自定义模板。` +
           `【自由 HTML 模式】当现有模板无法表达时，传完整自包含 html（单文件内联 CSS/JS，适配 390px 手机屏；享完整 window.polaris 宿主能力，联网/存储/弹窗均有沙箱替代 API）。需完整 SDK 方法签名、参数结构、返回值与沙箱红线时，先调 cap_help({ cap: "html_preview" }) 获取。可选 saveAsApp=true 置顶到应用架。`,
         parameters: {

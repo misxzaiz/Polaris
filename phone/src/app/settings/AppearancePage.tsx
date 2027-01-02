@@ -176,6 +176,30 @@ export function AppearancePage(): React.JSX.Element {
         </div>
       </div>
 
+      {/* 交互面板呈现形态 */}
+      <div className="pp-card pp-stack">
+        <div className="pp-card-title">交互面板呈现</div>
+        <div className="pp-muted pp-small">AI 生成的可交互页面（表格、看板、仿真等）默认以什么形态打开；每张面板卡上也可随时手动切换。</div>
+        <Field label="默认形态">
+          <div className="pp-seg">
+            {([
+              ['floating', '悬浮窗'],
+              ['inline', '内嵌消息流'],
+              ['studio', '演播室'],
+            ] as Array<[typeof settings.ui.interactivePanelMode, string]>).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                className={settings.ui.interactivePanelMode === mode ? 'is-on' : ''}
+                onClick={() => patchUi({ interactivePanelMode: mode })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </Field>
+      </div>
+
       {/* 快捷悬浮球 */}
       <div className="pp-card pp-stack">
         <div className="pp-card-title">工具工作区</div>

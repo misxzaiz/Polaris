@@ -176,6 +176,12 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
     });
   };
 
+  // 紧凑条上手动选择的形态回写 interactivePanelMode（记住选择：下次 AI 生成的面板默认用同一形态）
+  const rememberChoice = (mode: 'floating' | 'inline' | 'studio'): void => {
+    if (interactiveMode === mode) return;
+    app.updateSettings({ ui: { ...app.state.settings.ui, interactivePanelMode: mode } }, `用户手动选择面板形态：${mode}`);
+  };
+
   // 默认悬浮模式下，消息流保留紧凑回溯条（不重复挂第二个重型 iframe），一键浮起或展开内嵌
   if (!forceInline && !streaming && !fullscreen && !inlineExpanded && interactiveMode === 'floating') {
     return (
@@ -183,13 +189,18 @@ export function HtmlPreviewCard({ title, html, streaming = false, height, appId,
         <Icon name="code" size={14} />
         <span className="pp-html-title-text pp-grow">{title || '交互面板'}</span>
         {templateId && <span className="pp-html-live">{templateId}</span>}
-        <button type="button" className="pp-mini-btn on" data-testid="html-open-float-btn" onClick={openAsFloating}>
+        <button type="button" className="pp-mini-btn on" data-testid="html-open-float-btn" onClick={() => { rememberChoice('floating'); openAsFloating(); }}>
           悬浮打开
         </button>
-        <button type="button" className="pp-mini-btn" data-testid="html-open-inline-btn" onClick={() => setInlineExpanded(true)}>
+        <button
+          type="button"
+          className="pp-mini-btn"
+          data-testid="html-open-inline-btn"
+          onClick={() => { rememberChoice('inline'); setInlineExpanded(true); }}
+        >
           内嵌
         </button>
-        <button type="button" className="pp-mini-btn" data-testid="html-open-studio-btn" onClick={openInStudio}>
+        <button type="button" className="pp-mini-btn" data-testid="html-open-studio-btn" onClick={() => { rememberChoice('studio'); openInStudio(); }}>
           演播室
         </button>
       </div>
